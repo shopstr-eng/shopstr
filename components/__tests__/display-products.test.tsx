@@ -123,6 +123,8 @@ const renderDisplayProducts = ({
   firstDegreeFollowsLength = 0,
   addNewlyCreatedProductEvent = jest.fn(),
   removeDeletedProductEvent = jest.fn(),
+  wotFilter,
+  followsLoading = false,
 }: {
   focusedPubkey?: string;
   nostr: { fetch: jest.Mock };
@@ -136,6 +138,8 @@ const renderDisplayProducts = ({
   firstDegreeFollowsLength?: number;
   addNewlyCreatedProductEvent?: jest.Mock;
   removeDeletedProductEvent?: jest.Mock;
+  wotFilter?: boolean;
+  followsLoading?: boolean;
 }) =>
   render(
     <SignerContext.Provider
@@ -171,7 +175,7 @@ const renderDisplayProducts = ({
                   directFollowList: followList,
                   followList,
                   firstDegreeFollowsLength,
-                  isLoading: false,
+                  isLoading: followsLoading,
                   addFollow: async () => ({ ok: false, reason: "unknown" }),
                   removeFollow: async () => ({ ok: false, reason: "unknown" }),
                 }}
@@ -196,6 +200,7 @@ const renderDisplayProducts = ({
                       selectedCategories={new Set()}
                       selectedLocation=""
                       selectedSearch={selectedSearch}
+                      wotFilter={wotFilter}
                     />
                   </ProductContext.Provider>
                 </ReportsContext.Provider>
@@ -1078,5 +1083,88 @@ describe("DisplayProducts deletion", () => {
       30402,
       ["30402:viewer-pubkey:coffee"]
     );
+  });
+});
+
+describe("DisplayProducts empty state", () => {
+  const listing = {
+    id: "product-1",
+    pubkey: "seller-pubkey",
+    created_at: 1,
+    kind: 30402,
+    tags: [
+      ["d", "coffee-beans"],
+      ["title", "Coffee Beans"],
+      ["price", "10", "USD"],
+      ["image", "https://example.com/coffee.png"],
+    ],
+    content: "content",
+    sig: "sig",
+  } as NostrEvent;
+
+  // Records every piece of text React adds to the page, including states
+  // that are replaced again before the test can look at the screen.
+  const recordAddedText = () => {
+    const added: string[] = [];
+    const observer = new MutationObserver((records) => {
+      records.forEach((record) =>
+        record.addedNodes.forEach((node) => added.push(node.textContent || ""))
+      );
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return {
+      stop: () => {
+        observer
+          .takeRecords()
+          .forEach((record) =>
+            record.addedNodes.forEach((node) =>
+              added.push(node.textContent || "")
+            )
+          );
+        observer.disconnect();
+        return added;
+      },
+    };
+  };
+
+  it("never shows no products found when the products are already loaded", async () => {
+    const recorder = recordAddedText();
+
+    renderDisplayProducts({
+      nostr: { fetch: jest.fn().mockResolvedValue([]) },
+      selectedSearch: "",
+      productEvents: [listing],
+    });
+
+    expect(await screen.findByText("Coffee Beans")).toBeInTheDocument();
+    const added = recorder.stop();
+    expect(added.some((text) => text.includes("No products found"))).toBe(
+      false
+    );
+  });
+
+  it("keeps loading while the web of trust filter waits for follows", async () => {
+    renderDisplayProducts({
+      nostr: { fetch: jest.fn().mockResolvedValue([]) },
+      selectedSearch: "",
+      productEvents: [listing],
+      wotFilter: true,
+      followsLoading: true,
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("No products found...")).not.toBeInTheDocument();
+  });
+
+  it("still shows no products found when there are no products", async () => {
+    renderDisplayProducts({
+      nostr: { fetch: jest.fn().mockResolvedValue([]) },
+      selectedSearch: "",
+      productEvents: [],
+    });
+
+    expect(await screen.findByText("No products found...")).toBeInTheDocument();
   });
 });
