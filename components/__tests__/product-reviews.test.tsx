@@ -279,7 +279,7 @@ describe("ProductReviews", () => {
     expect(traitRows).toEqual(["Value50%", "Quality100%"]);
 
     // Unknown categories still show as a chip on their review.
-    expect(screen.getByText("sparkle: 👍")).toBeInTheDocument();
+    expect(screen.getByText("Sparkle 👍")).toBeInTheDocument();
   });
 
   it("hides the thumbs up percent when no review has a thumb", () => {
@@ -338,7 +338,7 @@ describe("ProductReviews", () => {
     // The optimistic entry (no date) sorts first and has no comment line.
     const [withoutCard] = screen
       .getAllByTestId("reviewer")
-      .map((element) => element.closest("div.rounded-lg")!);
+      .map((element) => element.closest('[data-testid="review-card"]')!);
     expect(withoutCard!.querySelector("p")).toBeNull();
     expect(withoutCard).not.toHaveTextContent(date);
   });

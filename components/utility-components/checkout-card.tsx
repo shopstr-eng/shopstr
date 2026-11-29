@@ -612,7 +612,7 @@ export default function CheckoutCard({
                 </div>
                 <div className="w-1/2 px-3">
                   <div className="flex w-full flex-col gap-4">
-                    <div className="flex flex-wrap items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
                       <ProfileWithDropdown
                         pubkey={productData.pubkey}
                         dropDownKeys={
@@ -628,39 +628,37 @@ export default function CheckoutCard({
                         }
                       />
                       {merchantQuality !== "" && (
-                        <div className="inline-flex items-center gap-1 rounded-lg border-2 border-black px-2 dark:border-white">
-                          {merchantReview >= 0.5 ? (
-                            <>
+                        <Chip
+                          variant="flat"
+                          startContent={
+                            merchantReview >= 0.5 ? (
                               <FaceSmileIcon
-                                className={`h-10 w-10 p-1 ${
+                                aria-hidden="true"
+                                className={`h-4 w-4 ${
                                   merchantReview >= 0.75
                                     ? "text-green-500"
                                     : "text-green-300"
                                 }`}
                               />
-                              <span className="text-light-text dark:text-dark-text mr-2 text-sm whitespace-nowrap">
-                                {merchantQuality}
-                              </span>
-                            </>
-                          ) : (
-                            <>
+                            ) : (
                               <FaceFrownIcon
-                                className={`h-10 w-10 p-1 ${
+                                aria-hidden="true"
+                                className={`h-4 w-4 ${
                                   merchantReview >= 0.25
                                     ? "text-red-300"
                                     : "text-red-500"
                                 }`}
                               />
-                              <span className="text-light-text dark:text-dark-text mr-2 text-sm whitespace-nowrap">
-                                {merchantQuality}
-                              </span>
-                            </>
-                          )}
-                        </div>
+                            )
+                          }
+                          classNames={{ base: "gap-0.5 px-2" }}
+                        >
+                          {merchantQuality}
+                        </Chip>
                       )}
                     </div>
                   </div>
-                  <div className="mt-4 flex w-full items-start justify-between">
+                  <div className="mt-3 flex w-full items-start justify-between">
                     <h2 className="text-light-text dark:text-dark-text text-left text-2xl font-bold">
                       {productData.title}
                       {isExpired && (
@@ -818,13 +816,14 @@ export default function CheckoutCard({
                             {appliedDiscount > 0 ? (
                               <Button
                                 color="warning"
+                                className="h-14"
                                 onClick={handleRemoveDiscount}
                               >
                                 Remove
                               </Button>
                             ) : (
                               <Button
-                                className={SHOPSTRBUTTONCLASSNAMES}
+                                className={`${SHOPSTRBUTTONCLASSNAMES} h-14`}
                                 onClick={handleApplyDiscount}
                               >
                                 Apply
@@ -841,7 +840,7 @@ export default function CheckoutCard({
                         </div>
                       )}
 
-                      <div className="pb-1">
+                      <div className="mt-3">
                         <Chip
                           key={productData.location}
                           startContent={locationAvatar(productData.location)}
@@ -856,7 +855,7 @@ export default function CheckoutCard({
                       </div>
                       {p2pkIndicator()}
                       {renderSizeGrid()}
-                      <div className="flex w-full flex-col gap-2">
+                      <div className="mt-3 flex w-full flex-col gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           {productData.status !== "sold" ? (
                             <>
@@ -925,7 +924,7 @@ export default function CheckoutCard({
                       onClick={() => {
                         handleSendMessage(productData.pubkey);
                       }}
-                      className="cursor-pointer text-gray-500"
+                      className="mt-2 inline-block cursor-pointer text-gray-500"
                     >
                       or{" "}
                       <span className="hover:text-light-text dark:hover:text-dark-text underline">

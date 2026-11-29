@@ -686,35 +686,33 @@ function MarketplacePage({
                 <h3 className="text-light-text dark:text-dark-text mb-3 text-lg font-semibold">
                   Merchant Quality
                 </h3>
-                <div className="inline-flex items-center gap-1 rounded-lg border-2 border-black px-2 dark:border-white">
-                  {merchantReview && merchantReview >= 0.5 ? (
-                    <>
+                <Chip
+                  variant="flat"
+                  startContent={
+                    merchantReview && merchantReview >= 0.5 ? (
                       <FaceSmileIcon
-                        className={`h-10 w-10 p-1 ${
+                        aria-hidden="true"
+                        className={`h-4 w-4 ${
                           merchantReview >= 0.75
                             ? "text-green-500"
                             : "text-green-300"
                         }`}
                       />
-                      <span className="text-light-text dark:text-dark-text mr-2 text-sm whitespace-nowrap">
-                        {merchantQuality}
-                      </span>
-                    </>
-                  ) : (
-                    <>
+                    ) : (
                       <FaceFrownIcon
-                        className={`h-10 w-10 p-1 ${
+                        aria-hidden="true"
+                        className={`h-4 w-4 ${
                           merchantReview >= 0.25
                             ? "text-red-300"
                             : "text-red-500"
                         }`}
                       />
-                      <span className="text-light-text dark:text-dark-text mr-2 text-sm whitespace-nowrap">
-                        {merchantQuality}
-                      </span>
-                    </>
-                  )}
-                </div>
+                    )
+                  }
+                  classNames={{ base: "gap-0.5 px-2" }}
+                >
+                  {merchantQuality}
+                </Chip>
               </div>
             ) : (
               <div className="mt-10 flex flex-grow items-center justify-center py-10">

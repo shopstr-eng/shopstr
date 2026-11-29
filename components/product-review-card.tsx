@@ -7,6 +7,12 @@ type ProductReviewCardProps = {
   userPubkey?: string;
 };
 
+// "thumb" is the overall rating; other categories are shown capitalized.
+const ratingLabel = (category: string) =>
+  category === "thumb"
+    ? "Overall"
+    : category.charAt(0).toUpperCase() + category.slice(1);
+
 export default function ProductReviewCard({
   review,
   userPubkey,
@@ -14,8 +20,11 @@ export default function ProductReviewCard({
   const { reviewerPubkey, comment, createdAt, ratings } = review;
 
   return (
-    <div className="rounded-lg border-2 border-black p-3 dark:border-white">
-      <div className="mb-2 flex items-center justify-between gap-2">
+    <div
+      data-testid="review-card"
+      className="flex flex-col gap-3 rounded-2xl bg-white p-5 shadow-md dark:bg-neutral-900"
+    >
+      <div className="flex items-center justify-between gap-2">
         <ProfileWithDropdown
           pubkey={reviewerPubkey}
           dropDownKeys={
@@ -30,20 +39,19 @@ export default function ProductReviewCard({
           </span>
         )}
       </div>
-      <div className="flex flex-col">
+      <div className="flex flex-col gap-2">
         {ratings.size > 0 && (
-          <div className="mb-1 flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2">
             {[...ratings.entries()].map(([category, value]) => (
               <Chip
                 key={category}
-                className={`text-light-text dark:text-dark-text h-auto max-w-full ${
-                  value === 1 ? "bg-green-500" : "bg-red-500"
-                }`}
+                size="sm"
+                variant="flat"
+                color={value === 1 ? "success" : "danger"}
+                className="h-auto max-w-full"
                 classNames={{ content: "break-words whitespace-normal" }}
               >
-                {`${category === "thumb" ? "overall" : category}: ${
-                  value === 1 ? "👍" : "👎"
-                }`}
+                {`${ratingLabel(category)} ${value === 1 ? "👍" : "👎"}`}
               </Chip>
             ))}
           </div>

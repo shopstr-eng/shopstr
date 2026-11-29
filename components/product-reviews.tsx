@@ -72,6 +72,31 @@ export default function ProductReviews({
     summary.count === 1 ? "review" : "reviews"
   }`;
 
+  const sortControl =
+    reviews.length > 0 && summary.count >= 2 ? (
+      <div className="flex items-center gap-2">
+        <span className="text-light-text dark:text-dark-text shrink-0 text-sm">
+          Sort by
+        </span>
+        <Select
+          aria-label="Sort reviews"
+          size="sm"
+          className="text-light-text dark:text-dark-text w-48"
+          selectedKeys={[sortOrder]}
+          disallowEmptySelection
+          onChange={(event) => {
+            if (isSortOrder(event.target.value)) {
+              setSortOrder(event.target.value);
+            }
+          }}
+        >
+          {SORT_OPTIONS.map((option) => (
+            <SelectItem key={option.key}>{option.label}</SelectItem>
+          ))}
+        </Select>
+      </div>
+    ) : null;
+
   let content;
   if (reviews.length === 0) {
     content = isLoading ? (
@@ -86,7 +111,7 @@ export default function ProductReviews({
   } else {
     content = (
       <div className="grid grid-cols-1 gap-6 md:grid-cols-[minmax(240px,1fr)_2fr] md:gap-8">
-        <div className="md:sticky md:top-24 md:self-start md:rounded-lg md:border-2 md:border-black md:p-4 md:dark:border-white">
+        <div className="md:sticky md:top-24 md:self-start md:rounded-2xl md:bg-white md:p-5 md:shadow-md md:dark:bg-neutral-900">
           <div className="flex items-center gap-2">
             <ReviewStars
               stars={summary.stars}
@@ -111,7 +136,7 @@ export default function ProductReviews({
                   </span>
                   <div
                     aria-hidden="true"
-                    className="dark:bg-dark-fg h-2 flex-1 overflow-hidden rounded-full bg-gray-300"
+                    className="h-2 flex-1 overflow-hidden rounded-full bg-gray-200 dark:bg-neutral-700"
                   >
                     <div
                       className="bg-shopstr-purple dark:bg-shopstr-yellow h-full rounded-full"
@@ -127,29 +152,6 @@ export default function ProductReviews({
           )}
         </div>
         <div>
-          {summary.count >= 2 && (
-            <div className="mb-3 flex items-center gap-2 md:justify-end">
-              <span className="text-light-text dark:text-dark-text shrink-0 text-sm">
-                Sort by
-              </span>
-              <Select
-                aria-label="Sort reviews"
-                size="sm"
-                className="text-light-text dark:text-dark-text w-full md:w-48"
-                selectedKeys={[sortOrder]}
-                disallowEmptySelection
-                onChange={(event) => {
-                  if (isSortOrder(event.target.value)) {
-                    setSortOrder(event.target.value);
-                  }
-                }}
-              >
-                {SORT_OPTIONS.map((option) => (
-                  <SelectItem key={option.key}>{option.label}</SelectItem>
-                ))}
-              </Select>
-            </div>
-          )}
           <div className="space-y-3">
             {visibleReviews.map((review) => (
               <ProductReviewCard
@@ -184,12 +186,15 @@ export default function ProductReviews({
       aria-labelledby="product-reviews-heading"
       className="mx-3 mt-4 mb-12 scroll-mt-24 md:mx-6"
     >
-      <h2
-        id="product-reviews-heading"
-        className="text-light-text dark:text-dark-text mb-4 text-2xl font-bold"
-      >
-        Product reviews
-      </h2>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <h2
+          id="product-reviews-heading"
+          className="text-light-text dark:text-dark-text text-2xl font-bold"
+        >
+          Product reviews
+        </h2>
+        {sortControl}
+      </div>
       {content}
     </section>
   );

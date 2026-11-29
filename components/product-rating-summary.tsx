@@ -57,7 +57,7 @@ export default function ProductRatingSummary({
       type="button"
       onClick={scrollToReviews}
       aria-label={`Rated ${starsText} out of 5 from ${countText}. Go to reviews`}
-      className="group mt-1 flex flex-wrap items-center gap-x-2 text-left"
+      className="group mt-2 flex flex-wrap items-center gap-x-2 text-left"
     >
       <ReviewStars stars={summary.stars} className="text-lg" />
       <span className="text-light-text dark:text-dark-text font-bold">
