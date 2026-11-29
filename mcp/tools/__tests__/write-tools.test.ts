@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ApiKeyRecord } from "@/utils/mcp/auth";
 import { getAgentSigner } from "@/utils/mcp/auth";
@@ -3971,12 +3973,27 @@ describe("registerWriteTools — (custom domain)", () => {
       expect(pool.query).not.toHaveBeenCalled();
     });
 
-    it("action='register' rejects with 'Missing shopSlug' when shopSlug is omitted, even if DNS passed", async () => {
-      const pool = { query: jest.fn() };
-      jest.mocked(getDbPool).mockReturnValue(pool as any);
+    function dnsPointsToShopstr() {
       mockDnsResolveCname.mockImplementationOnce((_domain: string, cb: any) =>
         cb(null, ["shopstr.market"])
       );
+    }
+
+    function poolWithSlug(slug: string | null, insert?: jest.Mock) {
+      const insertMock = insert ?? jest.fn().mockResolvedValue({ rowCount: 1 });
+      const query = jest.fn((sql: string, params?: unknown[]) =>
+        sql.includes("FROM shop_slugs")
+          ? Promise.resolve({ rows: slug ? [{ slug }] : [] })
+          : insertMock(sql, params)
+      );
+      const pool = { query };
+      jest.mocked(getDbPool).mockReturnValue(pool as any);
+      return { pool, insertMock };
+    }
+
+    it("action='register' reads the slug from shop_slugs and asks for one when it is missing", async () => {
+      const { pool } = poolWithSlug(null);
+      dnsPointsToShopstr();
       const tool = getCallback();
 
       const result = await tool({
@@ -3985,43 +4002,79 @@ describe("registerWriteTools — (custom domain)", () => {
       });
 
       expect(result.isError).toBe(true);
-      expect(textPayload(result).error).toBe("Missing shopSlug");
-      expect(pool.query).not.toHaveBeenCalled();
+      expect(textPayload(result).error).toBe("No shop slug");
+      expect(pool.query).toHaveBeenCalledTimes(1);
+      expect(pool.query).toHaveBeenCalledWith(
+        expect.stringContaining("FROM shop_slugs"),
+        [TEST_PUBKEY]
+      );
     });
 
-    it("action='register' returns 'Domain already registered' when the upsert affects zero rows", async () => {
-      const pool = { query: jest.fn().mockResolvedValue({ rowCount: 0 }) };
-      jest.mocked(getDbPool).mockReturnValue(pool as any);
-      mockDnsResolveCname.mockImplementationOnce((_domain: string, cb: any) =>
-        cb(null, ["shopstr.market"])
-      );
+    it("action='register' rejects a shopSlug that is not the caller's own slug", async () => {
+      const { insertMock } = poolWithSlug("fresh-farm");
+      dnsPointsToShopstr();
       const tool = getCallback();
 
       const result = await tool({
         action: "register",
         domain: "shop.example.com",
-        shopSlug: "fresh-farm",
+        shopSlug: "someone-elses-shop",
       });
 
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toBe("Shop slug mismatch");
+      expect(insertMock).not.toHaveBeenCalled();
+    });
+
+    it("action='register' returns 'Domain already registered' when the domain belongs to another account", async () => {
+      const { insertMock } = poolWithSlug(
+        "fresh-farm",
+        jest
+          .fn()
+          .mockRejectedValue(Object.assign(new Error("dup"), { code: "23505" }))
+      );
+      dnsPointsToShopstr();
+      const tool = getCallback();
+
+      const result = await tool({
+        action: "register",
+        domain: "shop.example.com",
+      });
+
+      expect(insertMock).toHaveBeenCalled();
       expect(result.isError).toBe(true);
       expect(textPayload(result).error).toBe("Domain already registered");
     });
 
-    it("action='register' upserts via ON CONFLICT and returns registered=true on success", async () => {
-      const pool = { query: jest.fn().mockResolvedValue({ rowCount: 1 }) };
-      jest.mocked(getDbPool).mockReturnValue(pool as any);
-      mockDnsResolveCname.mockImplementationOnce((_domain: string, cb: any) =>
-        cb(null, ["shopstr.market"])
+    it("action='register' passes other database errors through", async () => {
+      poolWithSlug(
+        "fresh-farm",
+        jest.fn().mockRejectedValue(new Error("connection lost"))
       );
+      dnsPointsToShopstr();
       const tool = getCallback();
 
       const result = await tool({
         action: "register",
         domain: "shop.example.com",
+      });
+
+      expect(textPayload(result).error).toBe("Failed to manage custom domain");
+      expect(textPayload(result).details).toBe("connection lost");
+    });
+
+    it("action='register' saves a verified row keyed on pubkey and returns registered=true", async () => {
+      const { insertMock } = poolWithSlug("fresh-farm");
+      dnsPointsToShopstr();
+      const tool = getCallback();
+
+      const result = await tool({
+        action: "register",
+        domain: "Shop.Example.com.",
         shopSlug: "fresh-farm",
       });
 
-      expect(pool.query).toHaveBeenCalledWith(
+      expect(insertMock).toHaveBeenCalledWith(
         expect.stringContaining("INSERT INTO custom_domains"),
         [TEST_PUBKEY, "shop.example.com", "fresh-farm"]
       );
@@ -4031,6 +4084,80 @@ describe("registerWriteTools — (custom domain)", () => {
         registered: true,
         dnsOk: true,
       });
+    });
+
+    it("action='register' only writes columns that exist on the custom_domains table", async () => {
+      const { insertMock } = poolWithSlug("fresh-farm");
+      dnsPointsToShopstr();
+      await getCallback()({
+        action: "register",
+        domain: "shop.example.com",
+      });
+
+      const sql: string = insertMock.mock.calls[0]![0];
+      const ddl = fs
+        .readFileSync(
+          path.join(process.cwd(), "utils/db/db-service.ts"),
+          "utf8"
+        )
+        .match(
+          /CREATE TABLE IF NOT EXISTS custom_domains \(([\s\S]*?)\);/
+        )![1]!;
+      const columns = new Set(
+        ddl
+          .split("\n")
+          .map((line) => line.trim().split(/\s+/)[0]!)
+          .filter((word) => /^[a-z_]+$/.test(word))
+      );
+
+      const insertColumns = sql
+        .match(/INSERT INTO custom_domains \(([^)]*)\)/)![1]!
+        .split(",")
+        .map((c) => c.trim());
+      const setColumns = [
+        ...sql.matchAll(/^\s*(?:SET\s+)?([a-z_]+)\s*=/gm),
+      ].map((m) => m[1]!);
+      expect(insertColumns.length).toBeGreaterThan(0);
+      expect(setColumns).toContain("verified");
+      for (const column of [...insertColumns, ...setColumns]) {
+        expect(columns).toContain(column);
+      }
+      expect(sql).toContain("ON CONFLICT (pubkey)");
+    });
+
+    it.each([
+      "localhost",
+      "shopstr.market",
+      "evil.shopstr.store",
+      "1.2.3.4",
+      "a b.com",
+    ])(
+      "rejects the invalid domain '%s' without any DNS or db work",
+      async (domain) => {
+        const pool = { query: jest.fn() };
+        jest.mocked(getDbPool).mockReturnValue(pool as any);
+        const tool = getCallback();
+
+        const result = await tool({ action: "register", domain });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toBe("Invalid domain");
+        expect(mockDnsResolveCname).not.toHaveBeenCalled();
+        expect(pool.query).not.toHaveBeenCalled();
+      }
+    );
+
+    it("does not accept a CNAME that only ends with the target text", async () => {
+      mockDnsResolveCname.mockImplementationOnce((_domain: string, cb: any) =>
+        cb(null, ["evilshopstr.market"])
+      );
+      const result = await getCallback()({
+        action: "verify",
+        domain: "shop.example.com",
+      });
+
+      expect(textPayload(result).cnameOk).toBe(false);
+      expect(textPayload(result).dnsOk).toBe(false);
     });
 
     it("returns 'Invalid action' for an unrecognized action value (defensive fallback)", async () => {

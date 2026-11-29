@@ -3,13 +3,18 @@ import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { NostrEvent } from "../utils/types/types";
 import {
   ProductContext,
+  ProfileMapContext,
+  ShopMapContext,
   FollowsContext,
   RelaysContext,
   ReportsContext,
 } from "../utils/context/context";
 import ProductCard from "./utility-components/product-card";
 import DisplayProductModal from "./display-product-modal";
-import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
+import {
+  HIDDEN_LISTINGS_PUBKEY,
+  SHOPSTRBUTTONCLASSNAMES,
+} from "@/utils/STATIC-VARIABLES";
 import { Button, Pagination } from "@heroui/react";
 import ShopstrSpinner from "./utility-components/shopstr-spinner";
 import { useRouter } from "next/router";
@@ -76,15 +81,29 @@ const DisplayProducts = ({
   );
   const [isNip50SearchLoading, setIsNip50SearchLoading] = useState(false);
   const productEventContext = useContext(ProductContext);
+  const profileMapContext = useContext(ProfileMapContext);
+  const shopMapContext = useContext(ShopMapContext);
   const followsContext = useContext(FollowsContext);
   const reportsContext = useContext(ReportsContext);
   const relaysContext = useContext(RelaysContext);
+
+  const sellerSearchContext = useMemo(
+    () => ({
+      profileData: profileMapContext?.profileData,
+      shopData: shopMapContext?.shopData,
+    }),
+    [profileMapContext?.profileData, shopMapContext?.shopData]
+  );
   const [focusedProduct, setFocusedProduct] = useState<ProductData>();
   const [showModal, setShowModal] = useState(false);
 
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 42;
   const [filteredProducts, setFilteredProducts] = useState<ProductData[]>([]);
+  // The product list the filters last ran on. Until the filters have run on
+  // the current list, filteredProducts is stale and an empty result means
+  // "not filtered yet", not "no products".
+  const [filteredFrom, setFilteredFrom] = useState<ProductData[] | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   const [isInitialized, setIsInitialized] = useState(false);
 
@@ -225,9 +244,14 @@ const DisplayProducts = ({
         }
       });
       setProductEvents(parsedProductData);
+      // With the web of trust filter on, nothing matches until the follow
+      // list has loaded, so keep loading instead of showing an empty result.
+      const isWaitingForFollows =
+        Boolean(wotFilter) && followsContext.isLoading;
       if (
-        parsedProductData.length >= itemsPerPage ||
-        !productEventContext.isLoading
+        !isWaitingForFollows &&
+        (parsedProductData.length >= itemsPerPage ||
+          !productEventContext.isLoading)
       ) {
         setIsProductLoading(false);
       }
@@ -266,6 +290,7 @@ const DisplayProducts = ({
           selectedCategories,
           selectedLocation,
           selectedSearch,
+          sellerContext: sellerSearchContext,
         })
       )
         return false;
@@ -273,8 +298,7 @@ const DisplayProducts = ({
       if (product.images.length === 0) return false;
       if (product.contentWarning) return false;
       if (
-        product.pubkey ===
-          "3da2082b7aa5b76a8f0c134deab3f7848c3b5e3a3079c65947d88422b69c1755" &&
+        product.pubkey === HIDDEN_LISTINGS_PUBKEY &&
         userPubkey !== product.pubkey
       ) {
         return false;
@@ -283,6 +307,7 @@ const DisplayProducts = ({
     });
 
     setFilteredProducts(filtered);
+    setFilteredFrom(productEvents);
     const newTotalPages = Math.max(
       1,
       Math.ceil(filtered.length / itemsPerPage)
@@ -324,6 +349,7 @@ const DisplayProducts = ({
     selectedCategories,
     focusedPubkey,
     isInitialized,
+    sellerSearchContext,
   ]);
 
   // Scroll effect only on page change
@@ -351,13 +377,16 @@ const DisplayProducts = ({
 
   const handleDelete = async (productId: string) => {
     try {
-      const product = productEventContext.productEvents.find(
-        (event) => event.id === productId
-      );
-      const kind = product?.kind ?? 30402;
+      // A relay search result may not have reached the product context yet.
+      const product =
+        productEventContext.productEvents.find(
+          (event) => event.id === productId
+        ) ?? nip50ProductEvents.find((event) => event.id === productId);
+      // Unknown product: no kind, so deleteEvent leaves out the k tag.
+      const kind = product?.kind;
       const dTag = product?.tags.find((tag) => tag[0] === "d")?.[1];
       // Only addressable kinds (30000-39999) have an address. Zapsnag notes are kind 1.
-      const isAddressable = kind >= 30000 && kind < 40000;
+      const isAddressable = kind !== undefined && kind >= 30000 && kind < 40000;
       await deleteEvent(
         nostr!,
         signer!,
@@ -455,10 +484,14 @@ const DisplayProducts = ({
     }
   };
 
+  const isFilteringPending = filteredFrom !== productEvents;
+  const isLoadingProducts =
+    isProductsLoading || isNip50SearchLoading || isFilteringPending;
+
   return (
     <>
       <div className="w-full md:pl-4">
-        {!isMyListings && (isProductsLoading || isNip50SearchLoading) ? (
+        {!isMyListings && isLoadingProducts ? (
           <div className="mt-6 mb-6 flex items-center justify-center">
             <ShopstrSpinner />
           </div>
@@ -505,8 +538,7 @@ const DisplayProducts = ({
           </>
         )}
         {!isMyListings &&
-          !isProductsLoading &&
-          !isNip50SearchLoading &&
+          !isLoadingProducts &&
           filteredProducts.length === 0 && (
             <div className="mt-20 flex flex-grow items-center justify-center py-10">
               <div className="bg-light-fg dark:bg-dark-fg w-full max-w-lg rounded-lg p-8 text-center shadow-lg">

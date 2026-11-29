@@ -143,15 +143,27 @@ const productC = makeProductEvent({
   shippingType: "Free/Pickup",
 });
 
+// A "Free" listing whose shipping tag still carries a cost.
+const productD = makeProductEvent({
+  id: "prod-d",
+  pubkey: "seller-2",
+  dTag: "d-d",
+  price: 70,
+  shippingType: "Free",
+  shippingCost: 30,
+});
+
 const eventsById: Record<string, unknown> = {
   "prod-a": productA,
   "prod-b": productB,
   "prod-c": productC,
+  "prod-d": productD,
 };
 const eventsByDTag: Record<string, unknown> = {
   "d-a": productA,
   "d-b": productB,
   "d-c": productC,
+  "d-d": productD,
 };
 
 describe("/api/cart/mint-quote", () => {
@@ -179,6 +191,105 @@ describe("/api/cart/mint-quote", () => {
       quote: "quote-cart",
     });
     loadMintMock.mockResolvedValue(undefined);
+  });
+
+  describe("stock limits", () => {
+    async function quoteLimitedListing(
+      stockTags: string[][],
+      item: Record<string, unknown>
+    ) {
+      const listing = makeProductEvent({
+        id: "prod-q",
+        pubkey: "seller-1",
+        dTag: "d-q",
+        price: 100,
+        shippingType: "Free",
+        extraTags: stockTags,
+      });
+      fetchProductByIdFromDbMock.mockResolvedValue(listing);
+      fetchProductByDTagAndPubkeyMock.mockResolvedValue(listing);
+      const res = createResponse();
+      await handler(
+        createRequest({
+          items: [{ productId: "prod-q", ...item }],
+          formType: "shipping",
+        }),
+        res as unknown as NextApiResponse
+      );
+      return res;
+    }
+
+    it.each([
+      ["the listing quantity", [["quantity", "2"]], { quantity: 3 }],
+      [
+        "the selected size's stock",
+        [["size", "M", "2"]],
+        { quantity: 3, selectedSize: "M" },
+      ],
+      [
+        "the selected size's stock even when the listing quantity is higher",
+        [
+          ["quantity", "10"],
+          ["size", "M", "2"],
+        ],
+        { quantity: 3, selectedSize: "M" },
+      ],
+      [
+        "the listing quantity when counting bulk bundles",
+        [
+          ["quantity", "2"],
+          ["bulk", "5", "400"],
+        ],
+        { quantity: 3, selectedBulkOption: 5 },
+      ],
+    ])("rejects a quantity above %s", async (_name, tags, item) => {
+      const res = await quoteLimitedListing(tags, item);
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: 'Insufficient stock for "Product prod-q"',
+      });
+      expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        "equal to the listing quantity",
+        [["quantity", "3"]],
+        { quantity: 3 },
+        300,
+      ],
+      [
+        "equal to the selected size's stock",
+        [["size", "M", "3"]],
+        { quantity: 3, selectedSize: "M" },
+        300,
+      ],
+      ["on a listing without a stock value", [], { quantity: 3 }, 300],
+      [
+        "on a size without a stock value",
+        [
+          ["size", "M"],
+          ["size", "L", "1"],
+        ],
+        { quantity: 3, selectedSize: "M" },
+        300,
+      ],
+      [
+        "of bulk bundles within the listing quantity",
+        [
+          ["quantity", "3"],
+          ["bulk", "5", "400"],
+        ],
+        { quantity: 3, selectedBulkOption: 5 },
+        1200,
+      ],
+    ])("quotes a quantity %s", async (_name, tags, item, amount) => {
+      const res = await quoteLimitedListing(tags, item);
+
+      expect(res.statusCode).toBe(200);
+      expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(amount);
+    });
   });
 
   it("prices a multi-item cart server-side with shipping and a per-product breakdown", async () => {
@@ -247,6 +358,99 @@ describe("/api/cart/mint-quote", () => {
     expect(res.statusCode).toBe(200);
     expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(400);
     expect(res.jsonBody.breakdown).toEqual({ "prod-a": 200, "prod-b": 200 });
+  });
+
+  it("compares a fiat free-shipping threshold in sats for sats-priced products", async () => {
+    fetchShopProfileByPubkeyFromDbMock.mockImplementation(
+      async (pubkey: string) =>
+        pubkey === "seller-1"
+          ? {
+              id: "profile-1",
+              pubkey,
+              created_at: 1,
+              kind: 30019,
+              tags: [],
+              sig: "sig",
+              content: JSON.stringify({
+                name: "Seller One",
+                freeShippingThreshold: 50,
+                freeShippingCurrency: "USD",
+              }),
+            }
+          : null
+    );
+    // 50 USD -> 50,000 sats, far above the 400-sat seller subtotal
+    getSatoshiValueMock.mockResolvedValue(50000);
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        items: [
+          { productId: "prod-a", quantity: 2 },
+          { productId: "prod-b", quantity: 1 },
+        ],
+        formType: "shipping",
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    // 400 >= 50 by raw number, but 400 sats < 50 USD, so shipping is charged
+    expect(res.statusCode).toBe(200);
+    expect(getSatoshiValueMock).toHaveBeenCalledWith({
+      amount: 50,
+      currency: "USD",
+    });
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(420);
+    expect(res.jsonBody.breakdown).toEqual({ "prod-a": 220, "prod-b": 200 });
+  });
+
+  it("charges shipping instead of failing when a threshold currency cannot be converted", async () => {
+    fetchShopProfileByPubkeyFromDbMock.mockImplementation(
+      async (pubkey: string) =>
+        pubkey === "seller-1"
+          ? {
+              id: "profile-1",
+              pubkey,
+              created_at: 1,
+              kind: 30019,
+              tags: [],
+              sig: "sig",
+              content: JSON.stringify({
+                freeShippingThreshold: 1,
+                freeShippingCurrency: "NOTACURRENCY",
+              }),
+            }
+          : null
+    );
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-a", quantity: 2 }],
+        formType: "shipping",
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(220);
+  });
+
+  it("never charges the tagged shipping cost of a Free listing", async () => {
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-d", quantity: 2 }],
+        formType: "shipping",
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    // 70 * 2, and the 30-sat cost on the "Free" tag is ignored
+    expect(res.statusCode).toBe(200);
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(140);
+    expect(res.jsonBody.breakdown).toEqual({ "prod-d": 140 });
   });
 
   it("applies validated discount codes per seller with cart rounding", async () => {

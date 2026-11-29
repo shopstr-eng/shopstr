@@ -1,5 +1,3 @@
-/* eslint-disable @next/next/no-img-element */
-
 import { useContext, useEffect, useState } from "react";
 import {
   Card,
@@ -16,10 +14,7 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { CommunityContext } from "@/utils/context/context";
 import { createOrUpdateCommunity } from "@/utils/nostr/community";
-import {
-  deleteEvent,
-  finalizeAndSendNostrEvent,
-} from "@/utils/nostr/nostr-helper-functions";
+import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import CreateCommunityForm from "@/components/communities/CreateCommunityForm";
 import { Community } from "@/utils/types/types";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
@@ -54,12 +49,11 @@ const CommunityManagementPage = () => {
       return;
     }
     try {
-      const communityEvent = await createOrUpdateCommunity(signer, nostr, {
+      // createOrUpdateCommunity signs, publishes and caches the event itself.
+      await createOrUpdateCommunity(signer, nostr, {
         ...data,
         moderators: [pubkey], // Add creator as a moderator
       });
-
-      await finalizeAndSendNostrEvent(signer!, nostr!, communityEvent);
       alert("Community saved! It may take a few moments to appear.");
       setCommunityToEdit(null);
     } catch (error) {
@@ -68,7 +62,7 @@ const CommunityManagementPage = () => {
     }
   };
 
-  const handleDelete = async (communityId: string) => {
+  const handleDelete = async (community: Community) => {
     if (!signer || !nostr) return;
 
     const isConfirmed = window.confirm(
@@ -77,12 +71,17 @@ const CommunityManagementPage = () => {
 
     if (isConfirmed) {
       try {
-        await deleteEvent(nostr, signer, [communityId]);
+        // Communities are addressable events, so the deletion request names
+        // both the event id and its address (NIP-09) so that relays holding
+        // older versions drop them too.
+        await deleteEvent(nostr, signer, [community.id], community.kind, [
+          `${community.kind}:${community.pubkey}:${community.d}`,
+        ]);
         alert(
           "Community deletion request sent. It may take a few moments to disappear from relays."
         );
         // Optimistically remove from the local list
-        setMyCommunities((prev) => prev.filter((c) => c.id !== communityId));
+        setMyCommunities((prev) => prev.filter((c) => c.id !== community.id));
       } catch (error) {
         console.error("Failed to delete community", error);
         alert("Failed to delete community.");
@@ -156,7 +155,7 @@ const CommunityManagementPage = () => {
                             size="sm"
                             color="danger"
                             variant="flat"
-                            onClick={() => handleDelete(community.id)}
+                            onClick={() => handleDelete(community)}
                           >
                             Delete
                           </Button>

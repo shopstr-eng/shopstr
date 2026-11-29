@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 
 import { NostrManager } from "../dist/nostr-manager.js";

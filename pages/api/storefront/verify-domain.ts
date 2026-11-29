@@ -1,15 +1,9 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { getDbPool } from "@/utils/db/db-service";
-import dns from "dns";
-import { promisify } from "util";
 import { applyRateLimit } from "@/utils/rate-limit";
-
-const resolveCname = promisify(dns.resolveCname);
-const resolve4 = promisify(dns.resolve4);
+import { checkCustomDomainDns } from "@/utils/storefront-domain-dns";
 
 const pool = getDbPool();
-
-const VALID_TARGETS = ["shopstr.market", "shopstr.store"];
 
 // Each call performs DNS lookups + DB writes; tight per-IP cap.
 const RATE_LIMIT = { limit: 30, windowMs: 60 * 1000 };
@@ -40,24 +34,7 @@ export default async function handler(
     }
 
     const domain = result.rows[0].domain;
-    let verified = false;
-
-    try {
-      const cnameRecords = await resolveCname(domain);
-      verified = cnameRecords.some((record: string) =>
-        VALID_TARGETS.some((target) =>
-          record.toLowerCase().endsWith(target.toLowerCase())
-        )
-      );
-    } catch {
-      try {
-        const shopstrIps = await resolve4("shopstr.market");
-        const domainIps = await resolve4(domain);
-        verified = domainIps.some((ip: string) => shopstrIps.includes(ip));
-      } catch {
-        verified = false;
-      }
-    }
+    const { dnsOk: verified } = await checkCustomDomainDns(domain);
 
     if (verified) {
       await pool.query(

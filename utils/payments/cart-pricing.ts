@@ -7,6 +7,8 @@ import {
   computeProductPricing,
   computeSellerFreeShippingStatus,
   getCartShippingPredicate,
+  getCartUnitShippingCost,
+  getFreeShippingThresholdsToConvert,
   ProductQuantities,
   ProductShippingTypes,
   ProductTotalsInSats,
@@ -197,6 +199,18 @@ export async function computeCartPricing(
       selectedWeight: item.selectedWeight,
       selectedBulkOption: item.selectedBulkOption,
     });
+    // computeListingUnitPricing only rejects sold-out listings, so the
+    // requested quantity is checked here. A selected size has its own stock;
+    // a missing stock value means unlimited. With a bulk tier, the quantity
+    // counts bundles, as in the MCP create-order route.
+    const availableStock = item.selectedSize
+      ? product.sizeQuantities?.get(item.selectedSize)
+      : product.quantity;
+    if (availableStock !== undefined && item.quantity > availableStock) {
+      throw new PricingValidationError(
+        `Insufficient stock for "${product.title}"`
+      );
+    }
     resolved.push({
       product,
       quantity: item.quantity,
@@ -249,7 +263,7 @@ export async function computeCartPricing(
 
     const priceSats = await convertCartAmountToSats(unitPrice, currency);
     const shippingSats = await convertCartAmountToSats(
-      product.shippingCost ?? 0,
+      getCartUnitShippingCost(product),
       currency
     );
     shippingCostsInSats[product.id] = shippingSats;
@@ -267,15 +281,46 @@ export async function computeCartPricing(
     baseProductTotalsInSats[product.id] = pricing.price;
   }
 
+  const freeShippingProducts = resolved.map((entry) => ({
+    id: entry.product.id,
+    pubkey: entry.product.pubkey,
+    price: entry.unitPrice,
+    currency: entry.currency,
+  }));
+  const getShopProfileContent = (pubkey: string) =>
+    shopProfileContents.get(pubkey);
+
+  const freeShippingThresholdsInSats: Record<string, number> = {};
+  for (const {
+    pubkey,
+    threshold,
+    currency,
+  } of getFreeShippingThresholdsToConvert({
+    products: freeShippingProducts,
+    getShopProfileContent,
+  })) {
+    try {
+      freeShippingThresholdsInSats[pubkey] = await convertCartAmountToSats(
+        threshold,
+        currency
+      );
+    } catch (error) {
+      // An unconvertible threshold (e.g. an unsupported currency in the
+      // seller's profile) means no free shipping, never a failed checkout.
+      console.warn(
+        `Could not convert free-shipping threshold for ${pubkey}:`,
+        error
+      );
+    }
+  }
+
   const sellerFreeShippingStatus = computeSellerFreeShippingStatus({
-    products: resolved.map((entry) => ({
-      id: entry.product.id,
-      pubkey: entry.product.pubkey,
-      price: entry.unitPrice,
-    })),
+    products: freeShippingProducts,
     quantities,
     appliedDiscounts,
-    getShopProfileContent: (pubkey) => shopProfileContents.get(pubkey),
+    getShopProfileContent,
+    productTotalsInSats: baseProductTotalsInSats,
+    freeShippingThresholdsInSats,
   });
 
   const breakdown = buildShippingAdjustedProductTotals({
