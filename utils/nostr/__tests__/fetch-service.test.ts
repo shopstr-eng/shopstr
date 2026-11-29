@@ -9520,6 +9520,36 @@ describe("fetchReviews", () => {
       expect(result.merchantScoresMap.get("seller-a")).toEqual([0]);
     });
 
+    it("stores an old form review without its unticked traits and scores it that way", async () => {
+      const legacy = makeReviewEvent({
+        id: "legacy",
+        created_at: 200,
+        content: "old form",
+        tags: [
+          ["d", productAddress],
+          ["rating", "1", "thumb"],
+          ["rating", "1", "value"],
+          ["rating", "0", "quality"],
+          ["rating", "0", "delivery"],
+          ["rating", "0", "communication"],
+        ],
+      });
+
+      const result = await run([], [legacy]);
+      const shown = result.productReviewsMap
+        .get("seller-a")!
+        .get("listing-1")!
+        .get("reviewer-1")!;
+
+      expect(shown).toEqual([
+        ["comment", "old form"],
+        ["created_at", "200"],
+        ["rating", "1", "thumb"],
+        ["rating", "1", "value"],
+      ]);
+      expect(result.merchantScoresMap.get("seller-a")).toEqual([1]);
+    });
+
     it("does not let an older relay copy replace a newer cached review", async () => {
       const newer = makeReviewEvent({
         id: "new",

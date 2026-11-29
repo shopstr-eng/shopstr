@@ -1,17 +1,11 @@
 import { Chip } from "@heroui/react";
 import { ProfileWithDropdown } from "@/components/utility-components/profile/profile-dropdown";
-import { ProductReview } from "@/utils/parsers/product-reviews";
+import { ProductReview, ratingLabel } from "@/utils/parsers/product-reviews";
 
 type ProductReviewCardProps = {
   review: ProductReview;
   userPubkey?: string;
 };
-
-// "thumb" is the overall rating; other categories are shown capitalized.
-const ratingLabel = (category: string) =>
-  category === "thumb"
-    ? "Overall"
-    : category.charAt(0).toUpperCase() + category.slice(1);
 
 export default function ProductReviewCard({
   review,

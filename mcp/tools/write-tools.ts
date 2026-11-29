@@ -1243,9 +1243,9 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             category: z
               .string()
               .describe(
-                "Rating category (e.g. 'quality', 'communication', 'shipping')"
+                "Rating category. Shopstr uses 'thumb' (overall), 'quality', 'accuracy', 'value', 'delivery'"
               ),
-            value: z.number().describe("Rating value (typically 0-5)"),
+            value: z.number().describe("Rating value from 0 (bad) to 1 (good)"),
           })
         )
         .optional()

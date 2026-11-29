@@ -83,6 +83,13 @@ jest.mock("@heroui/react", () => {
       React.createElement("div", null, children),
     DropdownItem: ({ children }: any) =>
       React.createElement("div", null, children),
+    Tooltip: ({ children, content }: any) =>
+      React.createElement(
+        React.Fragment,
+        null,
+        children,
+        React.createElement("div", { role: "tooltip" }, content)
+      ),
   };
 });
 
@@ -586,47 +593,76 @@ describe("merchant-quality badge thresholds", () => {
   it("shows no badge at all when the seller has no review data", () => {
     renderCheckoutCard();
 
-    expect(screen.queryByText("Trustworthy")).not.toBeInTheDocument();
-    expect(screen.queryByText("Solid")).not.toBeInTheDocument();
-    expect(screen.queryByText("Questionable")).not.toBeInTheDocument();
+    expect(screen.queryByText("Trustworthy seller")).not.toBeInTheDocument();
+    expect(screen.queryByText("Solid seller")).not.toBeInTheDocument();
+    expect(screen.queryByText("Questionable seller")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Don't trust, don't bother verifying")
     ).not.toBeInTheDocument();
   });
 
-  it("labels a score of exactly 0.75 'Trustworthy'", () => {
+  it("labels a score of exactly 0.75 'Trustworthy seller'", () => {
     renderWithMerchantReview(0.75);
-    expect(screen.getByText("Trustworthy")).toBeInTheDocument();
+    expect(screen.getByText("Trustworthy seller")).toBeInTheDocument();
   });
 
-  it("labels a score just below 0.75 'Solid', not 'Trustworthy'", () => {
+  it("labels a score just below 0.75 'Solid seller', not 'Trustworthy seller'", () => {
     renderWithMerchantReview(0.74);
-    expect(screen.getByText("Solid")).toBeInTheDocument();
-    expect(screen.queryByText("Trustworthy")).not.toBeInTheDocument();
+    expect(screen.getByText("Solid seller")).toBeInTheDocument();
+    expect(screen.queryByText("Trustworthy seller")).not.toBeInTheDocument();
   });
 
-  it("labels a score of exactly 0.5 'Solid'", () => {
+  it("labels a score of exactly 0.5 'Solid seller'", () => {
     renderWithMerchantReview(0.5);
-    expect(screen.getByText("Solid")).toBeInTheDocument();
+    expect(screen.getByText("Solid seller")).toBeInTheDocument();
   });
 
-  it("labels a score just below 0.5 'Questionable', not 'Solid'", () => {
+  it("labels a score just below 0.5 'Questionable seller', not 'Solid seller'", () => {
     renderWithMerchantReview(0.49);
-    expect(screen.getByText("Questionable")).toBeInTheDocument();
-    expect(screen.queryByText("Solid")).not.toBeInTheDocument();
+    expect(screen.getByText("Questionable seller")).toBeInTheDocument();
+    expect(screen.queryByText("Solid seller")).not.toBeInTheDocument();
   });
 
-  it("labels a score of exactly 0.25 'Questionable'", () => {
+  it("labels a score of exactly 0.25 'Questionable seller'", () => {
     renderWithMerchantReview(0.25);
-    expect(screen.getByText("Questionable")).toBeInTheDocument();
+    expect(screen.getByText("Questionable seller")).toBeInTheDocument();
   });
 
-  it("labels a score just below 0.25 'Don't trust, don't bother verifying', not 'Questionable'", () => {
+  it("labels a score just below 0.25 'Don't trust, don't bother verifying', not 'Questionable seller'", () => {
     renderWithMerchantReview(0.24);
     expect(
       screen.getByText("Don't trust, don't bother verifying")
     ).toBeInTheDocument();
-    expect(screen.queryByText("Questionable")).not.toBeInTheDocument();
+    expect(screen.queryByText("Questionable seller")).not.toBeInTheDocument();
+  });
+
+  it("explains in a tooltip that the badge covers all the seller's products", () => {
+    renderCheckoutCard(
+      {},
+      {
+        reviews: {
+          merchantReviewsData: new Map([[SELLER_PUBKEY, [1, 0.5, 1]]]),
+          productReviewsData: new Map([[SELLER_PUBKEY, new Map()]]),
+        },
+      }
+    );
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "Based on 3 reviews across this seller's products"
+    );
+    // Keyboard and screen reader users get the same text.
+    expect(
+      screen.getByLabelText(
+        "Trustworthy seller. Based on 3 reviews across this seller's products"
+      )
+    ).toHaveAttribute("tabindex", "0");
+  });
+
+  it("uses the singular for one review", () => {
+    renderWithMerchantReview(0.6);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "Based on 1 review across this seller's products"
+    );
   });
 });
 
@@ -661,7 +697,7 @@ describe("product reviews", () => {
     );
 
     // The seller badge still uses the review data.
-    expect(screen.getByText("Trustworthy")).toBeInTheDocument();
+    expect(screen.getByText("Trustworthy seller")).toBeInTheDocument();
     expect(screen.queryByText("Product Reviews")).not.toBeInTheDocument();
     expect(screen.queryByText(/Lovely listing/)).not.toBeInTheDocument();
   });

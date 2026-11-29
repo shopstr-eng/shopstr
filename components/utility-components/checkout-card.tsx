@@ -20,6 +20,7 @@ import {
   DropdownTrigger,
   DropdownMenu,
   DropdownItem,
+  Tooltip,
 } from "@heroui/react";
 import { locationAvatar } from "./dropdowns/location-dropdown";
 import {
@@ -304,15 +305,22 @@ export default function CheckoutCard({
     if (!reviewsContext.merchantReviewsData.has(productData.pubkey)) {
       setMerchantQuality("");
     } else if (merchantReview >= 0.75) {
-      setMerchantQuality("Trustworthy");
+      setMerchantQuality("Trustworthy seller");
     } else if (merchantReview >= 0.5) {
-      setMerchantQuality("Solid");
+      setMerchantQuality("Solid seller");
     } else if (merchantReview >= 0.25) {
-      setMerchantQuality("Questionable");
+      setMerchantQuality("Questionable seller");
     } else {
       setMerchantQuality("Don't trust, don't bother verifying");
     }
   }, [reviewsContext, merchantReview, productData.pubkey]);
+
+  // The badge rates the seller across all their products, not this listing.
+  const merchantReviewCount =
+    reviewsContext.merchantReviewsData.get(productData.pubkey)?.length ?? 0;
+  const merchantReviewsTooltip = `Based on ${merchantReviewCount} ${
+    merchantReviewCount === 1 ? "review" : "reviews"
+  } across this seller's products`;
 
   const toggleBuyNow = () => {
     if (isLoggedIn) {
@@ -628,33 +636,46 @@ export default function CheckoutCard({
                         }
                       />
                       {merchantQuality !== "" && (
-                        <Chip
-                          variant="flat"
-                          startContent={
-                            merchantReview >= 0.5 ? (
-                              <FaceSmileIcon
-                                aria-hidden="true"
-                                className={`h-4 w-4 ${
-                                  merchantReview >= 0.75
-                                    ? "text-green-500"
-                                    : "text-green-300"
-                                }`}
-                              />
-                            ) : (
-                              <FaceFrownIcon
-                                aria-hidden="true"
-                                className={`h-4 w-4 ${
-                                  merchantReview >= 0.25
-                                    ? "text-red-300"
-                                    : "text-red-500"
-                                }`}
-                              />
-                            )
-                          }
-                          classNames={{ base: "gap-0.5 px-2" }}
+                        <Tooltip
+                          content={merchantReviewsTooltip}
+                          placement="bottom"
+                          delay={300}
+                          closeDelay={0}
                         >
-                          {merchantQuality}
-                        </Chip>
+                          <span
+                            tabIndex={0}
+                            aria-label={`${merchantQuality}. ${merchantReviewsTooltip}`}
+                            className="focus-visible:outline-shopstr-purple dark:focus-visible:outline-shopstr-yellow inline-flex rounded-full focus-visible:outline-2 focus-visible:outline-offset-2"
+                          >
+                            <Chip
+                              variant="flat"
+                              startContent={
+                                merchantReview >= 0.5 ? (
+                                  <FaceSmileIcon
+                                    aria-hidden="true"
+                                    className={`h-4 w-4 ${
+                                      merchantReview >= 0.75
+                                        ? "text-green-500"
+                                        : "text-green-300"
+                                    }`}
+                                  />
+                                ) : (
+                                  <FaceFrownIcon
+                                    aria-hidden="true"
+                                    className={`h-4 w-4 ${
+                                      merchantReview >= 0.25
+                                        ? "text-red-300"
+                                        : "text-red-500"
+                                    }`}
+                                  />
+                                )
+                              }
+                              classNames={{ base: "gap-0.5 px-2" }}
+                            >
+                              {merchantQuality}
+                            </Chip>
+                          </span>
+                        </Tooltip>
                       )}
                     </div>
                   </div>

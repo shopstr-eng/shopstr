@@ -260,26 +260,33 @@ describe("ProductReviews", () => {
           review({
             createdAt: 200,
             thumb: "0",
-            traits: { value: "0", quality: "1" },
+            traits: { value: "0", quality: "1", accuracy: "1" },
           }),
         ],
       ]),
     });
 
-    // Scores: r1 = 1, r2 = 0 * 0.5 + 0.5 * 0.5 = 0.25. Mean 0.625 → 3.1 stars.
+    // Scores: r1 = 1, r2 = 0 * 0.5 + (2 / 3) * 0.5 = 0.333. Mean 0.667 → 3.3
+    // stars.
     expect(
-      screen.getByRole("img", { name: "3.1 out of 5 stars" })
+      screen.getByRole("img", { name: "3.3 out of 5 stars" })
     ).toBeInTheDocument();
-    expect(screen.getByText("3.1")).toBeInTheDocument();
+    expect(screen.getByText("3.3")).toBeInTheDocument();
     expect(screen.getByText("50% 👍 · 2 reviews")).toBeInTheDocument();
 
+    // Each row shows the percent and the number of reviews that rated it.
     const traitRows = screen
       .getAllByRole("listitem")
       .map((row) => row.textContent);
-    expect(traitRows).toEqual(["Value50%", "Quality100%"]);
+    expect(traitRows).toEqual([
+      "Quality100% · 2",
+      "As described100% · 1",
+      "Value50% · 2",
+    ]);
 
     // Unknown categories still show as a chip on their review.
     expect(screen.getByText("Sparkle 👍")).toBeInTheDocument();
+    expect(screen.getByText("As described 👍")).toBeInTheDocument();
   });
 
   it("hides the thumbs up percent when no review has a thumb", () => {

@@ -19,12 +19,6 @@ jest.mock("@heroicons/react/24/outline", () => ({
   ArrowUturnLeftIcon: (props: any) => (
     <svg data-testid="ArrowUturnLeftIcon" {...props} />
   ),
-  HandThumbUpIcon: (props: any) => (
-    <svg data-testid="HandThumbUpIcon" {...props} />
-  ),
-  HandThumbDownIcon: (props: any) => (
-    <svg data-testid="HandThumbDownIcon" {...props} />
-  ),
 }));
 
 window.HTMLElement.prototype.scrollIntoView = jest.fn();
@@ -434,7 +428,7 @@ describe("ChatPanel Component", () => {
       MockedChatMessage.mockImplementation((props: any) => {
         React.useEffect(() => {
           props.setBuyerPubkey("mock-buyer-pubkey");
-          props.setProductAddress("30023:kind:merchant-pubkey:dTag");
+          props.setProductAddress("30402:merchant-pubkey:dTag");
           props.setCanReview(true);
         }, []);
         return (
@@ -445,39 +439,58 @@ describe("ChatPanel Component", () => {
       });
     });
 
-    it("should submit a review with all options checked", async () => {
-      await renderComponent({ isPayment: true });
+    it("should submit a review with the rated traits only", async () => {
+      const updateProductReviewsData = jest.fn();
+      await renderComponent({ isPayment: true }, { updateProductReviewsData });
       await userEvent.click(
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      const commentTextarea =
-        await screen.findByPlaceholderText(/write your review/i);
-      await userEvent.click(screen.getByTestId("HandThumbUpIcon"));
-      await userEvent.click(screen.getByLabelText(/Good Value/i));
-      await userEvent.click(screen.getByLabelText(/Good Quality/i));
-      await userEvent.click(screen.getByLabelText(/Quick Delivery/i));
-      await userEvent.click(screen.getByLabelText(/Good Communication/i));
+      const commentTextarea = await screen.findByPlaceholderText(
+        /What should other buyers know/i
+      );
+      await userEvent.click(screen.getByRole("button", { name: "Good" }));
+      await userEvent.click(
+        screen.getByRole("button", { name: "Quality: good" })
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "As described: good" })
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Delivery: not good" })
+      );
 
       await userEvent.type(commentTextarea, "Excellent experience!");
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
+      const tags = [
+        ["d", "a:30402:merchant-pubkey:dTag"],
+        ["rating", "1", "thumb"],
+        ["rating", "1", "quality"],
+        ["rating", "1", "accuracy"],
+        ["rating", "0", "delivery"],
+      ];
       await waitFor(() => {
         expect(nostrHelpers.publishReviewEvent).toHaveBeenCalledWith(
           expect.anything(),
           expect.anything(),
           "Excellent experience!",
-          expect.arrayContaining([
-            ["rating", "1", "thumb"],
-            ["rating", "1", "value"],
-            ["rating", "1", "quality"],
-            ["rating", "1", "delivery"],
-            ["rating", "1", "communication"],
-          ])
+          tags
         );
       });
+      // The review is stored under the product's real seller and d tag, with
+      // its comment.
+      await waitFor(() =>
+        expect(updateProductReviewsData).toHaveBeenCalledWith(
+          "merchant-pubkey",
+          "dTag",
+          new Map([
+            ["user-pubkey", [["comment", "Excellent experience!"], ...tags]],
+          ])
+        )
+      );
     });
 
     it("should submit a review with a thumbs-down vote", async () => {
@@ -486,13 +499,13 @@ describe("ChatPanel Component", () => {
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      await userEvent.click(screen.getByTestId("HandThumbDownIcon"));
+      await userEvent.click(screen.getByRole("button", { name: "Not good" }));
       await userEvent.type(
-        screen.getByPlaceholderText(/write your review/i),
+        screen.getByPlaceholderText(/What should other buyers know/i),
         "Bad experience."
       );
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
       await waitFor(() => {
@@ -516,14 +529,14 @@ describe("ChatPanel Component", () => {
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      await screen.findByPlaceholderText(/write your review/i);
-      await userEvent.click(screen.getByTestId("HandThumbUpIcon"));
+      await screen.findByPlaceholderText(/What should other buyers know/i);
+      await userEvent.click(screen.getByRole("button", { name: "Good" }));
       await userEvent.type(
-        screen.getByPlaceholderText(/write your review/i),
+        screen.getByPlaceholderText(/What should other buyers know/i),
         "First time review"
       );
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
       await waitFor(() => {
@@ -549,13 +562,13 @@ describe("ChatPanel Component", () => {
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      await userEvent.click(screen.getByTestId("HandThumbUpIcon"));
+      await userEvent.click(screen.getByRole("button", { name: "Good" }));
       await userEvent.type(
-        screen.getByPlaceholderText(/write your review/i),
+        screen.getByPlaceholderText(/What should other buyers know/i),
         "Another great review"
       );
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
       await waitFor(() => {
@@ -582,14 +595,14 @@ describe("ChatPanel Component", () => {
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      await screen.findByPlaceholderText(/write your review/i);
-      await userEvent.click(screen.getByTestId("HandThumbUpIcon"));
+      await screen.findByPlaceholderText(/What should other buyers know/i);
+      await userEvent.click(screen.getByRole("button", { name: "Good" }));
       await userEvent.type(
-        screen.getByPlaceholderText(/write your review/i),
+        screen.getByPlaceholderText(/What should other buyers know/i),
         "This will fail"
       );
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
       await waitFor(() => {

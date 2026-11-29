@@ -131,7 +131,7 @@ export default function ProductReviews({
             <ul className="mt-4 space-y-2">
               {summary.traits.map((trait) => (
                 <li key={trait.key} className="flex items-center gap-3">
-                  <span className="text-light-text dark:text-dark-text w-28 shrink-0 text-sm">
+                  <span className="text-light-text dark:text-dark-text w-24 shrink-0 text-sm">
                     {trait.label}
                   </span>
                   <div
@@ -143,8 +143,9 @@ export default function ProductReviews({
                       style={{ width: `${trait.percent}%` }}
                     />
                   </div>
-                  <span className="text-light-text dark:text-dark-text w-10 shrink-0 text-right text-sm">
+                  <span className="text-light-text dark:text-dark-text w-[4.5rem] shrink-0 text-right text-sm whitespace-nowrap tabular-nums">
                     {`${trait.percent}%`}
+                    <span className="text-gray-500 dark:text-gray-400">{` · ${trait.count}`}</span>
                   </span>
                 </li>
               ))}

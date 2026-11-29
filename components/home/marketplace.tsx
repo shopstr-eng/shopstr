@@ -57,6 +57,7 @@ import {
   isNpub,
 } from "@/utils/url-slugs";
 import { useDebounce } from "@/utils/hooks/useDebounce";
+import { ratingLabel } from "@/utils/parsers/product-reviews";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
 import {
   getProfileReportSignal,
@@ -392,37 +393,19 @@ function MarketplacePage({
                       <div className="flex flex-col">
                         <div className="mb-1 flex flex-wrap gap-2">
                           {reviewData.map(([_, value, category], index) => {
-                            if (category === undefined) {
-                              return null;
-                            } else if (category === "thumb") {
-                              return (
-                                <Chip
-                                  key={index}
-                                  className={`text-light-text dark:text-dark-text ${
-                                    value === "1"
-                                      ? "bg-green-500"
-                                      : "bg-red-500"
-                                  }`}
-                                >
-                                  {`overall: ${value === "1" ? "👍" : "👎"}`}
-                                </Chip>
-                              );
-                            } else {
-                              return (
-                                <Chip
-                                  key={index}
-                                  className={`text-light-text dark:text-dark-text ${
-                                    value === "1"
-                                      ? "bg-green-500"
-                                      : "bg-red-500"
-                                  }`}
-                                >
-                                  {`${category}: ${
-                                    value === "1" ? "👍" : "👎"
-                                  }`}
-                                </Chip>
-                              );
-                            }
+                            if (category === undefined) return null;
+                            return (
+                              <Chip
+                                key={index}
+                                className={`text-light-text dark:text-dark-text ${
+                                  value === "1" ? "bg-green-500" : "bg-red-500"
+                                }`}
+                              >
+                                {`${ratingLabel(category)}: ${
+                                  value === "1" ? "👍" : "👎"
+                                }`}
+                              </Chip>
+                            );
                           })}
                         </div>
                         {reviewData.map(([category, value], index) => {

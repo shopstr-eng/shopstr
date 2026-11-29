@@ -1,9 +1,16 @@
 import {
+  buildReviewTags,
+  getOwnReviewScore,
   INITIAL_VISIBLE_REVIEWS,
+  mergeProductReviewsData,
+  parseProductAddress,
   ProductReview,
+  ratingLabel,
+  REVIEW_TRAITS,
   sortProductReviews,
   summarizeProductReviews,
   toProductReviews,
+  TRAIT_LABELS,
   TRAITS,
 } from "../product-reviews";
 
@@ -17,13 +24,177 @@ const makeReview = (overrides: Partial<ProductReview> = {}): ProductReview => ({
 });
 
 describe("product reviews constants", () => {
-  it("shows 3 reviews before Show all and lists the four known traits", () => {
+  it("shows 3 reviews before Show all and lists the four product traits", () => {
     expect(INITIAL_VISIBLE_REVIEWS).toBe(3);
-    expect([...TRAITS]).toEqual([
-      "value",
-      "quality",
-      "delivery",
-      "communication",
+    expect([...TRAITS]).toEqual(["quality", "accuracy", "value", "delivery"]);
+    expect(REVIEW_TRAITS.map((trait) => trait.label)).toEqual([
+      "Quality",
+      "As described",
+      "Value",
+      "Delivery",
+    ]);
+  });
+
+  it("keeps the old communication trait out of the breakdown but keeps its label", () => {
+    expect(TRAITS).not.toContain("communication");
+    expect(TRAIT_LABELS.communication).toBe("Communication");
+  });
+});
+
+describe("ratingLabel", () => {
+  it("labels the known categories, the thumb and unknown categories", () => {
+    expect(ratingLabel("thumb")).toBe("Overall");
+    expect(ratingLabel("accuracy")).toBe("As described");
+    expect(ratingLabel("quality")).toBe("Quality");
+    expect(ratingLabel("communication")).toBe("Communication");
+    expect(ratingLabel("packaging")).toBe("Packaging");
+  });
+});
+
+describe("parseProductAddress", () => {
+  it("reads the kind, merchant and d tag", () => {
+    expect(parseProductAddress("30402:merchant:listing-1")).toEqual({
+      kind: "30402",
+      merchantPubkey: "merchant",
+      d: "listing-1",
+    });
+  });
+
+  it("keeps a d tag that contains ':'", () => {
+    expect(parseProductAddress("30402:merchant:a:b")?.d).toBe("a:b");
+  });
+
+  it("returns undefined with too few or empty parts", () => {
+    expect(parseProductAddress(undefined)).toBeUndefined();
+    expect(parseProductAddress("")).toBeUndefined();
+    expect(parseProductAddress("30402:merchant")).toBeUndefined();
+    expect(parseProductAddress("30402:merchant:")).toBeUndefined();
+    expect(parseProductAddress("30402::listing")).toBeUndefined();
+    expect(parseProductAddress(":merchant:listing")).toBeUndefined();
+  });
+});
+
+describe("buildReviewTags", () => {
+  it("puts the d tag first, then the thumb, then only the rated traits in order", () => {
+    expect(
+      buildReviewTags("30402:merchant:listing", "up", {
+        delivery: "down",
+        quality: "up",
+      })
+    ).toEqual([
+      ["d", "a:30402:merchant:listing"],
+      ["rating", "1", "thumb"],
+      ["rating", "1", "quality"],
+      ["rating", "0", "delivery"],
+    ]);
+  });
+
+  it("publishes no tag for skipped traits", () => {
+    expect(
+      buildReviewTags("30402:merchant:listing", "down", {
+        value: undefined,
+      })
+    ).toEqual([
+      ["d", "a:30402:merchant:listing"],
+      ["rating", "0", "thumb"],
+    ]);
+  });
+});
+
+describe("getOwnReviewScore", () => {
+  const data = new Map([
+    [
+      "merchant",
+      new Map([
+        [
+          "a:b",
+          new Map([
+            [
+              "me",
+              [
+                ["comment", "Nice"],
+                ["rating", "1", "thumb"],
+                ["rating", "0", "quality"],
+              ],
+            ],
+          ]),
+        ],
+      ]),
+    ],
+  ]);
+
+  it("returns the score of the user's saved review", () => {
+    expect(getOwnReviewScore(data, "30402:merchant:a:b", "me")).toBe(0.5);
+  });
+
+  it("returns undefined when there is no review or no pubkey", () => {
+    expect(getOwnReviewScore(data, "30402:merchant:a:b", "you")).toBe(
+      undefined
+    );
+    expect(getOwnReviewScore(data, "30402:merchant:other", "me")).toBe(
+      undefined
+    );
+    expect(getOwnReviewScore(data, "30402:merchant:a:b", undefined)).toBe(
+      undefined
+    );
+    expect(getOwnReviewScore(data, "", "me")).toBe(undefined);
+  });
+});
+
+describe("mergeProductReviewsData", () => {
+  it("adds a review and keeps the product's other reviews", () => {
+    const alice = [["rating", "1", "thumb"]];
+    const bob = [["rating", "0", "thumb"]];
+    const other = new Map([["carol", [["rating", "1", "thumb"]]]]);
+    const data = new Map([
+      [
+        "merchant",
+        new Map([
+          ["listing", new Map([["alice", alice]])],
+          ["other-listing", other],
+        ]),
+      ],
+    ]);
+
+    const merged = mergeProductReviewsData(
+      data,
+      "merchant",
+      "listing",
+      new Map([["bob", bob]])
+    );
+
+    expect([...merged.get("merchant")!.get("listing")!.keys()]).toEqual([
+      "alice",
+      "bob",
+    ]);
+    expect(merged.get("merchant")!.get("other-listing")).toBe(other);
+    // The input is not changed.
+    expect([...data.get("merchant")!.get("listing")!.keys()]).toEqual([
+      "alice",
+    ]);
+  });
+
+  it("replaces the reviewer's earlier review and adds new sellers", () => {
+    const data = new Map([
+      ["merchant", new Map([["listing", new Map([["alice", [["old"]]]])]])],
+    ]);
+    const merged = mergeProductReviewsData(
+      mergeProductReviewsData(
+        data,
+        "merchant",
+        "listing",
+        new Map([["alice", [["new"]]]])
+      ),
+      "seller-2",
+      "item",
+      new Map([["alice", [["first"]]]])
+    );
+
+    expect(merged.get("merchant")!.get("listing")!.get("alice")).toEqual([
+      ["new"],
+    ]);
+    expect(merged.get("seller-2")!.get("item")!.get("alice")).toEqual([
+      ["first"],
     ]);
   });
 });
@@ -148,6 +319,32 @@ describe("toProductReviews", () => {
   it("returns an empty list for undefined input", () => {
     expect(toProductReviews(undefined)).toEqual([]);
   });
+
+  it("counts only the ticked traits of an old form review", () => {
+    const [review] = toProductReviews(
+      new Map([
+        [
+          "old",
+          [
+            ["comment", "Fine"],
+            ["rating", "1", "thumb"],
+            ["rating", "1", "value"],
+            ["rating", "0", "quality"],
+            ["rating", "0", "delivery"],
+            ["rating", "0", "communication"],
+          ],
+        ],
+      ])
+    );
+
+    expect(review!.ratings).toEqual(
+      new Map([
+        ["thumb", 1],
+        ["value", 1],
+      ])
+    );
+    expect(review!.score).toBe(1);
+  });
 });
 
 describe("summarizeProductReviews", () => {
@@ -195,8 +392,9 @@ describe("summarizeProductReviews", () => {
       makeReview({
         reviewerPubkey: "a",
         ratings: new Map([
-          ["communication", 1],
+          ["delivery", 1],
           ["value", 1],
+          ["communication", 1],
           ["sparkle", 1],
         ]),
       }),
@@ -204,7 +402,7 @@ describe("summarizeProductReviews", () => {
         reviewerPubkey: "b",
         ratings: new Map([
           ["value", 0],
-          ["communication", 1],
+          ["quality", 1],
         ]),
       }),
       makeReview({
@@ -214,13 +412,33 @@ describe("summarizeProductReviews", () => {
     ]);
 
     expect(summary.traits).toEqual([
+      { key: "quality", label: "Quality", percent: 100, count: 1 },
       { key: "value", label: "Value", percent: 67, count: 3 },
-      {
-        key: "communication",
-        label: "Communication",
-        percent: 100,
-        count: 2,
-      },
+      { key: "delivery", label: "Delivery", percent: 100, count: 1 },
+    ]);
+  });
+
+  it("gives each trait's percent and count over the reviews that rated it", () => {
+    const summary = summarizeProductReviews([
+      makeReview({
+        reviewerPubkey: "a",
+        ratings: new Map([
+          ["thumb", 1],
+          ["accuracy", 1],
+        ]),
+      }),
+      makeReview({
+        reviewerPubkey: "b",
+        ratings: new Map([
+          ["thumb", 1],
+          ["accuracy", 0],
+        ]),
+      }),
+      makeReview({ reviewerPubkey: "c", ratings: new Map([["thumb", 1]]) }),
+    ]);
+
+    expect(summary.traits).toEqual([
+      { key: "accuracy", label: "As described", percent: 50, count: 2 },
     ]);
   });
 

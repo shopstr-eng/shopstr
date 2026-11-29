@@ -34,7 +34,7 @@ import {
 import { productSatisfiesSearchFilter } from "@/utils/parsers/product-filter-helpers";
 import { parseCommunityEvent } from "../parsers/community-parser-functions";
 import {
-  getRatingsByCategory,
+  getCountedRatings,
   getReviewScore,
 } from "@/utils/parsers/review-parser-functions";
 import { hashToCurve } from "@cashu/cashu-ts";
@@ -1506,7 +1506,7 @@ export const fetchReviews = async (
       scores.push(score);
       merchantScoresMap.set(merchantPubkey!, scores);
 
-      const ratingTags = [...getRatingsByCategory(event.tags)].map(
+      const ratingTags = [...getCountedRatings(event.tags)].map(
         ([category, value]) => ["rating", String(value), category]
       );
 

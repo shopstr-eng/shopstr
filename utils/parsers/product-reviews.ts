@@ -1,7 +1,4 @@
-import {
-  getRatingsByCategory,
-  getReviewScore,
-} from "./review-parser-functions";
+import { getCountedRatings, getReviewScore } from "./review-parser-functions";
 
 export const INITIAL_VISIBLE_REVIEWS = 3;
 
@@ -9,22 +6,110 @@ export const INITIAL_VISIBLE_REVIEWS = 3;
 // the title scrolls to it.
 export const PRODUCT_REVIEWS_SECTION_ID = "reviews";
 
-// The traits the Shopstr review form asks about, in display order. Other
-// categories (from other clients) still show on their review, but are left
-// out of the summary.
-export const TRAITS = [
-  "value",
-  "quality",
-  "delivery",
-  "communication",
+// The traits the Shopstr review form asks about, in form and display order.
+// Other categories (from other clients, or "communication" from the old form)
+// still show on their review, but are left out of the summary. The keys are
+// published in review events, so they must never be renamed.
+export const REVIEW_TRAITS = [
+  {
+    key: "quality",
+    label: "Quality",
+    description: "Well made and works as it should",
+  },
+  {
+    key: "accuracy",
+    label: "As described",
+    description: "Matches the photos and the listing",
+  },
+  { key: "value", label: "Value", description: "Worth the price" },
+  {
+    key: "delivery",
+    label: "Delivery",
+    description: "Arrived on time and in good condition",
+  },
 ] as const;
+
+export type ReviewTraitKey = (typeof REVIEW_TRAITS)[number]["key"];
+
+export const TRAITS: readonly ReviewTraitKey[] = REVIEW_TRAITS.map(
+  (trait) => trait.key
+);
 
 export const TRAIT_LABELS: Record<string, string> = {
   thumb: "Overall",
-  value: "Value",
-  quality: "Quality",
-  delivery: "Delivery",
+  ...Object.fromEntries(REVIEW_TRAITS.map((trait) => [trait.key, trait.label])),
+  // Only on reviews from the old form.
   communication: "Communication",
+};
+
+// The label of a rating category. Unknown categories are shown with a capital
+// first letter.
+export const ratingLabel = (category: string): string =>
+  TRAIT_LABELS[category] ??
+  category.charAt(0).toUpperCase() + category.slice(1);
+
+export type ThumbChoice = "up" | "down";
+
+export type ProductAddress = {
+  kind: string;
+  merchantPubkey: string;
+  // The listing's d tag. It may contain ":".
+  d: string;
+};
+
+/**
+ * Parses a product address "<kind>:<merchantPubkey>:<d>". The d tag is the
+ * rest of the address, the same way fetchReviews reads review addresses.
+ * Returns undefined when a part is missing.
+ */
+export const parseProductAddress = (
+  address: string | undefined
+): ProductAddress | undefined => {
+  if (!address) return undefined;
+  const [kind, merchantPubkey, ...dParts] = address.split(":");
+  const d = dParts.join(":");
+  if (!kind || !merchantPubkey || !d) return undefined;
+  return { kind, merchantPubkey, d };
+};
+
+/**
+ * The tags of a review event: the d tag, the overall thumb, then only the
+ * rated traits in TRAITS order. A trait that was not rated gets no tag.
+ */
+export const buildReviewTags = (
+  productAddress: string,
+  overall: ThumbChoice,
+  traits: Partial<Record<ReviewTraitKey, ThumbChoice>>
+): string[][] => {
+  const tags: string[][] = [
+    ["d", `a:${productAddress}`],
+    ["rating", overall === "up" ? "1" : "0", "thumb"],
+  ];
+  for (const key of TRAITS) {
+    const choice = traits[key];
+    if (choice) tags.push(["rating", choice === "up" ? "1" : "0", key]);
+  }
+  return tags;
+};
+
+/**
+ * The score (0 to 1) of the user's own saved review of a product, or
+ * undefined when they have none.
+ */
+export const getOwnReviewScore = (
+  productReviewsData: Map<string, Map<string, Map<string, string[][]>>>,
+  productAddress: string | undefined,
+  userPubkey: string | undefined
+): number | undefined => {
+  if (!userPubkey) return undefined;
+  const address = parseProductAddress(productAddress);
+  if (!address) return undefined;
+  const entries = productReviewsData
+    .get(address.merchantPubkey)
+    ?.get(address.d)
+    ?.get(userPubkey);
+  if (!entries) return undefined;
+  return getReviewScore(entries) ?? undefined;
 };
 
 export type ProductReview = {
@@ -90,11 +175,33 @@ export const toProductReviews = (
       reviewerPubkey,
       comment,
       createdAt,
-      ratings: getRatingsByCategory(entries),
+      ratings: getCountedRatings(entries),
       score,
     });
   }
   return result;
+};
+
+/**
+ * Returns a copy of the stored reviews with the given reviews of one product
+ * added. Reviews by other reviewers of that product are kept; a reviewer's
+ * earlier review of it is replaced. The input maps are not changed.
+ */
+export const mergeProductReviewsData = (
+  productReviewsData: Map<string, Map<string, Map<string, string[][]>>>,
+  merchantPubkey: string,
+  productDTag: string,
+  reviews: Map<string, string[][]>
+): Map<string, Map<string, Map<string, string[][]>>> => {
+  const merged = new Map(productReviewsData);
+  const products = new Map(productReviewsData.get(merchantPubkey));
+  const reviewers = new Map(products.get(productDTag));
+  for (const [reviewerPubkey, entries] of reviews) {
+    reviewers.set(reviewerPubkey, entries);
+  }
+  products.set(productDTag, reviewers);
+  merged.set(merchantPubkey, products);
+  return merged;
 };
 
 export const summarizeProductReviews = (

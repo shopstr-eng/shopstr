@@ -29,13 +29,48 @@ export const getRatingsByCategory = (tags: string[][]): Map<string, number> => {
 export const getRatingValue = (tags: string[][], type: string): number =>
   getRatingsByCategory(tags).get(type) ?? 0;
 
+// The old Shopstr review form (before the product traits) always sent exactly
+// these five categories, each 0 or 1, and an unticked "Good X" box became a 0.
+// Such a 0 means "not rated", not "bad".
+export const LEGACY_FORM_CATEGORIES = [
+  "thumb",
+  "value",
+  "quality",
+  "delivery",
+  "communication",
+] as const;
+
+/** True when the ratings have exactly the old Shopstr form's shape. */
+export const isLegacyFormReview = (ratings: Map<string, number>): boolean =>
+  ratings.size === LEGACY_FORM_CATEGORIES.length &&
+  LEGACY_FORM_CATEGORIES.every(
+    (key) => ratings.get(key) === 0 || ratings.get(key) === 1
+  );
+
+/**
+ * The ratings that count for a review: getRatingsByCategory, minus the 0
+ * valued traits of a review from the old Shopstr form. The thumb is always
+ * kept. Reviews of any other shape are returned as published. Applying it
+ * twice gives the same result, because the result no longer has the old shape.
+ */
+export const getCountedRatings = (tags: string[][]): Map<string, number> => {
+  const ratings = getRatingsByCategory(tags);
+  if (!isLegacyFormReview(ratings)) return ratings;
+  for (const [key, value] of ratings) {
+    if (key !== "thumb" && value === 0) ratings.delete(key);
+  }
+  return ratings;
+};
+
 /**
  * Returns a score between 0 and 1, or null when the review has no valid
  * rating. A thumb counts for half. The other categories share the other half.
- * Without other categories the thumb is the whole score.
+ * Without other categories the thumb is the whole score. Only the counted
+ * ratings are used (see getCountedRatings), so a trait that was not rated
+ * does not pull the score down.
  */
 export const getReviewScore = (tags: string[][]): number | null => {
-  const ratings = getRatingsByCategory(tags);
+  const ratings = getCountedRatings(tags);
   if (ratings.size === 0) return null;
 
   const others = [...ratings.entries()].filter(([key]) => key !== "thumb");
