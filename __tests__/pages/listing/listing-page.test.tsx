@@ -75,6 +75,8 @@ jest.mock("@/utils/parsers/product-parser-functions", () => ({
     return {
       id: event.id,
       pubkey: event.pubkey,
+      d: event.tags.find((tag: string[]) => tag[0] === "d")?.[1],
+      currency: event.tags.find((tag: string[]) => tag[0] === "currency")?.[1],
       title,
       summary:
         event.tags.find((tag: string[]) => tag[0] === "summary")?.[1] || "",
@@ -110,6 +112,30 @@ jest.mock(
       );
     }
 );
+
+jest.mock("@/components/utility-components/product-card", () => ({
+  __esModule: true,
+  default: ({ productData }: { productData: { title: string } }) => (
+    <div data-testid="product-card">{productData.title}</div>
+  ),
+}));
+
+jest.mock("@/components/product-reviews", () => ({
+  __esModule: true,
+  default: ({
+    merchantPubkey,
+    productDTag,
+  }: {
+    merchantPubkey: string;
+    productDTag?: string;
+  }) => (
+    <div
+      data-testid="product-reviews"
+      data-merchant-pubkey={merchantPubkey}
+      data-product-d-tag={productDTag}
+    />
+  ),
+}));
 
 jest.mock("@/components/storefront/storefront-theme-wrapper", () => ({
   __esModule: true,
@@ -155,12 +181,14 @@ function createEvent({
   summary = "",
   pubkey = "a".repeat(64),
   dTag = "listing-d-tag",
+  currency,
 }: {
   id: string;
   title: string;
   summary?: string;
   pubkey?: string;
   dTag?: string;
+  currency?: string;
 }): NostrEvent {
   return {
     id,
@@ -172,6 +200,7 @@ function createEvent({
       ["title", title],
       ["summary", summary],
       ["image", "https://example.com/listing.png"],
+      ...(currency ? [["currency", currency]] : []),
     ],
     content: "",
     sig: "f".repeat(128),
@@ -297,6 +326,84 @@ describe("Listing page direct-load reconciliation", () => {
     expect(
       screen.getByRole("button", { name: /\+ Follow/i })
     ).toBeInTheDocument();
+  });
+
+  test("does not render product reviews on zapsnag product pages", () => {
+    const zapsnagEvent: NostrEvent = {
+      id: "zapsnag-event",
+      pubkey: "b".repeat(64),
+      created_at: 1710000000,
+      kind: 1,
+      tags: [],
+      content: "zapsnag listing",
+      sig: "f".repeat(128),
+    };
+
+    mockParseZapsnagNote.mockReturnValue({
+      id: zapsnagEvent.id,
+      pubkey: zapsnagEvent.pubkey,
+      d: "zapsnag",
+      title: "Zapsnag Listing",
+      summary: "Flash sale",
+      images: ["https://example.com/zapsnag.png"],
+    } as ProductData);
+
+    renderListingPage({
+      initialProductEvent: zapsnagEvent,
+      productEvents: [],
+      isLoading: true,
+    });
+
+    expect(screen.getByText("Zapsnag Listing")).toBeInTheDocument();
+    expect(screen.queryByTestId("product-reviews")).not.toBeInTheDocument();
+  });
+
+  test("renders product reviews for the listing below the related products", async () => {
+    const sellerPubkey = "a".repeat(64);
+    const laptopEvent = createEvent({
+      id: "laptop-event-id",
+      title: "Lenovo Laptop",
+      dTag: "laptop",
+      currency: "USD",
+    });
+    const printerEvent = createEvent({
+      id: "printer-event-id",
+      title: "Lenovo Printer",
+      dTag: "printer",
+      currency: "USD",
+    });
+
+    routerState = {
+      ...routerState,
+      query: { productId: ["Lenovo-Laptop"] },
+    };
+
+    renderListingPage({
+      initialProductEvent: null,
+      productEvents: [laptopEvent, printerEvent],
+      isLoading: false,
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("checkout-card")).toHaveTextContent(
+        "Lenovo Laptop"
+      )
+    );
+
+    const relatedHeading = screen.getByRole("heading", {
+      name: "Products you may like",
+    });
+    const reviews = screen.getByTestId("product-reviews");
+    expect(reviews).toHaveAttribute("data-merchant-pubkey", sellerPubkey);
+    expect(reviews).toHaveAttribute("data-product-d-tag", "laptop");
+    expect(
+      relatedHeading.compareDocumentPosition(reviews) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("checkout-card").compareDocumentPosition(reviews) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
   });
 
   test("keeps the SSR-seeded listing visible for relay-hinted naddr routes after hydration", async () => {

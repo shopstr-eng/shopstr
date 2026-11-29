@@ -1517,6 +1517,7 @@ export const fetchReviews = async (
         merchantProducts.get(productDTag) ?? new Map<string, string[][]>();
       productReviews.set(event.pubkey, [
         ["comment", event.content],
+        ["created_at", String(event.created_at)],
         ...ratingTags,
       ]);
       merchantProducts.set(productDTag, productReviews);

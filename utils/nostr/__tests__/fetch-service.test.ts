@@ -9514,6 +9514,7 @@ describe("fetchReviews", () => {
 
       expect(shown).toEqual([
         ["comment", "new text"],
+        ["created_at", "300"],
         ["rating", "0", "thumb"],
       ]);
       expect(result.merchantScoresMap.get("seller-a")).toEqual([0]);
@@ -9541,13 +9542,13 @@ describe("fetchReviews", () => {
     });
   });
 
-  it("strips internal created_at entries from review payloads before resolving", async () => {
+  it("keeps the review's created_at as an entry in the review payload", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
 
     const { fetchReviews } = await import("../fetch-service");
 
-    const review = makeReviewEvent({ id: "cleanup-review" });
+    const review = makeReviewEvent({ id: "dated-review", created_at: 1234 });
 
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -9569,7 +9570,9 @@ describe("fetchReviews", () => {
       ?.get("listing-1")
       ?.get("reviewer-1");
     expect(reviewerTags).toBeDefined();
-    expect(reviewerTags!.some((item) => item[0] === "created_at")).toBe(false);
+    expect(reviewerTags!.filter((item) => item[0] === "created_at")).toEqual([
+      ["created_at", "1234"],
+    ]);
   });
 
   it("returns empty maps when the products list is empty", async () => {

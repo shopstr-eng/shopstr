@@ -104,9 +104,6 @@ export default function CheckoutCard({
   const [isAdded, setIsAdded] = useState(false);
 
   const [merchantReview, setMerchantReview] = useState(0);
-  const [productReviews, setProductReviews] =
-    useState<Map<string, string[][]>>();
-  const [isFetchingReviews, setIsFetchingReviews] = useState(false);
 
   const [merchantQuality, setMerchantQuality] = useState("");
 
@@ -251,7 +248,6 @@ export default function CheckoutCard({
   }, [cart, productData.id]);
 
   useEffect(() => {
-    setIsFetchingReviews(true);
     if (
       productData.pubkey &&
       reviewsContext.merchantReviewsData.has(productData.pubkey) &&
@@ -262,10 +258,7 @@ export default function CheckoutCard({
         "undefined"
     ) {
       const merchantScoresMap = reviewsContext.merchantReviewsData;
-      const productReviewScore = reviewsContext.productReviewsData.get(
-        productData.pubkey
-      );
-      if (merchantScoresMap && productReviewScore) {
+      if (merchantScoresMap) {
         for (const [productPubkey, scores] of merchantScoresMap.entries()) {
           if (productPubkey === productData.pubkey) {
             const averageScore =
@@ -273,18 +266,9 @@ export default function CheckoutCard({
             setMerchantReview(averageScore);
           }
         }
-        const productReviewValue = productData.d
-          ? productReviewScore.get(productData.d)
-          : undefined;
-        setProductReviews(
-          productReviewValue !== undefined
-            ? productReviewValue
-            : new Map<string, string[][]>()
-        );
       }
     }
-    setIsFetchingReviews(false);
-  }, [productData.pubkey, reviewsContext, productData.d]);
+  }, [productData.pubkey, reviewsContext]);
 
   useEffect(() => {
     if (containerRef.current) {
@@ -958,112 +942,6 @@ export default function CheckoutCard({
                   </button>
                 )}
               </div>
-              {!isFetchingReviews && productReviews && (
-                <div className="mt-4 max-w-full p-4 pt-4">
-                  <h3 className="text-light-text dark:text-dark-text mb-3 text-lg font-semibold">
-                    Product Reviews
-                  </h3>
-                  {productReviews.size > 0 ? (
-                    <div className="space-y-3">
-                      {Array.from(productReviews.entries()).map(
-                        ([reviewerPubkey, reviewData]) => (
-                          <div
-                            key={reviewerPubkey}
-                            className="rounded-lg border-2 border-black p-3 dark:border-white"
-                          >
-                            <div className="mb-2 flex items-center gap-2">
-                              <ProfileWithDropdown
-                                pubkey={reviewerPubkey}
-                                dropDownKeys={
-                                  reviewerPubkey === userPubkey
-                                    ? ["shop_profile"]
-                                    : [
-                                        "shop",
-                                        "inquiry",
-                                        "copy_npub",
-                                        "report_profile",
-                                        "follow",
-                                      ]
-                                }
-                              />
-                            </div>
-                            <div className="flex flex-col">
-                              <div className="mb-1 flex flex-wrap gap-2">
-                                {reviewData.map(
-                                  ([_, value, category], index) => {
-                                    if (category === undefined) {
-                                      // Don't render the comment here; we'll show it later.
-                                      return null;
-                                    } else if (category === "thumb") {
-                                      return (
-                                        <Chip
-                                          key={index}
-                                          className={`text-light-text dark:text-dark-text ${
-                                            value === "1"
-                                              ? "bg-green-500"
-                                              : "bg-red-500"
-                                          }`}
-                                        >
-                                          {`overall: ${
-                                            value === "1" ? "👍" : "👎"
-                                          }`}
-                                        </Chip>
-                                      );
-                                    } else {
-                                      // Render chips for other categories
-                                      return (
-                                        <Chip
-                                          key={index}
-                                          className={`text-light-text dark:text-dark-text ${
-                                            value === "1"
-                                              ? "bg-green-500"
-                                              : "bg-red-500"
-                                          }`}
-                                        >
-                                          {`${category}: ${
-                                            value === "1" ? "👍" : "👎"
-                                          }`}
-                                        </Chip>
-                                      );
-                                    }
-                                  }
-                                )}
-                              </div>
-                              {reviewData.map(([category, value], index) => {
-                                if (category === "comment" && value !== "") {
-                                  // Render the comment text below the chips
-                                  return (
-                                    <p
-                                      key={index}
-                                      className="text-light-text dark:text-dark-text italic"
-                                    >
-                                      &ldquo;{value}&rdquo;
-                                    </p>
-                                  );
-                                }
-                                return null;
-                              })}
-                            </div>
-                          </div>
-                        )
-                      )}
-                    </div>
-                  ) : (
-                    <div className="flex justify-center">
-                      <div className="bg-light-fg dark:bg-dark-fg w-full max-w-xl rounded-lg p-10 text-center shadow-lg">
-                        <span className="text-light-text dark:text-dark-text block text-5xl">
-                          No reviews . . . yet!
-                        </span>
-                        <div className="flex flex-col items-center justify-center gap-3 pt-5 opacity-80">
-                          <span className="text-light-text dark:text-dark-text text-2xl">
-                            Be the first to leave a review!
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           </>
         ) : (

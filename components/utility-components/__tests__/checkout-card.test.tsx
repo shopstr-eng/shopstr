@@ -629,3 +629,40 @@ describe("merchant-quality badge thresholds", () => {
     expect(screen.queryByText("Questionable")).not.toBeInTheDocument();
   });
 });
+
+describe("product reviews", () => {
+  it("no longer renders the reviews of the listing", () => {
+    renderCheckoutCard(
+      { d: "listing-d" },
+      {
+        reviews: {
+          merchantReviewsData: new Map([[SELLER_PUBKEY, [1]]]),
+          productReviewsData: new Map([
+            [
+              SELLER_PUBKEY,
+              new Map([
+                [
+                  "listing-d",
+                  new Map([
+                    [
+                      "reviewer_pubkey",
+                      [
+                        ["comment", "Lovely listing"],
+                        ["rating", "1", "thumb"],
+                      ],
+                    ],
+                  ]),
+                ],
+              ]),
+            ],
+          ]),
+        },
+      }
+    );
+
+    // The seller badge still uses the review data.
+    expect(screen.getByText("Trustworthy")).toBeInTheDocument();
+    expect(screen.queryByText("Product Reviews")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Lovely listing/)).not.toBeInTheDocument();
+  });
+});

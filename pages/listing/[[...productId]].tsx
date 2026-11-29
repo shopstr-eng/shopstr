@@ -20,6 +20,7 @@ import { parseZapsnagNote } from "@/utils/parsers/zapsnag-parser";
 import CheckoutCard from "../../components/utility-components/checkout-card";
 import ZapsnagButton from "../../components/ZapsnagButton";
 import RelatedProducts from "@/components/related-products";
+import ProductReviews from "@/components/product-reviews";
 import { ProductContext, ProfileMapContext } from "../../utils/context/context";
 import { nip19 } from "nostr-tools";
 import {
@@ -540,6 +541,11 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
                 p2pk={p2pk}
               />
               <RelatedProducts currentProduct={productData} />
+              <ProductReviews
+                key={`reviews-${productData.id}`}
+                merchantPubkey={productData.pubkey}
+                productDTag={productData.d}
+              />
             </>
           )
         ) : isListingNotFound ? (
