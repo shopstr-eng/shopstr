@@ -1,6 +1,10 @@
 import { z } from "zod/v4";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getDbPool } from "@/utils/db/db-service";
+import {
+  fetchProductByDTagAndPubkey,
+  fetchProductByIdFromDb,
+  getDbPool,
+} from "@/utils/db/db-service";
 import { buildPricingBlock } from "@/utils/parsers/product-tag-helpers";
 import {
   parseProductEvent,
@@ -126,6 +130,24 @@ async function fetchAllProductsFromDbStrict(
   } finally {
     if (client) client.release();
   }
+}
+
+// Looks one listing up by event id, whatever its age (the product list query
+// only covers the newest listings). As in that query, a superseded revision is
+// not returned.
+async function fetchCurrentProductByIdStrict(
+  productId: string
+): Promise<NostrEvent | null> {
+  const requested = await fetchProductByIdFromDb(productId, { rethrow: true });
+  if (!requested) return null;
+
+  const dTag = getTagValue(requested.tags, "d");
+  if (dTag === undefined) return requested;
+
+  const latest = await fetchProductByDTagAndPubkey(dTag, requested.pubkey, {
+    rethrow: true,
+  });
+  return latest && latest.id !== requested.id ? null : requested;
 }
 
 async function fetchAllProfilesFromDbStrict(): Promise<NostrEvent[]> {
@@ -348,12 +370,11 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
     async ({ productId }) => {
       const startTime = Date.now();
       try {
-        const events = await withTimeout(
-          fetchAllProductsFromDbStrict(),
+        const event = await withTimeout(
+          fetchCurrentProductByIdStrict(productId),
           DB_TIMEOUT_MS,
-          "fetchAllProductsFromDb"
+          "get_product_details DB fetch"
         );
-        const event = events.find((e) => e.id === productId);
 
         if (!event) {
           return {
