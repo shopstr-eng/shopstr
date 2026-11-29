@@ -3,9 +3,11 @@ import { Button, Select, SelectItem } from "@heroui/react";
 import { ReviewsContext } from "@/utils/context/context";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
+import ReviewStars from "@/components/utility-components/review-stars";
 import ProductReviewCard from "./product-review-card";
 import {
   INITIAL_VISIBLE_REVIEWS,
+  PRODUCT_REVIEWS_SECTION_ID,
   ReviewSortOrder,
   sortProductReviews,
   summarizeProductReviews,
@@ -66,7 +68,6 @@ export default function ProductReviews({
   };
 
   const starsText = summary.stars.toFixed(1);
-  const litStars = Math.round(summary.stars);
   const countText = `${summary.count} ${
     summary.count === 1 ? "review" : "reviews"
   }`;
@@ -87,25 +88,11 @@ export default function ProductReviews({
       <div className="grid grid-cols-1 gap-6 md:grid-cols-[minmax(240px,1fr)_2fr] md:gap-8">
         <div className="md:sticky md:top-24 md:self-start md:rounded-lg md:border-2 md:border-black md:p-4 md:dark:border-white">
           <div className="flex items-center gap-2">
-            <div
-              role="img"
-              aria-label={`${starsText} out of 5 stars`}
-              className="flex gap-0.5 text-xl"
-            >
-              {Array.from({ length: 5 }).map((_, i) => (
-                <span
-                  key={i}
-                  aria-hidden="true"
-                  className={
-                    i < litStars
-                      ? "text-shopstr-purple dark:text-shopstr-yellow"
-                      : "text-gray-300 dark:text-gray-600"
-                  }
-                >
-                  ★
-                </span>
-              ))}
-            </div>
+            <ReviewStars
+              stars={summary.stars}
+              label={`${starsText} out of 5 stars`}
+              className="text-xl"
+            />
             <span className="text-light-text dark:text-dark-text text-lg font-bold">
               {starsText}
             </span>
@@ -193,9 +180,9 @@ export default function ProductReviews({
   return (
     <section
       ref={sectionRef}
-      id="reviews"
+      id={PRODUCT_REVIEWS_SECTION_ID}
       aria-labelledby="product-reviews-heading"
-      className="mx-3 mt-4 mb-12 md:mx-6"
+      className="mx-3 mt-4 mb-12 scroll-mt-24 md:mx-6"
     >
       <h2
         id="product-reviews-heading"

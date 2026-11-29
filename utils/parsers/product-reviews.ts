@@ -5,6 +5,10 @@ import {
 
 export const INITIAL_VISIBLE_REVIEWS = 3;
 
+// The id of the reviews section on the listing page. The rating summary near
+// the title scrolls to it.
+export const PRODUCT_REVIEWS_SECTION_ID = "reviews";
+
 // The traits the Shopstr review form asks about, in display order. Other
 // categories (from other clients) still show on their review, but are left
 // out of the summary.

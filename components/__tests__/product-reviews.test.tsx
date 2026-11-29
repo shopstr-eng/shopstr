@@ -148,6 +148,14 @@ describe("ProductReviews", () => {
     expect(screen.queryByText("No reviews yet")).not.toBeInTheDocument();
   });
 
+  it("has a stable id with a scroll margin for the fixed navbar", () => {
+    renderReviews({ isLoading: false });
+
+    const section = screen.getByRole("region", { name: "Product reviews" });
+    expect(section).toHaveAttribute("id", "reviews");
+    expect(section).toHaveClass("scroll-mt-24");
+  });
+
   it("shows the empty state once loading is done", () => {
     renderReviews({ isLoading: false });
 

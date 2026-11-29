@@ -44,6 +44,7 @@ import VolumeSelector from "./volume-selector";
 import WeightSelector from "./weight-selector";
 import BulkSelector from "./bulk-selector";
 import ZapsnagButton from "@/components/ZapsnagButton";
+import ProductRatingSummary from "@/components/product-rating-summary";
 import { RawEventModal, EventIdModal } from "./modals/event-modals";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import useReportEventFlow from "./use-report-event-flow";
@@ -711,6 +712,12 @@ export default function CheckoutCard({
                       </Dropdown>
                     )}
                   </div>
+                  {!isZapsnag && (
+                    <ProductRatingSummary
+                      merchantPubkey={productData.pubkey}
+                      productDTag={productData.d}
+                    />
+                  )}
                   {productData.expiration && (
                     <p
                       className={`mt-1 text-left text-sm ${

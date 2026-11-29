@@ -666,3 +666,52 @@ describe("product reviews", () => {
     expect(screen.queryByText(/Lovely listing/)).not.toBeInTheDocument();
   });
 });
+
+describe("rating summary near the title", () => {
+  const reviewsFor = (dTag: string) => ({
+    reviews: {
+      productReviewsData: new Map([
+        [
+          SELLER_PUBKEY,
+          new Map([
+            [
+              dTag,
+              new Map([
+                ["reviewer_a", [["rating", "1", "thumb"]]],
+                ["reviewer_b", [["rating", "0", "thumb"]]],
+              ]),
+            ],
+          ]),
+        ],
+      ]),
+    },
+  });
+
+  it("shows the average rating right after the title", () => {
+    renderCheckoutCard({ d: "listing-d" }, reviewsFor("listing-d"));
+
+    const summary = screen.getByRole("button", {
+      name: "Rated 2.5 out of 5 from 2 reviews. Go to reviews",
+    });
+    const title = screen.getByRole("heading", { name: "Test Item" });
+    expect(
+      title.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it("shows nothing when the listing has no reviews", () => {
+    renderCheckoutCard({ d: "listing-d" });
+
+    expect(
+      screen.queryByRole("button", { name: /Go to reviews/ })
+    ).not.toBeInTheDocument();
+  });
+
+  it("is not shown for a zapsnag listing", () => {
+    renderCheckoutCard({ d: "zapsnag" }, reviewsFor("zapsnag"));
+
+    expect(
+      screen.queryByRole("button", { name: /Go to reviews/ })
+    ).not.toBeInTheDocument();
+  });
+});
