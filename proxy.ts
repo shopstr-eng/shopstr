@@ -1,15 +1,10 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { nip19 } from "nostr-tools";
-
-const SHOPSTR_DOMAINS = ["shopstr.market", "shopstr.store"];
-
-function getShopstrBaseDomain(hostname: string): string | null {
-  for (const domain of SHOPSTR_DOMAINS) {
-    if (hostname.includes(domain)) return domain;
-  }
-  return null;
-}
+import {
+  getShopstrBaseDomain,
+  isLocalOrReplitHost,
+} from "@/utils/storefront-domains";
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -43,16 +38,7 @@ export function proxy(request: NextRequest) {
     }
   }
 
-  if (
-    hostname &&
-    !baseDomain &&
-    !hostname.includes("localhost") &&
-    !hostname.includes("replit") &&
-    !hostname.includes("127.0.0.1") &&
-    !hostname.includes(".repl.co") &&
-    !hostname.includes(".replit.dev") &&
-    !hostname.includes(".replit.app")
-  ) {
+  if (hostname && !baseDomain && !isLocalOrReplitHost(hostname)) {
     if (pathname.startsWith("/_next/")) {
       return NextResponse.next();
     }

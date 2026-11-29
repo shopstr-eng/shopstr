@@ -7,6 +7,7 @@ import {
   verifySignedHttpRequestProof,
 } from "@/utils/nostr/request-auth";
 import { checkRateLimit, getRequestIp } from "@/utils/rate-limit";
+import { normalizeCustomDomain } from "@/utils/storefront-domains";
 
 const pool = getDbPool();
 
@@ -30,10 +31,11 @@ export default async function handler(
   if (req.method === "POST") {
     const { domain } = req.body ?? {};
 
-    if (!domain) {
+    if (!domain || typeof domain !== "string") {
       return res.status(400).json({ error: "domain is required" });
     }
 
+    // The signed proof covers the domain as the client wrote it (lowercased).
     const cleanDomain = domain.toLowerCase().trim();
     const signedEvent = extractSignedEventFromRequest(req);
     const ownerPubkey = signedEvent?.pubkey ?? "";
@@ -51,6 +53,11 @@ export default async function handler(
         .json({ error: verification.error });
     }
 
+    const storedDomain = normalizeCustomDomain(cleanDomain);
+    if (!storedDomain) {
+      return res.status(400).json({ error: "Invalid domain" });
+    }
+
     const slugResult = await pool.query(
       "SELECT slug FROM shop_slugs WHERE pubkey = $1",
       [ownerPubkey]
@@ -66,15 +73,15 @@ export default async function handler(
         `INSERT INTO custom_domains (pubkey, domain, shop_slug, verified) 
          VALUES ($1, $2, $3, false) 
          ON CONFLICT (pubkey) DO UPDATE SET domain = $2, shop_slug = $3, verified = false, updated_at = NOW()`,
-        [ownerPubkey, cleanDomain, slugResult.rows[0].slug]
+        [ownerPubkey, storedDomain, slugResult.rows[0].slug]
       );
 
       return res.status(200).json({
-        domain: cleanDomain,
+        domain: storedDomain,
         verified: false,
         instructions: {
           type: "CNAME",
-          host: cleanDomain,
+          host: storedDomain,
           value: "shopstr.market",
           note: "Add a CNAME record pointing your domain to shopstr.market. Verification may take up to 24 hours after DNS propagation.",
         },
