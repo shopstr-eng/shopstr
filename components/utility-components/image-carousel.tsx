@@ -90,6 +90,7 @@ export default function ImageCarousel({
               onClickHandler();
             }}
             title={label}
+            aria-label={label}
           >
             <ChevronLeftIcon className="h-6 w-6 text-black dark:text-white" />
           </button>
@@ -105,13 +106,17 @@ export default function ImageCarousel({
               onClickHandler();
             }}
             title={label}
+            aria-label={label}
           >
             <ChevronRightIcon className="h-6 w-6 text-black dark:text-white" />
           </button>
         )
       }
-      renderIndicator={(onClickHandler, isSelected, index, label) => {
+      renderIndicator={(onClickHandler, isSelected, index) => {
         const base = "inline-block w-3 h-3 rounded-full mx-1 cursor-pointer";
+        const imageLabel = productTitle
+          ? `${productTitle} — image ${index + 1} of ${images.length}`
+          : `Image ${index + 1} of ${images.length}`;
         return (
           <li
             key={index}
@@ -125,7 +130,16 @@ export default function ImageCarousel({
               e.stopPropagation();
               onClickHandler(e);
             }}
-            title={`${label} ${index + 1}`}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                onClickHandler(e);
+              }
+            }}
+            title={imageLabel}
+            aria-label={imageLabel}
+            aria-current={isSelected ? true : undefined}
             role="button"
             tabIndex={0}
           />
