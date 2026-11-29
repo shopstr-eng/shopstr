@@ -16,7 +16,7 @@ import {
 } from "@/utils/mcp/order-payment";
 import { authenticateRequest, initializeApiKeysTable } from "@/utils/mcp/auth";
 import {
-  fetchAllProductsFromDb,
+  DatabaseUnavailableError,
   fetchAllProfilesFromDb,
   registerOrderParticipants,
   validateDiscountCode,
@@ -32,7 +32,10 @@ import {
   formatOrderForResponse,
   CreateOrderInput,
 } from "@/mcp/tools/purchase-tools";
-import { parseTags } from "@/utils/parsers/product-parser-functions";
+import {
+  ListingNotFoundError,
+  resolveLatestListing,
+} from "@/utils/payments/listing-resolution";
 import {
   PricingValidationError,
   requireAvailableListing,
@@ -189,17 +192,9 @@ async function handleCreateOrder(
   }
 
   try {
-    const allProducts = await fetchAllProductsFromDb();
-    const productEvent = allProducts.find((p) => p.id === productId);
-
-    if (!productEvent) {
-      return res.status(404).json({ error: "Product not found" });
-    }
-
-    const product = parseTags(productEvent);
-    if (!product) {
-      return res.status(500).json({ error: "Failed to parse product data" });
-    }
+    // As in the web checkout: look the listing up by id, then price and record
+    // its latest revision.
+    const product = await resolveLatestListing(productId);
 
     // Same rule as the web checkout: no sold, expired or out-of-stock listings.
     try {
@@ -366,7 +361,7 @@ async function handleCreateOrder(
         apiKeyId,
         buyerPubkey,
         product,
-        productId,
+        product.id,
         effectiveQuantity,
         totalAmount,
         currency,
@@ -383,7 +378,7 @@ async function handleCreateOrder(
       apiKeyId,
       buyerPubkey,
       product,
-      productId,
+      product.id,
       effectiveQuantity,
       totalAmount,
       currency,
@@ -391,6 +386,14 @@ async function handleCreateOrder(
       pricingBlock
     );
   } catch (error) {
+    if (error instanceof ListingNotFoundError) {
+      return res.status(404).json({ error: "Product not found" });
+    }
+    if (error instanceof DatabaseUnavailableError) {
+      return res.status(503).json({
+        error: "Service temporarily unavailable. Please try again.",
+      });
+    }
     console.error("Failed to create MCP order:", error);
     return res.status(500).json({
       error: "Failed to create order",
