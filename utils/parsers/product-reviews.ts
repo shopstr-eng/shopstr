@@ -125,6 +125,17 @@ export type ProductReview = {
 
 export type ReviewSortOrder = "newest" | "positive" | "negative";
 
+// Which reviews the reviews section shows: all of them, or only those from
+// verified purchases.
+export type ReviewFilter = "all" | "verified";
+
+/** The reviews whose author is in `verifiedReviewers`, in the same order. */
+export const filterVerifiedReviews = (
+  reviews: ProductReview[],
+  verifiedReviewers: ReadonlySet<string>
+): ProductReview[] =>
+  reviews.filter((review) => verifiedReviewers.has(review.reviewerPubkey));
+
 export type TraitSummary = {
   key: string;
   label: string;

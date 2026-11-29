@@ -26,6 +26,12 @@ jest.mock("@/utils/cashu/p2pk-checkout", () => ({
 
 jest.mock("next/router", () => ({ useRouter: () => ({ push: jest.fn() }) }));
 
+// The rating summary asks for verified reviewers; keep it pending so it never
+// uses the fetch mock the discount tests rely on.
+jest.mock("@/utils/db/verified-reviewers-client", () => ({
+  fetchVerifiedReviewers: jest.fn(() => new Promise(() => {})),
+}));
+
 jest.mock("nostr-tools", () => ({
   nip19: { decode: jest.fn(), encode: jest.fn(), npubEncode: jest.fn() },
   Event: {},

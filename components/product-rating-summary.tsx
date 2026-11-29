@@ -1,7 +1,9 @@
 import { useContext, useMemo } from "react";
 import { ReviewsContext } from "@/utils/context/context";
 import ReviewStars from "@/components/utility-components/review-stars";
+import { useVerifiedReviewers } from "@/components/hooks/use-verified-reviewers";
 import {
+  filterVerifiedReviews,
   PRODUCT_REVIEWS_SECTION_ID,
   summarizeProductReviews,
   toProductReviews,
@@ -24,8 +26,9 @@ const scrollToReviews = () => {
 
 /**
  * The average rating shown near the listing title. Uses the same summary as
- * the reviews section, so both always show the same number. Renders nothing
- * when the product has no reviews.
+ * the reviews section, so both always show the same number. Adds the number of
+ * verified purchases to the count once it is known. Renders nothing when the
+ * product has no reviews.
  */
 export default function ProductRatingSummary({
   merchantPubkey,
@@ -33,16 +36,25 @@ export default function ProductRatingSummary({
 }: ProductRatingSummaryProps) {
   const { productReviewsData } = useContext(ReviewsContext);
 
-  const summary = useMemo(
+  const reviews = useMemo(
     () =>
-      summarizeProductReviews(
-        toProductReviews(
-          productDTag
-            ? productReviewsData.get(merchantPubkey)?.get(productDTag)
-            : undefined
-        )
+      toProductReviews(
+        productDTag
+          ? productReviewsData.get(merchantPubkey)?.get(productDTag)
+          : undefined
       ),
     [productReviewsData, merchantPubkey, productDTag]
+  );
+  // Always from all reviews, also while the section is filtered.
+  const summary = useMemo(() => summarizeProductReviews(reviews), [reviews]);
+  const verifiedReviewers = useVerifiedReviewers(
+    merchantPubkey,
+    productDTag,
+    reviews
+  );
+  const verifiedCount = useMemo(
+    () => filterVerifiedReviews(reviews, verifiedReviewers).length,
+    [reviews, verifiedReviewers]
   );
 
   if (summary.count === 0) return null;
@@ -51,12 +63,19 @@ export default function ProductRatingSummary({
   const countText = `${summary.count} ${
     summary.count === 1 ? "review" : "reviews"
   }`;
+  const verifiedText = verifiedCount > 0 ? ` · ${verifiedCount} verified` : "";
+  const verifiedLabel =
+    verifiedCount > 0
+      ? `, ${verifiedCount} from ${
+          verifiedCount === 1 ? "a verified purchase" : "verified purchases"
+        }`
+      : "";
 
   return (
     <button
       type="button"
       onClick={scrollToReviews}
-      aria-label={`Rated ${starsText} out of 5 from ${countText}. Go to reviews`}
+      aria-label={`Rated ${starsText} out of 5 from ${countText}${verifiedLabel}. Go to reviews`}
       className="group mt-2 flex flex-wrap items-center gap-x-2 text-left"
     >
       <ReviewStars stars={summary.stars} className="text-lg" />
@@ -64,7 +83,7 @@ export default function ProductRatingSummary({
         {starsText}
       </span>
       <span className="text-sm text-purple-500 group-hover:text-purple-700 group-hover:underline dark:text-yellow-500 dark:group-hover:text-yellow-700">
-        {`(${countText})`}
+        {`(${countText}${verifiedText})`}
       </span>
     </button>
   );

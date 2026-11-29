@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useMemo, useRef, useState } from "react";
 import { Button, Select, SelectItem } from "@heroui/react";
 import { CheckBadgeIcon } from "@heroicons/react/24/outline";
 import { ReviewsContext } from "@/utils/context/context";
@@ -6,10 +6,13 @@ import { SignerContext } from "@/components/utility-components/nostr-context-pro
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import ReviewStars from "@/components/utility-components/review-stars";
 import ProductReviewCard from "./product-review-card";
-import { fetchVerifiedReviewers } from "@/utils/db/verified-reviewers-client";
+import ProductReviewFilter from "./product-review-filter";
+import { useVerifiedReviewers } from "@/components/hooks/use-verified-reviewers";
 import {
+  filterVerifiedReviews,
   INITIAL_VISIBLE_REVIEWS,
   PRODUCT_REVIEWS_SECTION_ID,
+  ReviewFilter,
   ReviewSortOrder,
   sortProductReviews,
   summarizeProductReviews,
@@ -38,10 +41,8 @@ export default function ProductReviews({
   const { pubkey: userPubkey } = useContext(SignerContext);
 
   const [sortOrder, setSortOrder] = useState<ReviewSortOrder>("newest");
+  const [filter, setFilter] = useState<ReviewFilter>("all");
   const [isExpanded, setIsExpanded] = useState(false);
-  const [verifiedReviewers, setVerifiedReviewers] = useState<Set<string>>(
-    () => new Set()
-  );
   const sectionRef = useRef<HTMLElement>(null);
 
   const reviews = useMemo(
@@ -53,43 +54,41 @@ export default function ProductReviews({
       ),
     [productReviewsData, merchantPubkey, productDTag]
   );
-  const summary = useMemo(() => summarizeProductReviews(reviews), [reviews]);
-  // Changes only when the set of reviewers changes (DB pass, relay pass, a
-  // just-posted review), so sorting or expanding never fetches again.
-  const reviewerKey = useMemo(
-    () =>
-      reviews
-        .map((review) => review.reviewerPubkey)
-        .sort()
-        .join(","),
-    [reviews]
+  const verifiedReviewers = useVerifiedReviewers(
+    merchantPubkey,
+    productDTag,
+    reviews
   );
-
-  useEffect(() => {
-    if (!productDTag || reviewerKey === "") return;
-    let cancelled = false;
-    fetchVerifiedReviewers(merchantPubkey, productDTag, reviewerKey).then(
-      (verified) => {
-        if (!cancelled) setVerifiedReviewers(verified);
-      }
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [merchantPubkey, productDTag, reviewerKey]);
-
-  // Counted from the reviews shown, so a pubkey without a review here never
-  // counts.
-  const verifiedCount = useMemo(
-    () =>
-      reviews.filter((review) => verifiedReviewers.has(review.reviewerPubkey))
-        .length,
+  // From the reviews shown, so a pubkey without a review here never counts.
+  const verifiedReviews = useMemo(
+    () => filterVerifiedReviews(reviews, verifiedReviewers),
     [reviews, verifiedReviewers]
   );
-  const sortedReviews = useMemo(
-    () => sortProductReviews(reviews, sortOrder),
-    [reviews, sortOrder]
+  const verifiedCount = verifiedReviews.length;
+
+  // The verified list became empty (a later fetch failed or found none):
+  // fall back to all reviews for good, instead of jumping back later.
+  if (filter === "verified" && verifiedCount === 0) {
+    setFilter("all");
+    setIsExpanded(false);
+  }
+  const isVerifiedOnly = filter === "verified" && verifiedCount > 0;
+  const shownReviews = isVerifiedOnly ? verifiedReviews : reviews;
+
+  // The summary box describes the reviews in the list.
+  const summary = useMemo(
+    () => summarizeProductReviews(shownReviews),
+    [shownReviews]
   );
+  const sortedReviews = useMemo(
+    () => sortProductReviews(shownReviews, sortOrder),
+    [shownReviews, sortOrder]
+  );
+
+  const changeFilter = (next: ReviewFilter) => {
+    setFilter(next);
+    setIsExpanded(false);
+  };
 
   const visibleReviews = isExpanded
     ? sortedReviews
@@ -109,8 +108,9 @@ export default function ProductReviews({
     summary.count === 1 ? "review" : "reviews"
   }`;
 
+  // Based on all reviews, so the heading row doesn't change when filtering.
   const sortControl =
-    reviews.length > 0 && summary.count >= 2 ? (
+    reviews.length >= 2 ? (
       <div className="flex items-center gap-2">
         <span className="text-light-text dark:text-dark-text shrink-0 text-sm">
           Sort by
@@ -170,9 +170,11 @@ export default function ProductReviews({
                 aria-hidden="true"
                 className="text-shopstr-purple dark:text-shopstr-yellow h-4 w-4 shrink-0"
               />
-              {`${verifiedCount} verified ${
-                verifiedCount === 1 ? "purchase" : "purchases"
-              }`}
+              {isVerifiedOnly
+                ? "Verified purchases only"
+                : `${verifiedCount} verified ${
+                    verifiedCount === 1 ? "purchase" : "purchases"
+                  }`}
             </p>
           )}
           {summary.traits.length > 0 && (
@@ -220,7 +222,9 @@ export default function ProductReviews({
               >
                 {isExpanded
                   ? "Show fewer"
-                  : `Show all ${summary.count} reviews`}
+                  : `Show all ${summary.count} ${
+                      isVerifiedOnly ? "verified reviews" : "reviews"
+                    }`}
               </Button>
             </div>
           )}
@@ -243,7 +247,17 @@ export default function ProductReviews({
         >
           Product reviews
         </h2>
-        {sortControl}
+        {(verifiedCount > 0 || sortControl) && (
+          <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
+            {verifiedCount > 0 && (
+              <ProductReviewFilter
+                value={isVerifiedOnly ? "verified" : "all"}
+                onChange={changeFilter}
+              />
+            )}
+            {sortControl}
+          </div>
+        )}
       </div>
       {content}
     </section>

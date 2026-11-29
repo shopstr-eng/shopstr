@@ -80,6 +80,42 @@ describe("fetchVerifiedReviewers", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("shares one request between calls made before it answers", async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+
+    const first = fetchVerifiedReviewers(MERCHANT, "listing", "b,c");
+    const second = fetchVerifiedReviewers(MERCHANT, "listing", "b,c");
+    answer(ok({ verifiedReviewers: ["b"] }));
+
+    await expect(first).resolves.toEqual(new Set(["b"]));
+    await expect(second).resolves.toEqual(new Set(["b"]));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a failed request that callers shared", async () => {
+    fetchMock
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(ok({ verifiedReviewers: ["b"] }));
+
+    const [first, second] = await Promise.all([
+      fetchVerifiedReviewers(MERCHANT, "listing", "b"),
+      fetchVerifiedReviewers(MERCHANT, "listing", "b"),
+    ]);
+    expect(first).toEqual(new Set());
+    expect(second).toEqual(new Set());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await expect(
+      fetchVerifiedReviewers(MERCHANT, "listing", "b")
+    ).resolves.toEqual(new Set(["b"]));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("does not cache a failure", async () => {
     fetchMock
       .mockResolvedValueOnce({ ok: false, status: 500 })

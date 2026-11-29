@@ -490,4 +490,213 @@ describe("ProductReviews", () => {
       expect(screen.queryByText("Verified purchase")).not.toBeInTheDocument();
     });
   });
+
+  describe("verified only filter", () => {
+    const resolveVerified = (pubkeys: string[]) =>
+      fetchVerifiedReviewersMock.mockResolvedValue(new Set(pubkeys));
+    const filterButton = (name: "All reviews" | "Verified only") =>
+      screen.getByRole("button", { name });
+    const traitRows = () =>
+      screen.getAllByRole("listitem").map((row) => row.textContent);
+
+    // v1 to v4 are verified purchases, u1 and u2 are not.
+    const mixedReviews = () =>
+      new Map<string, Entries>([
+        ["v1", review({ createdAt: 600, traits: { quality: "1" } })],
+        [
+          "v2",
+          review({
+            createdAt: 500,
+            thumb: "0",
+            traits: { quality: "0", delivery: "1" },
+          }),
+        ],
+        ["v3", review({ createdAt: 400 })],
+        ["v4", review({ createdAt: 300, traits: { quality: "1" } })],
+        ["u1", review({ createdAt: 700, thumb: "0", traits: { value: "0" } })],
+        ["u2", review({ createdAt: 200, traits: { value: "1" } })],
+      ]);
+    const VERIFIED = ["v1", "v2", "v3", "v4"];
+
+    it("is hidden while the fetch is pending", () => {
+      renderReviews({ reviews: mixedReviews() });
+
+      expect(
+        screen.queryByRole("group", { name: "Filter reviews" })
+      ).not.toBeInTheDocument();
+    });
+
+    it("is hidden when no review is verified", async () => {
+      resolveVerified(["stranger"]);
+      renderReviews({ reviews: mixedReviews() });
+      await act(async () => {});
+
+      expect(
+        screen.queryByRole("group", { name: "Filter reviews" })
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows all reviews by default", async () => {
+      resolveVerified(VERIFIED);
+      renderReviews({ reviews: mixedReviews() });
+
+      expect(
+        await screen.findByRole("group", { name: "Filter reviews" })
+      ).toBeInTheDocument();
+      expect(filterButton("All reviews")).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      expect(filterButton("Verified only")).toHaveAttribute(
+        "aria-pressed",
+        "false"
+      );
+      expect(reviewerOrder()).toEqual(["u1", "v1", "v2"]);
+      expect(screen.getByText("67% 👍 · 6 reviews")).toBeInTheDocument();
+      expect(screen.getByText("4 verified purchases")).toBeInTheDocument();
+      expect(traitRows()).toEqual([
+        "Quality67% · 3",
+        "Value50% · 2",
+        "Delivery100% · 1",
+      ]);
+      expect(
+        screen.getByRole("img", { name: "3.5 out of 5 stars" })
+      ).toBeInTheDocument();
+    });
+
+    it("filters the list and the summary to verified purchases", async () => {
+      resolveVerified(VERIFIED);
+      renderReviews({ reviews: mixedReviews() });
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Verified only" })
+      );
+
+      expect(filterButton("Verified only")).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      expect(reviewerOrder()).toEqual(["v1", "v2", "v3"]);
+      // Scores: v1 = 1, v2 = 0 * 0.5 + 0.5 * 0.5 = 0.25, v3 = 1, v4 = 1.
+      // Mean 0.8125 → 4.1 stars.
+      expect(
+        screen.getByRole("img", { name: "4.1 out of 5 stars" })
+      ).toBeInTheDocument();
+      expect(screen.getByText("75% 👍 · 4 reviews")).toBeInTheDocument();
+      expect(traitRows()).toEqual(["Quality67% · 3", "Delivery100% · 1"]);
+      // The label replaces the count, so 4 is not shown twice.
+      expect(screen.getByText("Verified purchases only")).toBeInTheDocument();
+      expect(
+        screen.queryByText("4 verified purchases")
+      ).not.toBeInTheDocument();
+      expect(screen.getAllByText("Verified purchase")).toHaveLength(3);
+
+      fireEvent.click(filterButton("All reviews"));
+      expect(reviewerOrder()).toEqual(["u1", "v1", "v2"]);
+      expect(screen.getByText("67% 👍 · 6 reviews")).toBeInTheDocument();
+      expect(screen.getByText("4 verified purchases")).toBeInTheDocument();
+    });
+
+    it("sorts and expands the filtered list", async () => {
+      resolveVerified(VERIFIED);
+      renderReviews({ reviews: mixedReviews() });
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Verified only" })
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show all 4 verified reviews" })
+      );
+      expect(reviewerOrder()).toEqual(["v1", "v2", "v3", "v4"]);
+
+      fireEvent.change(screen.getByRole("combobox", { name: "Sort reviews" }), {
+        target: { value: "negative" },
+      });
+      expect(reviewerOrder()).toEqual(["v2", "v1", "v3", "v4"]);
+      expect(fetchVerifiedReviewersMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("collapses Show all when switching", async () => {
+      resolveVerified(VERIFIED);
+      renderReviews({ reviews: mixedReviews() });
+      await screen.findByRole("group", { name: "Filter reviews" });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show all 6 reviews" })
+      );
+      expect(reviewerOrder()).toHaveLength(6);
+
+      fireEvent.click(filterButton("Verified only"));
+      expect(reviewerOrder()).toEqual(["v1", "v2", "v3"]);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show all 4 verified reviews" })
+      );
+      expect(reviewerOrder()).toHaveLength(4);
+
+      fireEvent.click(filterButton("All reviews"));
+      expect(reviewerOrder()).toEqual(["u1", "v1", "v2"]);
+      expect(
+        screen.getByRole("button", { name: "Show all 6 reviews" })
+      ).toBeInTheDocument();
+    });
+
+    it("keeps the sort control with a single verified review", async () => {
+      resolveVerified(["r1"]);
+      renderReviews({ reviews: fiveReviews() });
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Verified only" })
+      );
+
+      expect(reviewerOrder()).toEqual(["r1"]);
+      expect(screen.getByText("100% 👍 · 1 review")).toBeInTheDocument();
+      expect(
+        screen.getByRole("combobox", { name: "Sort reviews" })
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /Show all/ })
+      ).not.toBeInTheDocument();
+    });
+
+    it("falls back to all reviews when the verified list becomes empty", async () => {
+      resolveVerified(VERIFIED);
+      const reviews = mixedReviews();
+      const { rerender } = renderReviews({ reviews });
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Verified only" })
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show all 4 verified reviews" })
+      );
+
+      // A new review asks again, and that answer is empty (or failed).
+      resolveVerified([]);
+      const withNew = new Map([...reviews, ["u3", review({ createdAt: 800 })]]);
+      rerender(reviewsTree({ reviews: withNew }));
+      await act(async () => {});
+
+      expect(
+        screen.queryByRole("group", { name: "Filter reviews" })
+      ).not.toBeInTheDocument();
+      expect(reviewerOrder()).toEqual(["u3", "u1", "v1"]);
+      expect(screen.getByText("71% 👍 · 7 reviews")).toBeInTheDocument();
+      expect(
+        screen.queryByText("Verified purchases only")
+      ).not.toBeInTheDocument();
+
+      // A later answer with verified reviewers does not switch back by itself.
+      resolveVerified(VERIFIED);
+      rerender(
+        reviewsTree({
+          reviews: new Map([...withNew, ["u4", review({ createdAt: 50 })]]),
+        })
+      );
+      expect(
+        await screen.findByRole("group", { name: "Filter reviews" })
+      ).toBeInTheDocument();
+      expect(filterButton("All reviews")).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      expect(reviewerOrder()).toEqual(["u3", "u1", "v1"]);
+    });
+  });
 });

@@ -39,6 +39,10 @@ import {
   ThumbChoice,
 } from "@/utils/parsers/product-reviews";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
+import {
+  SEGMENT_BASE,
+  SEGMENT_IDLE,
+} from "@/components/utility-components/segmented-control-styles";
 
 type ReviewFormModalProps = {
   isOpen: boolean;
@@ -53,10 +57,6 @@ const NO_PRODUCT_ERROR = "This order has no product to review.";
 const OWN_PRODUCT_ERROR = "You can't review your own product.";
 const PUBLISH_ERROR = "Your review could not be posted. Please try again.";
 
-const SEGMENT_BASE =
-  "inline-flex items-center justify-center gap-2 rounded-lg border border-transparent text-sm font-medium [-webkit-tap-highlight-color:transparent] transition-[color,background-color,box-shadow,scale] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-shopstr-purple motion-safe:enabled:active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 dark:focus-visible:outline-shopstr-yellow";
-const SEGMENT_IDLE =
-  "text-gray-500 hover:text-light-text dark:text-gray-400 dark:hover:text-dark-text";
 const SEGMENT_SELECTED_UP =
   "bg-white text-green-600 shadow-sm dark:bg-neutral-900 dark:text-green-400";
 const SEGMENT_SELECTED_DOWN =
@@ -140,7 +140,7 @@ function ThumbChoiceGroup({
                 onChange(choice);
               }
             }}
-            className={`${SEGMENT_BASE} ${
+            className={`${SEGMENT_BASE} rounded-lg ${
               isOverall ? "h-11 px-4 sm:min-w-36" : "h-10 w-12"
             } ${
               isSelected
