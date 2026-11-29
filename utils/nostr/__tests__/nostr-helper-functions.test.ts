@@ -113,6 +113,7 @@ import {
 } from "@/utils/nostr/request-auth";
 import type { NostrEventTemplate } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
+import type { NostrManager } from "@/utils/nostr/nostr-manager";
 import { newPromiseWithTimeout } from "@/utils/timeout";
 
 const originalCrypto = globalThis.crypto;
@@ -1988,6 +1989,32 @@ describe("PostListing", () => {
     expect(result).toEqual(
       expect.objectContaining({ kind: 30402, id: "signed-30402" })
     );
+  });
+
+  it("gives an edit a newer timestamp when the previous revision is from the same second", async () => {
+    const signer = makeSigner();
+    const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
+    const previousCreatedAt = 1700000000;
+    const now = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(previousCreatedAt * 1000);
+
+    try {
+      const result = await PostListing(
+        values,
+        signer as unknown as NostrSigner,
+        true,
+        nostr as unknown as NostrManager,
+        previousCreatedAt
+      );
+      expect(result.created_at).toBe(previousCreatedAt + 1);
+      expect(result.tags).toContainEqual([
+        "published_at",
+        String(previousCreatedAt + 1),
+      ]);
+    } finally {
+      now.mockRestore();
+    }
   });
 });
 
