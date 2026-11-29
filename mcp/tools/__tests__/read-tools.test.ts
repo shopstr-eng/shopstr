@@ -107,7 +107,7 @@ function makeReviewRow(overrides: Partial<DbEventRow> = {}): DbEventRow {
     pubkey: "reviewer-pubkey",
     created_at: 1_700_000_000,
     kind: 31555,
-    tags: [["d", `${TEST_PUBKEY}:some-target`]],
+    tags: [["d", `a:30402:${TEST_PUBKEY}:some-target`]],
     content: "Great product!",
     sig: "sig",
     ...overrides,
@@ -1056,7 +1056,9 @@ describe("get_company_details", () => {
     mockMultiTableDbPool({
       profile_events: [makeProfileRow({ pubkey: "someone-else", kind: 30019 })],
       product_events: [makeProductRow({ pubkey: TEST_PUBKEY })],
-      review_events: [makeReviewRow({ tags: [["d", `${TEST_PUBKEY}:x`]] })],
+      review_events: [
+        makeReviewRow({ tags: [["d", `a:30402:${TEST_PUBKEY}:x`]] }),
+      ],
     });
     const tool = getCallback();
 
@@ -1074,8 +1076,14 @@ describe("get_company_details", () => {
         makeProductRow({ id: "theirs", pubkey: "someone-else" }),
       ],
       review_events: [
-        makeReviewRow({ id: "review-mine", tags: [["d", `${TEST_PUBKEY}:x`]] }),
-        makeReviewRow({ id: "review-theirs", tags: [["d", "someone-else:x"]] }),
+        makeReviewRow({
+          id: "review-mine",
+          tags: [["d", `a:30402:${TEST_PUBKEY}:x`]],
+        }),
+        makeReviewRow({
+          id: "review-theirs",
+          tags: [["d", "a:30402:someone-else:x"]],
+        }),
       ],
     });
     const tool = getCallback();
@@ -1089,13 +1097,17 @@ describe("get_company_details", () => {
     ]);
   });
 
-  it("matches reviews whose d tag contains the pubkey, not just an exact match", async () => {
+  it("matches reviews by the seller in the listing address, not by a substring of the d tag", async () => {
     mockMultiTableDbPool({
       profile_events: [makeProfileRow({ kind: 30019 })],
       review_events: [
         makeReviewRow({
           id: "product-review",
-          tags: [["d", `${TEST_PUBKEY}:product-abc`]],
+          tags: [["d", `a:30402:${TEST_PUBKEY}:product-abc`]],
+        }),
+        makeReviewRow({
+          id: "pubkey-in-listing-d-tag",
+          tags: [["d", `a:30402:someone-else:${TEST_PUBKEY}`]],
         }),
       ],
     });
@@ -1103,7 +1115,9 @@ describe("get_company_details", () => {
 
     const result = await tool({ pubkey: TEST_PUBKEY });
 
-    expect(textPayload(result).reviews.items[0].id).toBe("product-review");
+    expect(textPayload(result).reviews.items.map((r: any) => r.id)).toEqual([
+      "product-review",
+    ]);
   });
 
   it("parses rating tags into the review's ratings map, keyed by category", async () => {
@@ -1112,7 +1126,7 @@ describe("get_company_details", () => {
       review_events: [
         makeReviewRow({
           tags: [
-            ["d", `${TEST_PUBKEY}:x`],
+            ["d", `a:30402:${TEST_PUBKEY}:x`],
             ["rating", "5", "quality"],
             ["rating", "4", "shipping"],
           ],
@@ -1135,7 +1149,7 @@ describe("get_company_details", () => {
       review_events: [
         makeReviewRow({
           tags: [
-            ["d", `${TEST_PUBKEY}:x`],
+            ["d", `a:30402:${TEST_PUBKEY}:x`],
             ["rating", "5"],
             ["rating", "4", "shipping"],
           ],
@@ -1264,7 +1278,7 @@ describe("get_company_details", () => {
       ],
       review_events: [
         makeReviewRow({
-          tags: [["d", `${TEST_PUBKEY}:x`]],
+          tags: [["d", `a:30402:${TEST_PUBKEY}:x`]],
           created_at: 1_700_000_300,
         }),
       ],
@@ -1284,7 +1298,7 @@ describe("get_company_details", () => {
       product_events: [makeProductRow({ pubkey: TEST_PUBKEY, created_at: 0 })],
       review_events: [
         makeReviewRow({
-          tags: [["d", `${TEST_PUBKEY}:x`]],
+          tags: [["d", `a:30402:${TEST_PUBKEY}:x`]],
           created_at: 0,
         }),
       ],
@@ -1336,19 +1350,30 @@ describe("get_reviews", () => {
     expect(query).not.toHaveBeenCalled();
   });
 
-  it("filters to reviews whose d tag contains productId when only productId is given", async () => {
-    mockDbPool(() => ({
-      rows: [
+  const PRODUCT_ADDRESS = `30402:${TEST_PUBKEY}:listing-d`;
+
+  function productRow() {
+    return makeProductRow({ id: "product-123", tags: [["d", "listing-d"]] });
+  }
+
+  it("resolves productId to the listing address and matches reviews by their d tag", async () => {
+    const { query } = mockMultiTableDbPool({
+      product_events: [productRow()],
+      review_events: [
         makeReviewRow({
           id: "for-product",
-          tags: [["d", `seller-a:product-123`]],
+          tags: [["d", `a:${PRODUCT_ADDRESS}`]],
         }),
         makeReviewRow({
           id: "for-other-product",
-          tags: [["d", `seller-a:product-999`]],
+          tags: [["d", `a:30402:${TEST_PUBKEY}:other-d`]],
+        }),
+        makeReviewRow({
+          id: "address-prefix-only",
+          tags: [["d", `a:${PRODUCT_ADDRESS}-2`]],
         }),
       ],
-    }));
+    });
     const tool = getCallback();
 
     const result = await tool({ productId: "product-123" });
@@ -1356,15 +1381,72 @@ describe("get_reviews", () => {
     expect(textPayload(result).reviews.map((r: any) => r.id)).toEqual([
       "for-product",
     ]);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("product_events"),
+      ["product-123"]
+    );
   });
 
-  it("filters to reviews whose d tag contains sellerPubkey when only sellerPubkey is given", async () => {
+  it("also matches reviews that reference the product event id in an e tag", async () => {
+    mockMultiTableDbPool({
+      product_events: [productRow()],
+      review_events: [
+        makeReviewRow({
+          id: "older-mcp-review",
+          tags: [
+            ["d", "reviewer-pubkey:product-123"],
+            ["e", "product-123"],
+          ],
+        }),
+      ],
+    });
+    const tool = getCallback();
+
+    const result = await tool({ productId: "product-123" });
+
+    expect(textPayload(result).reviews.map((r: any) => r.id)).toEqual([
+      "older-mcp-review",
+    ]);
+  });
+
+  it("returns no reviews when the product is not cached and nothing references its event id", async () => {
+    mockMultiTableDbPool({
+      product_events: [],
+      review_events: [
+        makeReviewRow({
+          id: "unrelated",
+          tags: [["d", `a:${PRODUCT_ADDRESS}`]],
+        }),
+      ],
+    });
+    const tool = getCallback();
+
+    const result = await tool({ productId: "product-123" });
+
+    expect(textPayload(result).reviews).toEqual([]);
+  });
+
+  it("matches sellerPubkey against the seller in the listing address or a p tag", async () => {
     mockDbPool(() => ({
       rows: [
-        makeReviewRow({ id: "for-seller", tags: [["d", `${TEST_PUBKEY}:x`]] }),
+        makeReviewRow({
+          id: "for-seller",
+          tags: [["d", `a:${PRODUCT_ADDRESS}`]],
+        }),
+        makeReviewRow({
+          id: "seller-review",
+          tags: [
+            ["d", `reviewer-pubkey:${TEST_PUBKEY}`],
+            ["p", TEST_PUBKEY],
+          ],
+        }),
         makeReviewRow({
           id: "for-other-seller",
-          tags: [["d", "someone-else:x"]],
+          tags: [["d", "a:30402:someone-else:x"]],
+        }),
+        makeReviewRow({
+          id: "pubkey-in-listing-d-tag",
+          tags: [["d", `a:30402:someone-else:${TEST_PUBKEY}`]],
         }),
       ],
     }));
@@ -1374,47 +1456,50 @@ describe("get_reviews", () => {
 
     expect(textPayload(result).reviews.map((r: any) => r.id)).toEqual([
       "for-seller",
+      "seller-review",
     ]);
   });
 
   it("applies both filters (AND) when both productId and sellerPubkey are given", async () => {
-    mockDbPool(() => ({
-      rows: [
+    mockMultiTableDbPool({
+      product_events: [productRow()],
+      review_events: [
         makeReviewRow({
           id: "matches-both",
-          tags: [["d", `${TEST_PUBKEY}:product-123`]],
+          tags: [["d", `a:${PRODUCT_ADDRESS}`]],
         }),
         makeReviewRow({
           id: "wrong-product",
-          tags: [["d", `${TEST_PUBKEY}:product-999`]],
-        }),
-        makeReviewRow({
-          id: "wrong-seller",
-          tags: [["d", `someone-else:product-123`]],
+          tags: [["d", `a:30402:${TEST_PUBKEY}:other-d`]],
         }),
       ],
-    }));
+    });
     const tool = getCallback();
 
-    const result = await tool({
+    const matching = await tool({
       productId: "product-123",
       sellerPubkey: TEST_PUBKEY,
     });
+    const otherSeller = await tool({
+      productId: "product-123",
+      sellerPubkey: "someone-else",
+    });
 
-    expect(textPayload(result).reviews.map((r: any) => r.id)).toEqual([
+    expect(textPayload(matching).reviews.map((r: any) => r.id)).toEqual([
       "matches-both",
     ]);
+    expect(textPayload(otherSeller).reviews).toEqual([]);
   });
 
   it("computes dataFreshness from the filtered result set", async () => {
     mockDbPool(() => ({
       rows: [
         makeReviewRow({
-          tags: [["d", `${TEST_PUBKEY}:x`]],
+          tags: [["d", `a:30402:${TEST_PUBKEY}:x`]],
           created_at: 1_700_000_100,
         }),
         makeReviewRow({
-          tags: [["d", "someone-else:x"]],
+          tags: [["d", "a:30402:someone-else:x"]],
           created_at: 1_700_000_900,
         }),
       ],
@@ -1435,12 +1520,12 @@ describe("get_reviews", () => {
       rows: [
         makeReviewRow({
           id: "zero",
-          tags: [["d", `${TEST_PUBKEY}:x`]],
+          tags: [["d", `a:30402:${TEST_PUBKEY}:x`]],
           created_at: 0,
         }),
         makeReviewRow({
           id: "real",
-          tags: [["d", `${TEST_PUBKEY}:y`]],
+          tags: [["d", `a:30402:${TEST_PUBKEY}:y`]],
           created_at: 1_700_000_100,
         }),
       ],
@@ -1456,7 +1541,7 @@ describe("get_reviews", () => {
 
   it("returns dataFreshness=null when the filtered result set is empty", async () => {
     mockDbPool(() => ({
-      rows: [makeReviewRow({ tags: [["d", "someone-else:x"]] })],
+      rows: [makeReviewRow({ tags: [["d", "a:30402:someone-else:x"]] })],
     }));
     const tool = getCallback();
 

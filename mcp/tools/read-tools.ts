@@ -146,6 +146,67 @@ async function fetchAllProfilesFromDbStrict(): Promise<NostrEvent[]> {
   }
 }
 
+async function fetchProductByIdFromDbStrict(
+  id: string
+): Promise<NostrEvent | null> {
+  const dbPool = getDbPool();
+  let client;
+
+  try {
+    client = await dbPool.connect();
+    const result = await client.query<DbEventRow>(
+      `SELECT id, pubkey, created_at, kind, tags, content, sig
+       FROM product_events
+       WHERE id = $1 AND kind = 30402
+       LIMIT 1`,
+      [id]
+    );
+
+    const row = result.rows[0];
+    return row ? rowToNostrEvent(row) : null;
+  } finally {
+    if (client) client.release();
+  }
+}
+
+// Shopstr reviews (NIP-85) use the d tag "a:30402:<seller>:<listing d tag>".
+const PRODUCT_REVIEW_D_PREFIX = "a:30402:";
+
+function productAddressOf(product: NostrEvent): string | null {
+  const dTag = getTagValue(product.tags, "d");
+  return dTag ? `30402:${product.pubkey}:${dTag}` : null;
+}
+
+function hasTagValue(event: NostrEvent, key: string, value: string): boolean {
+  return event.tags.some((tag) => tag[0] === key && tag[1] === value);
+}
+
+function reviewIsForProduct(
+  review: NostrEvent,
+  productId: string,
+  productAddress: string | null
+): boolean {
+  if (
+    productAddress &&
+    getTagValue(review.tags, "d") === `a:${productAddress}`
+  ) {
+    return true;
+  }
+  // Reviews published by older MCP versions only reference the event id.
+  return hasTagValue(review, "e", productId);
+}
+
+function reviewIsForSeller(review: NostrEvent, sellerPubkey: string): boolean {
+  const dTag = getTagValue(review.tags, "d");
+  if (dTag?.startsWith(PRODUCT_REVIEW_D_PREFIX)) {
+    const reviewedSeller = dTag
+      .slice(PRODUCT_REVIEW_D_PREFIX.length)
+      .split(":")[0];
+    if (reviewedSeller === sellerPubkey) return true;
+  }
+  return hasTagValue(review, "p", sellerPubkey);
+}
+
 async function fetchReviewsFromDbStrict(): Promise<NostrEvent[]> {
   const dbPool = getDbPool();
   let client;
@@ -501,10 +562,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         .map(parseProductEvent);
 
       const reviews = reviewEvents
-        .filter((e) => {
-          const dTag = getTagValue(e.tags, "d");
-          return dTag && dTag.includes(pubkey);
-        })
+        .filter((e) => reviewIsForSeller(e, pubkey))
         .map((event) => parseReviewEvent(event));
 
       if (!shopProfile && !userProfile) {
@@ -608,7 +666,9 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
       productId: z
         .string()
         .optional()
-        .describe("Product event ID to get reviews for"),
+        .describe(
+          "Product event ID to get reviews for. It is resolved to the product address the reviews point to."
+        ),
       sellerPubkey: z
         .string()
         .optional()
@@ -635,20 +695,26 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
       }
 
       try {
-        const reviewEvents = await withTimeout(
-          fetchReviewsFromDbStrict(),
+        const [reviewEvents, product] = await withTimeout(
+          Promise.all([
+            fetchReviewsFromDbStrict(),
+            productId
+              ? fetchProductByIdFromDbStrict(productId)
+              : Promise.resolve(null),
+          ]),
           DB_TIMEOUT_MS,
           "fetchCachedEvents"
         );
-        let reviews = reviewEvents.map((event) => parseReviewEvent(event));
+        const productAddress = product ? productAddressOf(product) : null;
 
-        if (productId) {
-          reviews = reviews.filter((r) => r.d && r.d.includes(productId));
-        }
-
-        if (sellerPubkey) {
-          reviews = reviews.filter((r) => r.d && r.d.includes(sellerPubkey));
-        }
+        const reviews = reviewEvents
+          .filter(
+            (event) =>
+              (!productId ||
+                reviewIsForProduct(event, productId, productAddress)) &&
+              (!sellerPubkey || reviewIsForSeller(event, sellerPubkey))
+          )
+          .map((event) => parseReviewEvent(event));
 
         const latestTimestamp = reviews.reduce(
           (max, r) =>
