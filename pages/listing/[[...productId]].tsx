@@ -419,18 +419,17 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
     isZapsnag,
   ]);
 
-  // Opening another listing from this page (e.g. a recommendation) keeps the
-  // page mounted, and the app scrolls <body> rather than the window, so the
-  // router's scroll reset doesn't apply. Start each new listing at the top.
+  // The app scrolls <body> rather than the window, so the router's scroll
+  // reset never applies: arriving from a scrolled page (e.g. the marketplace
+  // feed) would keep that page's scroll position, and opening another listing
+  // from this page (e.g. a recommendation) keeps the page mounted. Start every
+  // listing at the top, including the first one shown.
   useEffect(() => {
     if (!productData) return;
     const listingKey = productData.d
       ? `${productData.pubkey}:${productData.d}`
       : productData.id;
-    if (
-      shownListingKeyRef.current !== null &&
-      shownListingKeyRef.current !== listingKey
-    ) {
+    if (shownListingKeyRef.current !== listingKey) {
       document.body.scrollTop = 0;
       document.documentElement.scrollTop = 0;
     }

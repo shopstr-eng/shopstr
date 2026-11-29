@@ -598,7 +598,7 @@ describe("Listing page direct-load reconciliation", () => {
     );
   });
 
-  test("scrolls back to the top when switching to another listing", async () => {
+  test("starts each listing at the top, including the first one shown", async () => {
     const laptopEvent = createEvent({
       id: "laptop-event-id",
       title: "Lenovo Laptop",
@@ -630,7 +630,19 @@ describe("Listing page direct-load reconciliation", () => {
           "Lenovo Laptop"
         )
       );
-      // A fresh page load keeps the browser's own scroll handling.
+      // Arriving from another page (e.g. a scrolled marketplace feed) must
+      // not keep that page's scroll position.
+      expect(bodyScrollTopSetter).toHaveBeenCalledWith(0);
+      bodyScrollTopSetter.mockClear();
+
+      // Re-rendering the same listing leaves the reader's position alone.
+      rerender(
+        listingPageTree({
+          initialProductEvent: null,
+          productEvents,
+          isLoading: false,
+        })
+      );
       expect(bodyScrollTopSetter).not.toHaveBeenCalled();
 
       routerState = {
