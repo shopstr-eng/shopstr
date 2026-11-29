@@ -132,21 +132,22 @@ async function fetchAllProductsFromDbStrict(
   }
 }
 
-// Looks one listing up by event id and returns its latest revision. The product
-// list query only covers the newest listings, so it cannot be searched for this.
-async function fetchLatestProductByIdStrict(
+// Looks one listing up by event id, whatever its age (the product list query
+// only covers the newest listings). As in that query, a superseded revision is
+// not returned.
+async function fetchCurrentProductByIdStrict(
   productId: string
 ): Promise<NostrEvent | null> {
   const requested = await fetchProductByIdFromDb(productId, { rethrow: true });
   if (!requested) return null;
 
   const dTag = getTagValue(requested.tags, "d");
-  if (!dTag) return requested;
+  if (dTag === undefined) return requested;
 
   const latest = await fetchProductByDTagAndPubkey(dTag, requested.pubkey, {
     rethrow: true,
   });
-  return latest ?? requested;
+  return latest && latest.id !== requested.id ? null : requested;
 }
 
 async function fetchAllProfilesFromDbStrict(): Promise<NostrEvent[]> {
@@ -370,7 +371,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
       const startTime = Date.now();
       try {
         const event = await withTimeout(
-          fetchLatestProductByIdStrict(productId),
+          fetchCurrentProductByIdStrict(productId),
           DB_TIMEOUT_MS,
           "get_product_details DB fetch"
         );

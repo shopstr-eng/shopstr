@@ -847,7 +847,7 @@ describe("get_product_details", () => {
     expect(textPayload(result).title).toBe("Raw Milk");
   });
 
-  it("returns the latest revision when given an older revision's id", async () => {
+  it("returns 'Product not found' for a superseded revision's id", async () => {
     mockListingRows([
       makeProductRow({
         id: "product-2",
@@ -867,11 +867,12 @@ describe("get_product_details", () => {
     ]);
     const tool = getCallback();
 
-    const result = await tool({ productId: "product-1" });
+    const superseded = await tool({ productId: "product-1" });
+    const current = await tool({ productId: "product-2" });
 
-    const payload = textPayload(result);
-    expect(payload.id).toBe("product-2");
-    expect(payload.title).toBe("Raw Milk v2");
+    expect(superseded.isError).toBe(true);
+    expect(textPayload(superseded).error).toBe("Product not found");
+    expect(textPayload(current).title).toBe("Raw Milk v2");
   });
 
   it("returns DB_ERROR, not 'Product not found', when the lookup fails", async () => {
