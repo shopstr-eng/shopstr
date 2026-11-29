@@ -100,6 +100,10 @@ const DisplayProducts = ({
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 42;
   const [filteredProducts, setFilteredProducts] = useState<ProductData[]>([]);
+  // The product list the filters last ran on. Until the filters have run on
+  // the current list, filteredProducts is stale and an empty result means
+  // "not filtered yet", not "no products".
+  const [filteredFrom, setFilteredFrom] = useState<ProductData[] | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   const [isInitialized, setIsInitialized] = useState(false);
 
@@ -240,9 +244,14 @@ const DisplayProducts = ({
         }
       });
       setProductEvents(parsedProductData);
+      // With the web of trust filter on, nothing matches until the follow
+      // list has loaded, so keep loading instead of showing an empty result.
+      const isWaitingForFollows =
+        Boolean(wotFilter) && followsContext.isLoading;
       if (
-        parsedProductData.length >= itemsPerPage ||
-        !productEventContext.isLoading
+        !isWaitingForFollows &&
+        (parsedProductData.length >= itemsPerPage ||
+          !productEventContext.isLoading)
       ) {
         setIsProductLoading(false);
       }
@@ -298,6 +307,7 @@ const DisplayProducts = ({
     });
 
     setFilteredProducts(filtered);
+    setFilteredFrom(productEvents);
     const newTotalPages = Math.max(
       1,
       Math.ceil(filtered.length / itemsPerPage)
@@ -474,10 +484,14 @@ const DisplayProducts = ({
     }
   };
 
+  const isFilteringPending = filteredFrom !== productEvents;
+  const isLoadingProducts =
+    isProductsLoading || isNip50SearchLoading || isFilteringPending;
+
   return (
     <>
       <div className="w-full md:pl-4">
-        {!isMyListings && (isProductsLoading || isNip50SearchLoading) ? (
+        {!isMyListings && isLoadingProducts ? (
           <div className="mt-6 mb-6 flex items-center justify-center">
             <ShopstrSpinner />
           </div>
@@ -524,8 +538,7 @@ const DisplayProducts = ({
           </>
         )}
         {!isMyListings &&
-          !isProductsLoading &&
-          !isNip50SearchLoading &&
+          !isLoadingProducts &&
           filteredProducts.length === 0 && (
             <div className="mt-20 flex flex-grow items-center justify-center py-10">
               <div className="bg-light-fg dark:bg-dark-fg w-full max-w-lg rounded-lg p-8 text-center shadow-lg">
