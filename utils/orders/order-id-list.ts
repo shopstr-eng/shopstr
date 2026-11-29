@@ -8,6 +8,8 @@ export const MAX_ORDER_IDS_PER_REQUEST = (() => {
   return Number.isFinite(configured) && configured > 0 ? configured : 200;
 })();
 export const MAX_ORDER_ID_LENGTH = 128;
+// Longest `30402:<seller>:<d>` listing address an order may reference.
+export const MAX_PRODUCT_ADDRESS_LENGTH = 512;
 
 function normalizeOrderIds(orderIds: unknown): string[] | null {
   if (orderIds === null || orderIds === undefined) {

@@ -9514,9 +9514,42 @@ describe("fetchReviews", () => {
 
       expect(shown).toEqual([
         ["comment", "new text"],
+        ["created_at", "300"],
+        ["event_id", "new"],
         ["rating", "0", "thumb"],
       ]);
       expect(result.merchantScoresMap.get("seller-a")).toEqual([0]);
+    });
+
+    it("stores an old form review without its unticked traits and scores it that way", async () => {
+      const legacy = makeReviewEvent({
+        id: "legacy",
+        created_at: 200,
+        content: "old form",
+        tags: [
+          ["d", productAddress],
+          ["rating", "1", "thumb"],
+          ["rating", "1", "value"],
+          ["rating", "0", "quality"],
+          ["rating", "0", "delivery"],
+          ["rating", "0", "communication"],
+        ],
+      });
+
+      const result = await run([], [legacy]);
+      const shown = result.productReviewsMap
+        .get("seller-a")!
+        .get("listing-1")!
+        .get("reviewer-1")!;
+
+      expect(shown).toEqual([
+        ["comment", "old form"],
+        ["created_at", "200"],
+        ["event_id", "legacy"],
+        ["rating", "1", "thumb"],
+        ["rating", "1", "value"],
+      ]);
+      expect(result.merchantScoresMap.get("seller-a")).toEqual([1]);
     });
 
     it("does not let an older relay copy replace a newer cached review", async () => {
@@ -9541,13 +9574,13 @@ describe("fetchReviews", () => {
     });
   });
 
-  it("strips internal created_at entries from review payloads before resolving", async () => {
+  it("keeps the review's created_at as an entry in the review payload", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
 
     const { fetchReviews } = await import("../fetch-service");
 
-    const review = makeReviewEvent({ id: "cleanup-review" });
+    const review = makeReviewEvent({ id: "dated-review", created_at: 1234 });
 
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -9569,7 +9602,13 @@ describe("fetchReviews", () => {
       ?.get("listing-1")
       ?.get("reviewer-1");
     expect(reviewerTags).toBeDefined();
-    expect(reviewerTags!.some((item) => item[0] === "created_at")).toBe(false);
+    expect(reviewerTags!.filter((item) => item[0] === "created_at")).toEqual([
+      ["created_at", "1234"],
+    ]);
+    // Seller replies reference the review by its event id.
+    expect(reviewerTags!.filter((item) => item[0] === "event_id")).toEqual([
+      ["event_id", "dated-review"],
+    ]);
   });
 
   it("returns empty maps when the products list is empty", async () => {
@@ -9763,30 +9802,52 @@ describe("fetchReviews", () => {
     consoleErrorSpy.mockRestore();
   });
 
-  it("rejects when nostr.fetch throws in the relay review fetch (line 1282)", async () => {
+  it("keeps the reviews loaded from the DB when the relay review fetch rejects", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
 
     const { fetchReviews } = await import("../fetch-service");
 
     const fetchError = new Error("relay fetch failed for reviews");
+    const dbReview = makeReviewEvent({ id: "db-review" });
 
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
-      json: async () => [],
+      json: async () => [dbReview],
     }) as typeof global.fetch;
 
     const nostr = { fetch: jest.fn().mockRejectedValue(fetchError) };
     const editReviewsContext = jest.fn();
+    const consoleErrorSpy = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
 
-    await expect(
-      fetchReviews(
-        nostr as any,
-        ["wss://relay.example"],
-        [product as any],
-        editReviewsContext
-      )
-    ).rejects.toThrow("relay fetch failed for reviews");
+    const result = await fetchReviews(
+      nostr as any,
+      ["wss://relay.example"],
+      [product as any],
+      editReviewsContext
+    );
+
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      "Failed to fetch reviews from relays: ",
+      fetchError
+    );
+    // The last context update still has the DB review, not empty maps.
+    const [, lastProductReviews, lastIsLoading] =
+      editReviewsContext.mock.calls.at(-1)!;
+    expect(lastIsLoading).toBe(false);
+    expect(
+      lastProductReviews.get("seller-a").get("listing-1").has("reviewer-1")
+    ).toBe(true);
+    expect(
+      result.productReviewsMap
+        .get("seller-a")!
+        .get("listing-1")!
+        .has("reviewer-1")
+    ).toBe(true);
+    expect(cacheEventsToDatabase).not.toHaveBeenCalled();
+    consoleErrorSpy.mockRestore();
   });
 });
 
