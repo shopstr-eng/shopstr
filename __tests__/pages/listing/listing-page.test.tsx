@@ -14,50 +14,44 @@ jest.mock("next/router", () => ({
   useRouter: jest.fn(),
 }));
 
-jest.mock(
-  "@heroui/react",
-  () => ({
-    Modal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    ModalContent: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    ModalHeader: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    ModalBody: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    Dropdown: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    DropdownTrigger: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    DropdownMenu: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    DropdownItem: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    Button: ({
-      children,
-      onPress,
-      onClick,
-      isDisabled,
-    }: {
-      children: ReactNode;
-      onPress?: () => void;
-      onClick?: () => void;
-      isDisabled?: boolean;
-    }) => (
-      <button disabled={isDisabled} onClick={onPress || onClick}>
-        {children}
-      </button>
-    ),
-    useDisclosure: () => ({
-      isOpen: false,
-      onOpen: () => undefined,
-      onClose: () => undefined,
-    }),
+jest.mock("@heroui/react", () => ({
+  Modal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  ModalContent: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  ModalHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  ModalBody: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Dropdown: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DropdownTrigger: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  DropdownMenu: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  DropdownItem: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  Button: ({
+    children,
+    onPress,
+    onClick,
+    isDisabled,
+  }: {
+    children: ReactNode;
+    onPress?: () => void;
+    onClick?: () => void;
+    isDisabled?: boolean;
+  }) => (
+    <button disabled={isDisabled} onClick={onPress || onClick}>
+      {children}
+    </button>
+  ),
+  useDisclosure: () => ({
+    isOpen: false,
+    onOpen: () => undefined,
+    onClose: () => undefined,
   }),
-  { virtual: true }
-);
+}));
 
 jest.mock("@heroicons/react/24/outline", () => ({
   XCircleIcon: () => <svg data-testid="x-circle-icon" />,
