@@ -40,6 +40,7 @@ import {
 import LocationDropdown from "./utility-components/dropdowns/location-dropdown";
 import ConfirmActionModal from "./utility-components/modals/confirm-action-modal";
 import { ProductContext, ProfileMapContext } from "../utils/context/context";
+import { PRODUCT_KIND } from "@/utils/db/product-deletions";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import {
   formatCurrentDateTimeLocalValue,
@@ -289,7 +290,15 @@ export default function ProductForm({
         });
     }
 
-    const newListing = await PostListing(tags, signer!, isLoggedIn!, nostr!);
+    const isListingRevision =
+      oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
+    const newListing = await PostListing(
+      tags,
+      signer!,
+      isLoggedIn!,
+      nostr!,
+      isListingRevision ? oldValues.createdAt : undefined
+    );
 
     //Handle Flash Sale (Zapsnag) Publication
     if (isFlashSale) {
@@ -318,9 +327,12 @@ export default function ProductForm({
       }
     }
 
-    if (isEdit) {
-      if (handleDelete && oldValues?.id) {
-        handleDelete(oldValues.id);
+    if (oldValues?.id) {
+      if (isListingRevision) {
+        // The new event replaces the old version at the same address.
+        productEventContext.removeDeletedProductEvent(oldValues.id);
+      } else {
+        handleDelete?.(oldValues.id);
       }
     }
 

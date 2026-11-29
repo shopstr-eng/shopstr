@@ -128,7 +128,8 @@ export async function PostListing(
   values: ProductFormValues,
   signer: NostrSigner,
   isLoggedIn: boolean,
-  nostr: NostrManager
+  nostr: NostrManager,
+  previousCreatedAt?: number
 ) {
   const { relays } = getLocalStorageData();
 
@@ -139,7 +140,11 @@ export async function PostListing(
 
   const summary = values.find(([key]) => key === "summary")?.[1] || "";
 
-  const created_at = Math.floor(Date.now() / 1000);
+  const now = Math.floor(Date.now() / 1000);
+  const created_at =
+    previousCreatedAt === undefined
+      ? now
+      : Math.max(now, Number(previousCreatedAt) + 1);
   const updatedValues = [...values, ["published_at", String(created_at)]];
 
   const event: EventTemplate = {
