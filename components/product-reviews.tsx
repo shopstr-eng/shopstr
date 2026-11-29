@@ -8,6 +8,7 @@ import ReviewStars from "@/components/utility-components/review-stars";
 import ProductReviewCard from "./product-review-card";
 import ProductReviewFilter from "./product-review-filter";
 import { useVerifiedReviewers } from "@/components/hooks/use-verified-reviewers";
+import { useReviewReplies } from "@/components/hooks/use-review-replies";
 import {
   filterVerifiedReviews,
   INITIAL_VISIBLE_REVIEWS,
@@ -38,7 +39,7 @@ export default function ProductReviews({
   productDTag,
 }: ProductReviewsProps) {
   const { productReviewsData, isLoading } = useContext(ReviewsContext);
-  const { pubkey: userPubkey } = useContext(SignerContext);
+  const { pubkey: userPubkey, signer } = useContext(SignerContext);
 
   const [sortOrder, setSortOrder] = useState<ReviewSortOrder>("newest");
   const [filter, setFilter] = useState<ReviewFilter>("all");
@@ -65,6 +66,12 @@ export default function ProductReviews({
     [reviews, verifiedReviewers]
   );
   const verifiedCount = verifiedReviews.length;
+
+  // Seller replies. Who the seller is comes only from the listing's pubkey.
+  const { replies, isSettled, addLocalReply, removeLocalReplies } =
+    useReviewReplies(merchantPubkey, productDTag, reviews);
+  const isSeller =
+    Boolean(signer) && !!userPubkey && userPubkey === merchantPubkey;
 
   // The verified list became empty (a later fetch failed or found none):
   // fall back to all reviews for good, instead of jumping back later.
@@ -210,6 +217,12 @@ export default function ProductReviews({
                 review={review}
                 userPubkey={userPubkey}
                 isVerified={verifiedReviewers.has(review.reviewerPubkey)}
+                reply={replies.get(review.reviewerPubkey)}
+                merchantPubkey={merchantPubkey}
+                productDTag={productDTag}
+                canReply={isSeller && isSettled}
+                onReplyPublished={addLocalReply}
+                onRepliesDeleted={removeLocalReplies}
               />
             ))}
           </div>

@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS wallet_events (
 CREATE INDEX IF NOT EXISTS idx_wallet_events_pubkey ON wallet_events(pubkey);
 CREATE INDEX IF NOT EXISTS idx_wallet_events_kind ON wallet_events(kind);
 
--- Community events (kind 34550 - community definition, kind 1111 - posts, kind 4550 - approvals)
+-- Community events (kind 34550 - community definition, kind 1111 - posts and review replies, kind 4550 - approvals)
 CREATE TABLE IF NOT EXISTS community_events (
     id TEXT PRIMARY KEY,
     pubkey TEXT NOT NULL,

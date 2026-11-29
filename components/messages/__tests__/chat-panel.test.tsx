@@ -39,7 +39,9 @@ jest.mock("@/utils/nostr/key-utilities", () => ({
 }));
 
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
-  publishReviewEvent: jest.fn().mockResolvedValue(undefined),
+  publishReviewEvent: jest
+    .fn()
+    .mockResolvedValue({ id: "signed-review-id", created_at: 1700000000 }),
 }));
 
 jest.mock("@/utils/nostr/gift-wrap", () => ({
@@ -487,7 +489,15 @@ describe("ChatPanel Component", () => {
           "merchant-pubkey",
           "dTag",
           new Map([
-            ["user-pubkey", [["comment", "Excellent experience!"], ...tags]],
+            [
+              "user-pubkey",
+              [
+                ["comment", "Excellent experience!"],
+                ["created_at", "1700000000"],
+                ["event_id", "signed-review-id"],
+                ...tags,
+              ],
+            ],
           ])
         )
       );

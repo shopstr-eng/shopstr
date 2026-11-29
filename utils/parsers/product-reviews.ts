@@ -118,6 +118,8 @@ export type ProductReview = {
   comment: string;
   // Unix seconds. Undefined for a review added locally right after posting.
   createdAt?: number;
+  // The review event's id. Undefined only for entries without one.
+  eventId?: string;
   ratings: Map<string, number>;
   // Between 0 and 1.
   score: number;
@@ -182,10 +184,13 @@ export const toProductReviews = (
       entries.find((entry) => entry[0] === "created_at")?.[1]
     );
 
+    const eventId = entries.find((entry) => entry[0] === "event_id")?.[1];
+
     result.push({
       reviewerPubkey,
       comment,
       createdAt,
+      eventId: eventId ? eventId : undefined,
       ratings: getCountedRatings(entries),
       score,
     });

@@ -16,6 +16,8 @@ jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
 }));
 
 const publishMock = publishReviewEvent as jest.Mock;
+// What publishReviewEvent resolves with: the signed review.
+const SIGNED_REVIEW = { id: "signed-review-id", created_at: 1700000000 };
 
 const BUYER = "buyer-pubkey";
 const MERCHANT = "merchant-pubkey";
@@ -88,7 +90,7 @@ async function fillAndPost(text = "Lovely mug") {
 describe("ReviewFormModal", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    publishMock.mockResolvedValue(undefined);
+    publishMock.mockResolvedValue(SIGNED_REVIEW);
   });
 
   it("uses toggle buttons, and pressing a selected trait clears it", async () => {
@@ -165,7 +167,10 @@ describe("ReviewFormModal", () => {
   it("disables the form while publishing and publishes once", async () => {
     let resolvePublish: () => void = () => {};
     publishMock.mockImplementation(
-      () => new Promise<void>((resolve) => (resolvePublish = resolve))
+      () =>
+        new Promise(
+          (resolve) => (resolvePublish = () => resolve(SIGNED_REVIEW))
+        )
     );
     setup();
 
@@ -222,6 +227,10 @@ describe("ReviewFormModal", () => {
           BUYER,
           [
             ["comment", "Lovely mug"],
+            // The date and event id of the signed review, so it sorts by
+            // date, shows it, and can be replied to.
+            ["created_at", "1700000000"],
+            ["event_id", "signed-review-id"],
             ["d", `a:30402:${MERCHANT}:shop:item`],
             ["rating", "1", "thumb"],
             ["rating", "0", "quality"],

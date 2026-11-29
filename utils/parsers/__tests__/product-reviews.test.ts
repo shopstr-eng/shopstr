@@ -229,6 +229,36 @@ describe("toProductReviews", () => {
     ]);
   });
 
+  it("reads the review event id, and leaves it undefined without one", () => {
+    const reviews = toProductReviews(
+      new Map([
+        [
+          "alice",
+          [
+            ["comment", "Great product"],
+            ["created_at", "1700000000"],
+            ["event_id", "review-event-1"],
+            ["rating", "1", "thumb"],
+          ],
+        ],
+        ["bob", [["rating", "1", "thumb"]]],
+        [
+          "carol",
+          [
+            ["event_id", ""],
+            ["rating", "1", "thumb"],
+          ],
+        ],
+      ])
+    );
+
+    expect(reviews.map((review) => review.eventId)).toEqual([
+      "review-event-1",
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("accepts the optimistic shape added right after posting", () => {
     const [review] = toProductReviews(
       new Map([

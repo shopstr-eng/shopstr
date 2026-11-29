@@ -397,7 +397,7 @@ async function initializeTables(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_wallet_events_pubkey ON wallet_events(pubkey);
       CREATE INDEX IF NOT EXISTS idx_wallet_events_kind ON wallet_events(kind);
 
-      -- Community events (kind 34550 - community definition, kind 1111 - posts, kind 4550 - approvals)
+      -- Community events (kind 34550 - community definition, kind 1111 - posts and review replies, kind 4550 - approvals)
       CREATE TABLE IF NOT EXISTS community_events (
           id TEXT PRIMARY KEY,
           pubkey TEXT NOT NULL,
@@ -3067,6 +3067,45 @@ export async function getVerifiedReviewers(
       ]
     );
     return result.rows.map((row) => row.pubkey);
+  } finally {
+    client.release();
+  }
+}
+
+// The cached seller replies (kind 1111) to the cached reviews of one listing.
+// Only events signed by the listing's seller, whose root (`A`) is the address
+// of a review of this listing by someone else, and that are comments on a
+// review (`K` = 31555). The client checks every rule again (signature,
+// top-level, deletions), so this only narrows the rows; it never decides
+// what is shown.
+export async function fetchReviewRepliesFromDb(
+  merchantPubkey: string,
+  d: string
+): Promise<NostrEvent[]> {
+  const reviewDTag = `a:30402:${merchantPubkey}:${d}`;
+  const dbPool = await getInitializedDbPool();
+  const client = await dbPool.connect();
+
+  try {
+    const result = await client.query(
+      `SELECT c.id, c.pubkey, c.created_at, c.kind, c.tags, c.content, c.sig
+       FROM community_events c
+       WHERE c.kind = 1111
+         AND c.pubkey = $1
+         AND c.tags @> '[["K","31555"]]'::jsonb
+         AND EXISTS (
+           SELECT 1 FROM review_events r
+           WHERE r.tags @> $3::jsonb
+             AND r.pubkey <> $1
+             AND c.tags @> jsonb_build_array(
+               jsonb_build_array('A', '31555:' || r.pubkey || ':' || $2::text)
+             )
+         )
+       ORDER BY c.created_at DESC, c.id ASC
+       LIMIT 500`,
+      [merchantPubkey, reviewDTag, buildReviewDTagFilter(reviewDTag)]
+    );
+    return result.rows.map(mapCachedEventRow);
   } finally {
     client.release();
   }

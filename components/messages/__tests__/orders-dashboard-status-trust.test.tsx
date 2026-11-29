@@ -397,7 +397,10 @@ describe("OrdersDashboard own review", () => {
   });
 
   it("opens the shared review form and shows the new rating as stars", async () => {
-    publishReviewEventMock.mockResolvedValue(undefined);
+    publishReviewEventMock.mockResolvedValue({
+      id: "signed-review-id",
+      created_at: 1700000000,
+    });
     renderDashboard(ALICE, shippedOrder());
 
     await userEvent.click(

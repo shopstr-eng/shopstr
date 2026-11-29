@@ -1518,6 +1518,8 @@ export const fetchReviews = async (
       productReviews.set(event.pubkey, [
         ["comment", event.content],
         ["created_at", String(event.created_at)],
+        // Seller replies reference the review event by id (NIP-22).
+        ["event_id", event.id],
         ...ratingTags,
       ]);
       merchantProducts.set(productDTag, productReviews);
@@ -1548,7 +1550,13 @@ export const fetchReviews = async (
     "#d": [...addresses],
   };
 
-  const fetchedEvents = await nostr.fetch([reviewsFilter], {}, relays);
+  // A failed relay fetch keeps the reviews already loaded from the DB.
+  let fetchedEvents: NostrEvent[] = [];
+  try {
+    fetchedEvents = await nostr.fetch([reviewsFilter], {}, relays);
+  } catch (error) {
+    console.error("Failed to fetch reviews from relays: ", error);
+  }
 
   for (const event of fetchedEvents) addReviewEvent(event);
 

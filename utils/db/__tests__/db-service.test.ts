@@ -2206,6 +2206,75 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
+    test("fetchReviewRepliesFromDb sends the listing as parameters and maps the rows", async () => {
+      const merchant = "a".repeat(64);
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({
+          rows: [
+            {
+              id: "reply-1",
+              pubkey: merchant,
+              created_at: "1700000000",
+              kind: "1111",
+              tags: [["K", "31555"]],
+              content: "Thanks!",
+              sig: "sig",
+            },
+          ],
+        })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.fetchReviewRepliesFromDb(merchant, "mug:blue")
+        ).resolves.toEqual([
+          {
+            id: "reply-1",
+            pubkey: merchant,
+            created_at: 1700000000,
+            kind: 1111,
+            tags: [["K", "31555"]],
+            content: "Thanks!",
+            sig: "sig",
+          },
+        ]);
+      });
+
+      const [sql, params] = client.query.mock.calls[0];
+      // Everything user-controlled is a parameter, never part of the SQL.
+      expect(String(sql)).not.toContain("mug:blue");
+      expect(String(sql)).not.toContain(merchant);
+      expect(String(sql)).toContain("FROM community_events c");
+      expect(String(sql)).toContain("c.kind = 1111");
+      expect(String(sql)).toContain("c.pubkey = $1");
+      expect(String(sql)).toContain("FROM review_events r");
+      expect(String(sql)).toContain("LIMIT 500");
+      expect(params).toEqual([
+        merchant,
+        `a:30402:${merchant}:mug:blue`,
+        JSON.stringify([["d", `a:30402:${merchant}:mug:blue`]]),
+      ]);
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("fetchReviewRepliesFromDb rethrows query errors and releases client", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => {
+          throw new Error("review replies failed");
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.fetchReviewRepliesFromDb("a".repeat(64), "listing")
+        ).rejects.toThrow("review replies failed");
+      });
+
+      expect(client.release).toHaveBeenCalled();
+    });
+
     test("getVerifiedReviewers rethrows query errors and releases client", async () => {
       const client: MockDbClient = {
         query: jest.fn(async () => {
@@ -4231,6 +4300,110 @@ describe("db-service helpers", () => {
           ]);
           await expect(
             db.getVerifiedReviewers(merchant, "unknown")
+          ).resolves.toEqual([]);
+        });
+      }
+    );
+
+    maybeItTc(
+      "returns only the seller's replies to cached reviews of the listing",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["community_events", "review_events"]);
+
+          const merchant = "m".repeat(64);
+          const otherSeller = "x".repeat(64);
+          const listing = "mug:blue";
+          const alice = "a".repeat(64);
+          const bob = "b".repeat(64);
+          const carol = "c".repeat(64);
+          const reviewD = (seller: string, d: string) =>
+            `a:30402:${seller}:${d}`;
+          const reviewAddress = (
+            reviewer: string,
+            seller = merchant,
+            d = listing
+          ) => `31555:${reviewer}:${reviewD(seller, d)}`;
+
+          await db.cacheEvent(
+            reviewEvent({
+              id: "review-alice",
+              pubkey: alice,
+              tags: [
+                ["d", reviewD(merchant, listing)],
+                ["rating", "1", "thumb"],
+              ],
+            })
+          );
+          await db.cacheEvent(
+            reviewEvent({
+              id: "review-bob-other",
+              pubkey: bob,
+              tags: [
+                ["d", reviewD(merchant, "other")],
+                ["rating", "1", "thumb"],
+              ],
+            })
+          );
+
+          const comment = (
+            id: string,
+            pubkey: string,
+            address: string,
+            rootKind = "31555",
+            created_at = 100
+          ): NostrEvent => ({
+            id,
+            pubkey,
+            created_at,
+            kind: 1111,
+            tags: [
+              ["A", address],
+              ["K", rootKind],
+              ["a", address],
+              ["k", rootKind],
+            ],
+            content: id,
+            sig: "sig",
+          });
+
+          for (const event of [
+            comment("valid-old", merchant, reviewAddress(alice), "31555", 100),
+            comment("valid-new", merchant, reviewAddress(alice), "31555", 200),
+            // By the reviewer, not the seller.
+            comment("by-reviewer", alice, reviewAddress(alice)),
+            // Another seller's listing with the same d.
+            comment(
+              "other-seller",
+              otherSeller,
+              reviewAddress(alice, otherSeller)
+            ),
+            // A review of another listing.
+            comment(
+              "other-listing",
+              merchant,
+              reviewAddress(bob, merchant, "other")
+            ),
+            // A reviewer with no cached review of this listing.
+            comment("no-review", merchant, reviewAddress(carol)),
+            // Not a comment on a review.
+            comment("not-k-31555", merchant, reviewAddress(alice), "30402"),
+          ]) {
+            await db.cacheEvent(event);
+          }
+
+          const replies = await db.fetchReviewRepliesFromDb(merchant, listing);
+          expect(replies.map((reply) => reply.id)).toEqual([
+            "valid-new",
+            "valid-old",
+          ]);
+          expect(replies[0]).toMatchObject({
+            pubkey: merchant,
+            kind: 1111,
+            created_at: 200,
+          });
+          await expect(
+            db.fetchReviewRepliesFromDb(merchant, "unknown")
           ).resolves.toEqual([]);
         });
       }

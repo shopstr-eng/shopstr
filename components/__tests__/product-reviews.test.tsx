@@ -4,6 +4,8 @@ import ProductReviews from "../product-reviews";
 import { fetchVerifiedReviewers } from "@/utils/db/verified-reviewers-client";
 import { ReviewsContext } from "@/utils/context/context";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
+import { useReviewReplies } from "@/components/hooks/use-review-replies";
+import type { ReviewReply } from "@/utils/parsers/review-replies";
 
 jest.mock("@heroui/react", () => {
   const React = require("react");
@@ -49,6 +51,18 @@ jest.mock("@/utils/db/verified-reviewers-client", () => ({
 }));
 
 const fetchVerifiedReviewersMock = fetchVerifiedReviewers as jest.Mock;
+
+jest.mock("@/components/hooks/use-review-replies", () => ({
+  useReviewReplies: jest.fn(),
+}));
+
+const useReviewRepliesMock = useReviewReplies as jest.Mock;
+
+jest.mock("@/components/utility-components/profile/profile-avatar", () => ({
+  ProfileAvatar: ({ pubkey }: { pubkey: string }) => (
+    <div data-testid="reply-author" data-pubkey={pubkey} />
+  ),
+}));
 
 jest.mock("@/components/utility-components/profile/profile-dropdown", () => ({
   ProfileWithDropdown: ({
@@ -103,6 +117,7 @@ type RenderOptions = {
   withoutDTag?: boolean;
   userPubkey?: string;
   sellerHasReviews?: boolean;
+  withSigner?: boolean;
 };
 
 function reviewsTree({
@@ -111,12 +126,15 @@ function reviewsTree({
   withoutDTag = false,
   userPubkey = "viewer",
   sellerHasReviews = true,
+  withSigner = true,
 }: RenderOptions = {}) {
   const productReviewsData = sellerHasReviews
     ? new Map([[SELLER, new Map([[LISTING, reviews]])]])
     : new Map();
   return (
-    <SignerContext.Provider value={{ pubkey: userPubkey } as any}>
+    <SignerContext.Provider
+      value={{ pubkey: userPubkey, signer: withSigner ? {} : undefined } as any}
+    >
       <ReviewsContext.Provider
         value={{
           merchantReviewsData: new Map(),
@@ -160,6 +178,13 @@ describe("ProductReviews", () => {
     // Pending by default, so tests that don't care see no badge and no
     // late state update.
     fetchVerifiedReviewersMock.mockReturnValue(new Promise(() => {}));
+    useReviewRepliesMock.mockReset();
+    useReviewRepliesMock.mockReturnValue({
+      replies: new Map(),
+      isSettled: true,
+      addLocalReply: jest.fn(),
+      removeLocalReplies: jest.fn(),
+    });
   });
 
   it("shows the spinner while loading with no reviews yet", () => {
@@ -697,6 +722,134 @@ describe("ProductReviews", () => {
         "true"
       );
       expect(reviewerOrder()).toEqual(["u3", "u1", "v1"]);
+    });
+  });
+  describe("seller replies", () => {
+    const withIds = () => {
+      const reviews = fiveReviews();
+      for (const [pubkey, entries] of reviews) {
+        entries.push(["event_id", `review-${pubkey}`]);
+      }
+      return reviews;
+    };
+    const replyTo = (reviewer: string, content: string): ReviewReply => ({
+      id: `reply-${reviewer}`,
+      reviewerPubkey: reviewer,
+      content,
+      createdAt: 1000,
+      repliedToEventId: `review-${reviewer}`,
+      versionIds: [`reply-${reviewer}`],
+    });
+    // Each card's reviewer and the reply text under it.
+    const cardsWithReplies = () =>
+      screen
+        .getAllByTestId("review-card")
+        .map((card) => [
+          card
+            .querySelector("[data-testid=reviewer]")!
+            .getAttribute("data-pubkey"),
+          card.querySelector("[data-testid=review-reply]")?.textContent ?? "",
+        ]);
+
+    it("loads replies for this listing's reviews", () => {
+      renderReviews({ reviews: withIds() });
+      const [merchant, d, reviews] = useReviewRepliesMock.mock.calls.at(-1)!;
+      expect(merchant).toBe(SELLER);
+      expect(d).toBe(LISTING);
+      expect(reviews.map((r: any) => r.eventId).sort()).toEqual([
+        "review-r1",
+        "review-r2",
+        "review-r3",
+        "review-r4",
+        "review-r5",
+      ]);
+    });
+
+    it("shows each reply under its own review, through sort, filter and Show all", async () => {
+      fetchVerifiedReviewersMock.mockResolvedValue(new Set(["r3", "r5"]));
+      useReviewRepliesMock.mockReturnValue({
+        replies: new Map([
+          ["r3", replyTo("r3", "reply to third")],
+          ["r2", replyTo("r2", "reply to second")],
+        ]),
+        isSettled: true,
+        addLocalReply: jest.fn(),
+        removeLocalReplies: jest.fn(),
+      });
+      renderReviews({ reviews: withIds() });
+
+      const check = () => {
+        for (const [reviewer, reply] of cardsWithReplies()) {
+          if (reviewer === "r3") expect(reply).toContain("reply to third");
+          else if (reviewer === "r2")
+            expect(reply).toContain("reply to second");
+          else expect(reply).toBe("");
+        }
+      };
+      check();
+      fireEvent.change(screen.getByLabelText("Sort reviews"), {
+        target: { value: "negative" },
+      });
+      check();
+      fireEvent.click(screen.getByText("Show all 5 reviews"));
+      expect(screen.getAllByTestId("review-card")).toHaveLength(5);
+      check();
+      fireEvent.click(await screen.findByText("Verified only"));
+      expect(reviewerOrder().sort()).toEqual(["r3", "r5"]);
+      check();
+    });
+
+    it("shows Reply to the signed-in seller once replies have loaded", () => {
+      renderReviews({ reviews: withIds(), userPubkey: SELLER });
+      expect(screen.getAllByText("Reply")).toHaveLength(3);
+    });
+
+    it("shows no Reply before the replies have loaded", () => {
+      useReviewRepliesMock.mockReturnValue({
+        replies: new Map(),
+        isSettled: false,
+        addLocalReply: jest.fn(),
+        removeLocalReplies: jest.fn(),
+      });
+      renderReviews({ reviews: withIds(), userPubkey: SELLER });
+      expect(screen.queryByText("Reply")).not.toBeInTheDocument();
+    });
+
+    it("never shows Reply to a buyer or a logged-out viewer", () => {
+      const { rerender } = renderReviews({
+        reviews: withIds(),
+        userPubkey: "r1",
+      });
+      expect(screen.queryByText("Reply")).not.toBeInTheDocument();
+      rerender(
+        reviewsTree({ reviews: withIds(), userPubkey: "", withSigner: false })
+      );
+      expect(screen.queryByText("Reply")).not.toBeInTheDocument();
+      // The seller's pubkey without a signer can't reply either.
+      rerender(
+        reviewsTree({
+          reviews: withIds(),
+          userPubkey: SELLER,
+          withSigner: false,
+        })
+      );
+      expect(screen.queryByText("Reply")).not.toBeInTheDocument();
+    });
+
+    it("shows Edit and Delete only to the seller", () => {
+      useReviewRepliesMock.mockReturnValue({
+        replies: new Map([["r2", replyTo("r2", "reply to second")]]),
+        isSettled: true,
+        addLocalReply: jest.fn(),
+        removeLocalReplies: jest.fn(),
+      });
+      const { rerender } = renderReviews({ reviews: withIds() });
+      expect(screen.getByText("reply to second")).toBeInTheDocument();
+      expect(screen.queryByText("Edit")).not.toBeInTheDocument();
+
+      rerender(reviewsTree({ reviews: withIds(), userPubkey: SELLER }));
+      expect(screen.getByText("Edit")).toBeInTheDocument();
+      expect(screen.getByText("Delete")).toBeInTheDocument();
     });
   });
 });

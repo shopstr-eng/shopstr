@@ -216,7 +216,7 @@ export async function publishReviewEvent(
   signer: NostrSigner,
   content: string,
   eventTags: string[][]
-) {
+): Promise<NostrEvent> {
   try {
     const reviewEvent: EventTemplate = {
       created_at: Math.floor(Date.now() / 1000),
@@ -224,18 +224,9 @@ export async function publishReviewEvent(
       kind: 31555,
       tags: eventTags,
     };
-    const signedEvent = await finalizeAndSendNostrEvent(
-      signer,
-      nostr,
-      reviewEvent
-    );
-
-    // Cache review event to database
-    if (signedEvent) {
-      await cacheEventToDatabase(signedEvent).catch((error) =>
-        console.error("Failed to cache review event to database:", error)
-      );
-    }
+    // Already cached to the DB by finalizeAndSendNostrEvent. Returned so the
+    // caller knows the new review's date and event id.
+    return await finalizeAndSendNostrEvent(signer, nostr, reviewEvent);
   } catch (error) {
     console.error(error);
     throw error;

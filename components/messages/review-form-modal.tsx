@@ -225,13 +225,30 @@ function ReviewForm({
     setSubmitError("");
     try {
       const tags = buildReviewTags(productAddress, overall, traits);
-      await publishReviewEvent(nostr, signer, comment, tags);
+      const signedEvent = await publishReviewEvent(
+        nostr,
+        signer,
+        comment,
+        tags
+      );
 
       const score = getReviewScore(tags) ?? 0;
+      // The same entries fetchReviews stores, so the new review shows its
+      // date, sorts by it, and can be replied to.
       reviewsContext.updateProductReviewsData(
         address.merchantPubkey,
         address.d,
-        new Map([[userPubkey, [["comment", comment], ...tags]]])
+        new Map([
+          [
+            userPubkey,
+            [
+              ["comment", comment],
+              ["created_at", String(signedEvent.created_at)],
+              ["event_id", signedEvent.id],
+              ...tags,
+            ],
+          ],
+        ])
       );
       reviewsContext.updateMerchantReviewsData(address.merchantPubkey, [
         ...(reviewsContext.merchantReviewsData.get(address.merchantPubkey) ??
