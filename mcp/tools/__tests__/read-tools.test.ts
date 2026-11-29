@@ -1,9 +1,16 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getDbPool } from "@/utils/db/db-service";
+import {
+  fetchProductByDTagAndPubkey,
+  fetchProductByIdFromDb,
+  getDbPool,
+} from "@/utils/db/db-service";
 import { registerReadTools } from "@/mcp/tools/read-tools";
+import type { NostrEvent } from "@/utils/types/types";
 
 jest.mock("@/utils/db/db-service", () => ({
   getDbPool: jest.fn(),
+  fetchProductByIdFromDb: jest.fn(),
+  fetchProductByDTagAndPubkey: jest.fn(),
 }));
 
 type ToolResult = {
@@ -754,13 +761,35 @@ describe("get_product_details", () => {
     return getTool(registerToolsForTest(), "get_product_details");
   }
 
+  // Cached listing rows, newest first. The pool query returns the newest 500,
+  // like the product list query; the lookups search every row.
+  function mockListingRows(rows: DbEventRow[]) {
+    mockDbPool(() => ({ rows: rows.slice(0, 500) }));
+    jest
+      .mocked(fetchProductByIdFromDb)
+      .mockImplementation(
+        async (id) =>
+          (rows.find((row) => row.id === id) as NostrEvent | undefined) ?? null
+      );
+    jest
+      .mocked(fetchProductByDTagAndPubkey)
+      .mockImplementation(
+        async (dTag, pubkey) =>
+          (rows.find(
+            (row) =>
+              row.pubkey === pubkey &&
+              (row.tags as string[][]).some(
+                (tag) => tag[0] === "d" && tag[1] === dTag
+              )
+          ) as NostrEvent | undefined) ?? null
+      );
+  }
+
   it("returns the parsed product spread at the top level with _meta.resultCount=1 when the id matches", async () => {
-    mockDbPool(() => ({
-      rows: [
-        makeProductRow({ id: "product-1", tags: [["title", "Raw Milk"]] }),
-        makeProductRow({ id: "product-2", tags: [["title", "Honey"]] }),
-      ],
-    }));
+    mockListingRows([
+      makeProductRow({ id: "product-1", tags: [["title", "Raw Milk"]] }),
+      makeProductRow({ id: "product-2", tags: [["title", "Honey"]] }),
+    ]);
     const tool = getCallback();
 
     const result = await tool({ productId: "product-1" });
@@ -772,7 +801,7 @@ describe("get_product_details", () => {
   });
 
   it("returns 'Product not found' (isError) when no event matches productId", async () => {
-    mockDbPool(() => ({ rows: [makeProductRow({ id: "product-1" })] }));
+    mockListingRows([makeProductRow({ id: "product-1" })]);
     const tool = getCallback();
 
     const result = await tool({ productId: "unknown-id" });
@@ -782,9 +811,9 @@ describe("get_product_details", () => {
   });
 
   it("returns dataFreshness derived from the single product's own createdAt", async () => {
-    mockDbPool(() => ({
-      rows: [makeProductRow({ id: "product-1", created_at: 1_700_000_000 })],
-    }));
+    mockListingRows([
+      makeProductRow({ id: "product-1", created_at: 1_700_000_000 }),
+    ]);
     const tool = getCallback();
 
     const result = await tool({ productId: "product-1" });
@@ -795,9 +824,7 @@ describe("get_product_details", () => {
   });
 
   it("returns dataFreshness=null when createdAt is falsy (e.g. 0)", async () => {
-    mockDbPool(() => ({
-      rows: [makeProductRow({ id: "product-1", created_at: 0 })],
-    }));
+    mockListingRows([makeProductRow({ id: "product-1", created_at: 0 })]);
     const tool = getCallback();
 
     const result = await tool({ productId: "product-1" });
@@ -805,10 +832,55 @@ describe("get_product_details", () => {
     expect(textPayload(result)._meta.dataFreshness).toBeNull();
   });
 
-  it("returns DB_ERROR and releases the client when the query rejects", async () => {
-    const { release } = mockDbPool(() => {
+  it("finds a listing that is older than the 500 most recent ones", async () => {
+    const newer = Array.from({ length: 500 }, (_, index) =>
+      makeProductRow({ id: `other-${index}` })
+    );
+    mockListingRows([
+      ...newer,
+      makeProductRow({ id: "product-1", tags: [["title", "Raw Milk"]] }),
+    ]);
+    const tool = getCallback();
+
+    const result = await tool({ productId: "product-1" });
+
+    expect(textPayload(result).title).toBe("Raw Milk");
+  });
+
+  it("returns the latest revision when given an older revision's id", async () => {
+    mockListingRows([
+      makeProductRow({
+        id: "product-2",
+        created_at: 1_700_000_100,
+        tags: [
+          ["d", "milk"],
+          ["title", "Raw Milk v2"],
+        ],
+      }),
+      makeProductRow({
+        id: "product-1",
+        tags: [
+          ["d", "milk"],
+          ["title", "Raw Milk"],
+        ],
+      }),
+    ]);
+    const tool = getCallback();
+
+    const result = await tool({ productId: "product-1" });
+
+    const payload = textPayload(result);
+    expect(payload.id).toBe("product-2");
+    expect(payload.title).toBe("Raw Milk v2");
+  });
+
+  it("returns DB_ERROR, not 'Product not found', when the lookup fails", async () => {
+    mockDbPool(() => {
       throw new Error("database offline");
     });
+    jest
+      .mocked(fetchProductByIdFromDb)
+      .mockRejectedValue(new Error("database offline"));
     const tool = getCallback();
 
     const result = await tool({ productId: "product-1" });
@@ -818,7 +890,9 @@ describe("get_product_details", () => {
       error: "DB fetch failed",
       code: "DB_ERROR",
     });
-    expect(release).toHaveBeenCalledTimes(1);
+    expect(fetchProductByIdFromDb).toHaveBeenCalledWith("product-1", {
+      rethrow: true,
+    });
   });
 });
 

@@ -1,6 +1,10 @@
 import { z } from "zod/v4";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getDbPool } from "@/utils/db/db-service";
+import {
+  fetchProductByDTagAndPubkey,
+  fetchProductByIdFromDb,
+  getDbPool,
+} from "@/utils/db/db-service";
 import { buildPricingBlock } from "@/utils/parsers/product-tag-helpers";
 import {
   parseProductEvent,
@@ -126,6 +130,23 @@ async function fetchAllProductsFromDbStrict(
   } finally {
     if (client) client.release();
   }
+}
+
+// Looks one listing up by event id and returns its latest revision. The product
+// list query only covers the newest listings, so it cannot be searched for this.
+async function fetchLatestProductByIdStrict(
+  productId: string
+): Promise<NostrEvent | null> {
+  const requested = await fetchProductByIdFromDb(productId, { rethrow: true });
+  if (!requested) return null;
+
+  const dTag = getTagValue(requested.tags, "d");
+  if (!dTag) return requested;
+
+  const latest = await fetchProductByDTagAndPubkey(dTag, requested.pubkey, {
+    rethrow: true,
+  });
+  return latest ?? requested;
 }
 
 async function fetchAllProfilesFromDbStrict(): Promise<NostrEvent[]> {
@@ -348,12 +369,11 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
     async ({ productId }) => {
       const startTime = Date.now();
       try {
-        const events = await withTimeout(
-          fetchAllProductsFromDbStrict(),
+        const event = await withTimeout(
+          fetchLatestProductByIdStrict(productId),
           DB_TIMEOUT_MS,
-          "fetchAllProductsFromDb"
+          "get_product_details DB fetch"
         );
-        const event = events.find((e) => e.id === productId);
 
         if (!event) {
           return {
