@@ -141,6 +141,7 @@ describe("ImageCarousel", () => {
       );
       const button = getByRole("button");
       expect(button).toBeInTheDocument();
+      expect(button).toHaveAttribute("aria-label", "prev");
       fireEvent.click(button);
       expect(mockClickHandler).toHaveBeenCalled();
 
@@ -158,6 +159,7 @@ describe("ImageCarousel", () => {
       );
       const button = getByRole("button");
       expect(button).toBeInTheDocument();
+      expect(button).toHaveAttribute("aria-label", "next");
       fireEvent.click(button);
       expect(mockClickHandler).toHaveBeenCalled();
 
@@ -176,13 +178,54 @@ describe("ImageCarousel", () => {
       const indicator = getByRole("button");
       expect(indicator).toBeInTheDocument();
       expect(indicator.className).toContain("bg-blue-500");
+      expect(indicator).toHaveAttribute("aria-current", "true");
+      expect(indicator).toHaveAttribute("aria-label", "Image 1 of 2");
+      expect(indicator).toHaveAttribute("title", "Image 1 of 2");
 
       fireEvent.click(indicator);
-      expect(mockClickHandler).toHaveBeenCalled();
+      expect(mockClickHandler).toHaveBeenCalledTimes(1);
+
+      fireEvent.keyDown(indicator, { key: "Enter" });
+      expect(mockClickHandler).toHaveBeenCalledTimes(2);
+
+      fireEvent.keyDown(indicator, { key: " " });
+      expect(mockClickHandler).toHaveBeenCalledTimes(3);
+
+      fireEvent.keyDown(indicator, { key: "Escape" });
+      expect(mockClickHandler).toHaveBeenCalledTimes(3);
 
       rerender(<>{renderIndicator(mockClickHandler, false, 1, "item")}</>);
       const nonSelectedIndicator = getByRole("button");
       expect(nonSelectedIndicator.className).toContain("bg-gray-300");
+      expect(nonSelectedIndicator).not.toHaveAttribute("aria-current");
+      expect(nonSelectedIndicator).toHaveAttribute(
+        "aria-label",
+        "Image 2 of 2"
+      );
+    });
+
+    it("renderIndicator should include productTitle in accessible labels when provided", () => {
+      render(
+        <ImageCarousel
+          images={["1.jpg", "2.jpg"]}
+          productTitle="Vintage Camera"
+        />
+      );
+      const { renderIndicator } = MockCarousel.mock.calls[0][0];
+      const mockClickHandler = jest.fn();
+
+      const { getByRole } = render(
+        <>{renderIndicator(mockClickHandler, true, 0, "item")}</>
+      );
+      const indicator = getByRole("button");
+      expect(indicator).toHaveAttribute(
+        "aria-label",
+        "Vintage Camera — image 1 of 2"
+      );
+      expect(indicator).toHaveAttribute(
+        "title",
+        "Vintage Camera — image 1 of 2"
+      );
     });
   });
 });
