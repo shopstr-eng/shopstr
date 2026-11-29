@@ -134,7 +134,9 @@ export default function ImageCarousel({
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
                 e.stopPropagation();
-                onClickHandler(e);
+                onClickHandler(
+                  e.key === " " ? ({ key: "Enter" } as React.KeyboardEvent) : e
+                );
               }
             }}
             title={imageLabel}
