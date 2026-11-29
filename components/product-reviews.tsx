@@ -1,10 +1,12 @@
-import { useContext, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Select, SelectItem } from "@heroui/react";
+import { CheckBadgeIcon } from "@heroicons/react/24/outline";
 import { ReviewsContext } from "@/utils/context/context";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import ReviewStars from "@/components/utility-components/review-stars";
 import ProductReviewCard from "./product-review-card";
+import { fetchVerifiedReviewers } from "@/utils/db/verified-reviewers-client";
 import {
   INITIAL_VISIBLE_REVIEWS,
   PRODUCT_REVIEWS_SECTION_ID,
@@ -37,6 +39,9 @@ export default function ProductReviews({
 
   const [sortOrder, setSortOrder] = useState<ReviewSortOrder>("newest");
   const [isExpanded, setIsExpanded] = useState(false);
+  const [verifiedReviewers, setVerifiedReviewers] = useState<Set<string>>(
+    () => new Set()
+  );
   const sectionRef = useRef<HTMLElement>(null);
 
   const reviews = useMemo(
@@ -49,6 +54,38 @@ export default function ProductReviews({
     [productReviewsData, merchantPubkey, productDTag]
   );
   const summary = useMemo(() => summarizeProductReviews(reviews), [reviews]);
+  // Changes only when the set of reviewers changes (DB pass, relay pass, a
+  // just-posted review), so sorting or expanding never fetches again.
+  const reviewerKey = useMemo(
+    () =>
+      reviews
+        .map((review) => review.reviewerPubkey)
+        .sort()
+        .join(","),
+    [reviews]
+  );
+
+  useEffect(() => {
+    if (!productDTag || reviewerKey === "") return;
+    let cancelled = false;
+    fetchVerifiedReviewers(merchantPubkey, productDTag, reviewerKey).then(
+      (verified) => {
+        if (!cancelled) setVerifiedReviewers(verified);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [merchantPubkey, productDTag, reviewerKey]);
+
+  // Counted from the reviews shown, so a pubkey without a review here never
+  // counts.
+  const verifiedCount = useMemo(
+    () =>
+      reviews.filter((review) => verifiedReviewers.has(review.reviewerPubkey))
+        .length,
+    [reviews, verifiedReviewers]
+  );
   const sortedReviews = useMemo(
     () => sortProductReviews(reviews, sortOrder),
     [reviews, sortOrder]
@@ -127,6 +164,17 @@ export default function ProductReviews({
               ? `${summary.thumbsUpPercent}% 👍 · ${countText}`
               : countText}
           </p>
+          {verifiedCount > 0 && (
+            <p className="mt-1 flex items-center gap-1 text-sm text-gray-500 transition-opacity duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] dark:text-gray-400 starting:opacity-0">
+              <CheckBadgeIcon
+                aria-hidden="true"
+                className="text-shopstr-purple dark:text-shopstr-yellow h-4 w-4 shrink-0"
+              />
+              {`${verifiedCount} verified ${
+                verifiedCount === 1 ? "purchase" : "purchases"
+              }`}
+            </p>
+          )}
           {summary.traits.length > 0 && (
             <ul className="mt-4 space-y-2">
               {summary.traits.map((trait) => (
@@ -159,6 +207,7 @@ export default function ProductReviews({
                 key={review.reviewerPubkey}
                 review={review}
                 userPubkey={userPubkey}
+                isVerified={verifiedReviewers.has(review.reviewerPubkey)}
               />
             ))}
           </div>

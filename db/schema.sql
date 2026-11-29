@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS review_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_review_events_pubkey ON review_events(pubkey);
+CREATE INDEX IF NOT EXISTS idx_review_events_tags ON review_events USING gin (tags jsonb_path_ops);
 
 -- Messages table (kind 1059 - gift wrapped DM)
 CREATE TABLE IF NOT EXISTS message_events (
@@ -41,11 +42,19 @@ CREATE TABLE IF NOT EXISTS message_events (
     content TEXT NOT NULL,
     sig TEXT NOT NULL,
     cached_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    is_read BOOLEAN DEFAULT FALSE,
+    -- Set only by update-order-status, on the rows addressed to the actor
+    -- (pubkey or p tag), so each party's rows hold that party's status.
+    order_status TEXT DEFAULT NULL,
+    order_id TEXT DEFAULT NULL,
     CONSTRAINT message_events_kind_check CHECK (kind = 1059)
 );
 
 CREATE INDEX IF NOT EXISTS idx_message_events_pubkey ON message_events(pubkey);
 CREATE INDEX IF NOT EXISTS idx_message_events_created_at ON message_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_message_events_tags_p ON message_events USING gin (tags jsonb_path_ops);
+CREATE INDEX IF NOT EXISTS idx_message_events_is_read ON message_events(is_read);
+CREATE INDEX IF NOT EXISTS idx_message_events_order_id ON message_events(order_id);
 
 -- Profile events (kind 0 - user profile, kind 30019 - shop profile)
 CREATE TABLE IF NOT EXISTS profile_events (
@@ -222,7 +231,8 @@ CREATE TABLE IF NOT EXISTS order_participants (
     order_id TEXT PRIMARY KEY,
     buyer_pubkey TEXT NOT NULL,
     seller_pubkey TEXT NOT NULL,
-    -- 30402 listing address, or the note id of a zapsnag listing
+    -- 30402 listing address, or the note id of a zapsnag listing. The buyer's
+    -- claim at checkout; never compared with what the seller shipped.
     product_address TEXT NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

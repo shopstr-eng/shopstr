@@ -66,6 +66,29 @@ describe("order participant records", () => {
       expect(releaseMock).toHaveBeenCalled();
     });
 
+    it("only inserts an order id that has no order messages yet", async () => {
+      queryMock.mockResolvedValueOnce({ rowCount: 1, rows: [] });
+
+      await dbService.registerOrderParticipants(registration);
+
+      const [sql, params] = queryMock.mock.calls[0];
+      expect(String(sql)).toMatch(
+        /WHERE NOT EXISTS \(\s*SELECT 1 FROM message_events WHERE order_id = \$1\s*\)/
+      );
+      expect(params[0]).toBe(registration.orderId);
+    });
+
+    it("reports an order id with order messages as a conflict", async () => {
+      // Nothing inserted (the guard), and no participants row exists.
+      queryMock
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      await expect(
+        dbService.registerOrderParticipants(registration)
+      ).resolves.toBe("conflict");
+    });
+
     it("treats an identical retry as existing", async () => {
       queryMock
         .mockResolvedValueOnce({ rowCount: 0, rows: [] })

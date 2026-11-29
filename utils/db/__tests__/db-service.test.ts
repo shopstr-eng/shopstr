@@ -2177,6 +2177,52 @@ describe("db-service helpers", () => {
       }
     });
 
+    test("getVerifiedReviewers sends the listing as parameters and maps the rows", async () => {
+      const merchant = "a".repeat(64);
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({
+          rows: [{ pubkey: "b".repeat(64) }, { pubkey: "c".repeat(64) }],
+        })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.getVerifiedReviewers(merchant, "mug:blue")
+        ).resolves.toEqual(["b".repeat(64), "c".repeat(64)]);
+      });
+
+      const [sql, params] = client.query.mock.calls[0];
+      // Everything user-controlled is a parameter, never part of the SQL.
+      expect(String(sql)).not.toContain("mug:blue");
+      expect(String(sql)).not.toContain(merchant);
+      expect(String(sql)).toContain("FROM review_events");
+      expect(String(sql)).toContain("JOIN order_participants");
+      expect(params).toEqual([
+        merchant,
+        `30402:${merchant}:mug:blue`,
+        JSON.stringify([["d", `a:30402:${merchant}:mug:blue`]]),
+      ]);
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("getVerifiedReviewers rethrows query errors and releases client", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => {
+          throw new Error("verified reviewers failed");
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.getVerifiedReviewers("a".repeat(64), "listing")
+        ).rejects.toThrow("verified reviewers failed");
+      });
+
+      expect(client.release).toHaveBeenCalled();
+    });
+
     test("updateOrderStatus logs query errors and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
@@ -3978,6 +4024,332 @@ describe("db-service helpers", () => {
     );
 
     maybeItTc(
+      "verifies a reviewer only with a registered order the seller shipped",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, [
+            "order_participants",
+            "mcp_orders",
+            "message_events",
+            "review_events",
+          ]);
+
+          const merchant = "m".repeat(64);
+          const otherSeller = "x".repeat(64);
+          const listing = "mug:blue";
+          const address = `30402:${merchant}:${listing}`;
+          let sequence = 0;
+          const nextId = () => `id-${++sequence}`;
+
+          const review = async (pubkey: string, productAddress = address) => {
+            await db.cacheEvent(
+              reviewEvent({
+                id: nextId(),
+                pubkey,
+                created_at: 1000 + sequence,
+                tags: [
+                  ["d", `a:${productAddress}`],
+                  ["rating", "1", "thumb"],
+                ],
+              })
+            );
+          };
+          const register = async (
+            buyer: string,
+            productAddress = address,
+            seller = merchant
+          ) => {
+            const orderId = nextId();
+            await expect(
+              db.registerOrderParticipants({
+                orderId,
+                buyerPubkey: buyer,
+                sellerPubkey: seller,
+                productAddress,
+              })
+            ).resolves.toBe("created");
+            return orderId;
+          };
+          // A cached gift wrap addressed to `recipient` (random signer key).
+          const giftWrap = async (recipient: string) => {
+            const id = nextId();
+            const client = await db.getDbPool().connect();
+            try {
+              await client.query(
+                `INSERT INTO message_events (id, pubkey, created_at, kind, tags, content, sig)
+                 VALUES ($1, $2, $3, 1059, $4::jsonb, '', 'sig')`,
+                [
+                  id,
+                  `random-${id}`,
+                  sequence,
+                  JSON.stringify([["p", recipient, "wss://relay.example"]]),
+                ]
+              );
+            } finally {
+              client.release();
+            }
+            return id;
+          };
+          // Status written the way update-order-status writes it.
+          const setStatus = async (
+            orderId: string,
+            status: string,
+            actor: string
+          ) => {
+            await db.updateOrderStatus(
+              orderId,
+              status,
+              actor,
+              await giftWrap(actor)
+            );
+          };
+          const mcpOrder = async (
+            buyer: string,
+            status: string,
+            mcpBuyer = buyer
+          ) => {
+            const orderId = `mcp_${++sequence}_ab`;
+            await db.registerOrderParticipants({
+              orderId,
+              buyerPubkey: buyer,
+              sellerPubkey: merchant,
+              productAddress: address,
+            });
+            const client = await db.getDbPool().connect();
+            try {
+              await client.query(
+                `INSERT INTO mcp_orders (order_id, buyer_pubkey, seller_pubkey, product_id, amount_total, order_status)
+                 VALUES ($1, $2, $3, 'product', 10, $4)`,
+                [orderId, mcpBuyer, merchant, status]
+              );
+            } finally {
+              client.release();
+            }
+          };
+          const buyer = (name: string) => name.padEnd(64, "0");
+
+          // Verified.
+          const shipped = buyer("a1");
+          await review(shipped);
+          await setStatus(await register(shipped), "shipped", merchant);
+
+          const completed = buyer("a2");
+          await review(completed);
+          await setStatus(await register(completed), "completed", merchant);
+
+          const mcpShipped = buyer("a3");
+          await review(mcpShipped);
+          await mcpOrder(mcpShipped, "shipped");
+
+          const mcpDelivered = buyer("a4");
+          await review(mcpDelivered);
+          await mcpOrder(mcpDelivered, "delivered");
+
+          const canceledAndShipped = buyer("a5");
+          await review(canceledAndShipped);
+          const canceledOrder = await register(canceledAndShipped);
+          await setStatus(canceledOrder, "shipped", merchant);
+          await setStatus(canceledOrder, "canceled", canceledAndShipped);
+          await setStatus(
+            await register(canceledAndShipped),
+            "shipped",
+            merchant
+          );
+
+          // Not verified.
+          const rowOnly = buyer("b1");
+          await review(rowOnly);
+          await register(rowOnly);
+
+          const confirmed = buyer("b2");
+          await review(confirmed);
+          await setStatus(await register(confirmed), "confirmed", merchant);
+
+          const revoked = buyer("b3");
+          await review(revoked);
+          const revokedOrder = await register(revoked);
+          await setStatus(revokedOrder, "shipped", merchant);
+          await setStatus(revokedOrder, "pending", merchant);
+
+          const buyerSetShipped = buyer("b4");
+          await review(buyerSetShipped);
+          await setStatus(
+            await register(buyerSetShipped),
+            "shipped",
+            buyerSetShipped
+          );
+
+          const otherSellerShipped = buyer("b5");
+          await review(otherSellerShipped);
+          await setStatus(
+            await register(otherSellerShipped),
+            "shipped",
+            otherSeller
+          );
+
+          const canceled = buyer("b6");
+          await review(canceled);
+          const onlyCanceled = await register(canceled);
+          await setStatus(onlyCanceled, "shipped", merchant);
+          await setStatus(onlyCanceled, "canceled", canceled);
+
+          const otherProduct = buyer("b7");
+          await review(otherProduct);
+          await setStatus(
+            await register(otherProduct, `30402:${merchant}:other`),
+            "shipped",
+            merchant
+          );
+
+          const notTheBuyer = buyer("b8");
+          await review(notTheBuyer);
+          await setStatus(await register(buyer("c1")), "shipped", merchant);
+
+          const noReview = buyer("b9");
+          await review(noReview, `30402:${merchant}:other`);
+          await setStatus(await register(noReview), "shipped", merchant);
+
+          await review(merchant);
+          await setStatus(await register(merchant), "shipped", merchant);
+
+          const mcpPending = buyer("ba");
+          await review(mcpPending);
+          await mcpOrder(mcpPending, "confirmed");
+
+          const mcpMismatch = buyer("bb");
+          await review(mcpMismatch);
+          await mcpOrder(mcpMismatch, "shipped", buyer("c2"));
+
+          await expect(
+            db.getVerifiedReviewers(merchant, listing)
+          ).resolves.toEqual([
+            shipped,
+            completed,
+            mcpShipped,
+            mcpDelivered,
+            canceledAndShipped,
+          ]);
+          await expect(
+            db.getVerifiedReviewers(merchant, "unknown")
+          ).resolves.toEqual([]);
+        });
+      }
+    );
+
+    maybeItTc(
+      "refuses to register an order id that already has order messages",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["order_participants", "message_events"]);
+
+          const registration = {
+            orderId: "9a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            buyerPubkey: "1".repeat(64),
+            sellerPubkey: "2".repeat(64),
+            productAddress: `30402:${"2".repeat(64)}:listing-1`,
+          };
+          const client = await db.getDbPool().connect();
+          try {
+            // An order placed before order_participants existed: the seller
+            // marked it shipped, so its message rows carry the order id.
+            await client.query(
+              `INSERT INTO message_events (id, pubkey, created_at, kind, tags, content, sig, order_id, order_status)
+               VALUES ('old-wrap', 'random', 1, 1059, $1::jsonb, '', 'sig', $2, 'shipped')`,
+              [
+                JSON.stringify([["p", registration.sellerPubkey]]),
+                "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+              ]
+            );
+
+            await expect(
+              db.registerOrderParticipants({
+                ...registration,
+                orderId: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+              })
+            ).resolves.toBe("conflict");
+            const stored = await client.query(
+              `SELECT count(*) FROM order_participants WHERE order_id = $1`,
+              ["5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"]
+            );
+            expect(stored.rows[0].count).toBe("0");
+
+            // A fresh checkout id registers, and a retry after the order got
+            // status rows is still "existing".
+            await expect(
+              db.registerOrderParticipants(registration)
+            ).resolves.toBe("created");
+            await client.query(
+              `INSERT INTO message_events (id, pubkey, created_at, kind, tags, content, sig, order_id, order_status)
+               VALUES ('new-wrap', 'random', 2, 1059, '[]'::jsonb, '', 'sig', $1, 'shipped')`,
+              [registration.orderId]
+            );
+            await expect(
+              db.registerOrderParticipants(registration)
+            ).resolves.toBe("existing");
+          } finally {
+            client.release();
+          }
+        });
+      }
+    );
+
+    maybeItTc(
+      "creates the message_events status indexes on fresh and migrated databases",
+      async () => {
+        const indexNames = async (db: DbServiceModule) => {
+          const result = await db.getDbPool().query<{ indexname: string }>(
+            `SELECT indexname FROM pg_indexes
+               WHERE tablename = 'message_events'
+                 AND indexname = ANY($1::text[])
+               ORDER BY indexname`,
+            [["idx_message_events_is_read", "idx_message_events_order_id"]]
+          );
+          return result.rows.map((row) => row.indexname);
+        };
+        const expected = [
+          "idx_message_events_is_read",
+          "idx_message_events_order_id",
+        ];
+
+        await withPostgresDbService(async (db) => {
+          await db.getInitializedDbPool();
+          await expect(indexNames(db)).resolves.toEqual(expected);
+        });
+
+        await withPostgresDbService(
+          async (db) => {
+            await db.getInitializedDbPool();
+            await expect(indexNames(db)).resolves.toEqual(expected);
+          },
+          {
+            // message_events as it was before is_read/order_status/order_id.
+            beforeInit: async (databaseUrl) => {
+              const { Pool } = await import("pg");
+              const legacyPool = new Pool({ connectionString: databaseUrl });
+              try {
+                await legacyPool.query(`
+                  CREATE TABLE message_events (
+                      id TEXT PRIMARY KEY,
+                      pubkey TEXT NOT NULL,
+                      created_at BIGINT NOT NULL,
+                      kind INTEGER NOT NULL,
+                      tags JSONB NOT NULL,
+                      content TEXT NOT NULL,
+                      sig TEXT NOT NULL,
+                      cached_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                      CONSTRAINT message_events_kind_check CHECK (kind = 1059)
+                  );
+                `);
+              } finally {
+                await legacyPool.end();
+              }
+            },
+          }
+        );
+      }
+    );
+
+    maybeItTc(
       "persists immutable P2PK escrow commitments and one final ruling",
       async () => {
         await withPostgresDbService(async (db) => {
@@ -4748,6 +5120,8 @@ describe("db-service helpers", () => {
             source: "legacy_message_tags",
           });
 
+          // order-1 already has order messages, so registering it now is
+          // refused: it could pair an old status with a chosen product.
           await expect(
             db.registerOrderParticipants({
               orderId: "order-1",
@@ -4755,7 +5129,17 @@ describe("db-service helpers", () => {
               sellerPubkey: "seller-new",
               productAddress: "30402:seller-new:listing-new",
             })
-          ).resolves.toBe("created");
+          ).resolves.toBe("conflict");
+          // A real checkout registers before any message exists.
+          const registerClient = await db.getDbPool().connect();
+          try {
+            await registerClient.query(
+              `INSERT INTO order_participants (order_id, buyer_pubkey, seller_pubkey, product_address)
+               VALUES ('order-1', 'buyer-new', 'seller-new', '30402:seller-new:listing-new')`
+            );
+          } finally {
+            registerClient.release();
+          }
           await expect(db.getOrderParticipants("order-1")).resolves.toEqual({
             buyerPubkey: "buyer-new",
             sellerPubkey: "seller-new",

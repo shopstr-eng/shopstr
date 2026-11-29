@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import ProductReviews from "../product-reviews";
+import { fetchVerifiedReviewers } from "@/utils/db/verified-reviewers-client";
 import { ReviewsContext } from "@/utils/context/context";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 
@@ -33,8 +34,21 @@ jest.mock("@heroui/react", () => {
       );
     },
     SelectItem: () => null,
+    Tooltip: ({ children, content }: any) =>
+      React.createElement(
+        React.Fragment,
+        null,
+        children,
+        React.createElement("div", { role: "tooltip" }, content)
+      ),
   };
 });
+
+jest.mock("@/utils/db/verified-reviewers-client", () => ({
+  fetchVerifiedReviewers: jest.fn(),
+}));
+
+const fetchVerifiedReviewersMock = fetchVerifiedReviewers as jest.Mock;
 
 jest.mock("@/components/utility-components/profile/profile-dropdown", () => ({
   ProfileWithDropdown: ({
@@ -83,23 +97,25 @@ const review = ({
   ]),
 ];
 
-function renderReviews({
-  reviews = new Map<string, Entries>(),
-  isLoading = false,
-  withoutDTag = false,
-  userPubkey = "viewer",
-  sellerHasReviews = true,
-}: {
+type RenderOptions = {
   reviews?: Map<string, Entries>;
   isLoading?: boolean;
   withoutDTag?: boolean;
   userPubkey?: string;
   sellerHasReviews?: boolean;
-} = {}) {
+};
+
+function reviewsTree({
+  reviews = new Map<string, Entries>(),
+  isLoading = false,
+  withoutDTag = false,
+  userPubkey = "viewer",
+  sellerHasReviews = true,
+}: RenderOptions = {}) {
   const productReviewsData = sellerHasReviews
     ? new Map([[SELLER, new Map([[LISTING, reviews]])]])
     : new Map();
-  return render(
+  return (
     <SignerContext.Provider value={{ pubkey: userPubkey } as any}>
       <ReviewsContext.Provider
         value={{
@@ -119,6 +135,10 @@ function renderReviews({
   );
 }
 
+function renderReviews(options: RenderOptions = {}) {
+  return render(reviewsTree(options));
+}
+
 const reviewerOrder = () =>
   screen
     .queryAllByTestId("reviewer")
@@ -136,6 +156,10 @@ const fiveReviews = () =>
 describe("ProductReviews", () => {
   beforeEach(() => {
     Element.prototype.scrollIntoView = jest.fn();
+    fetchVerifiedReviewersMock.mockReset();
+    // Pending by default, so tests that don't care see no badge and no
+    // late state update.
+    fetchVerifiedReviewersMock.mockReturnValue(new Promise(() => {}));
   });
 
   it("shows the spinner while loading with no reviews yet", () => {
@@ -348,5 +372,122 @@ describe("ProductReviews", () => {
       .map((element) => element.closest('[data-testid="review-card"]')!);
     expect(withoutCard!.querySelector("p")).toBeNull();
     expect(withoutCard).not.toHaveTextContent(date);
+  });
+
+  describe("verified purchases", () => {
+    const resolveVerified = (pubkeys: string[]) =>
+      fetchVerifiedReviewersMock.mockResolvedValue(new Set(pubkeys));
+    const badgeCards = () =>
+      screen
+        .queryAllByText("Verified purchase")
+        .map((badge) =>
+          badge
+            .closest('[data-testid="review-card"]')!
+            .querySelector('[data-testid="reviewer"]')!
+            .getAttribute("data-pubkey")
+        );
+
+    it("shows the badge only on the verified reviewers' cards", async () => {
+      resolveVerified(["r1", "r3"]);
+      renderReviews({ reviews: fiveReviews() });
+
+      expect(
+        await screen.findByText("2 verified purchases")
+      ).toBeInTheDocument();
+      // Visible (newest first): r2, r5, r3.
+      expect(badgeCards()).toEqual(["r3"]);
+      expect(fetchVerifiedReviewersMock).toHaveBeenCalledWith(
+        SELLER,
+        LISTING,
+        "r1,r2,r3,r4,r5"
+      );
+
+      fireEvent.click(screen.getByText("Show all 5 reviews"));
+      expect(badgeCards().sort()).toEqual(["r1", "r3"]);
+    });
+
+    it("uses the singular for one verified purchase", async () => {
+      resolveVerified(["r2"]);
+      renderReviews({ reviews: fiveReviews() });
+
+      expect(
+        await screen.findByText("1 verified purchase")
+      ).toBeInTheDocument();
+    });
+
+    it("shows no summary line and no badge when none is verified", async () => {
+      resolveVerified([]);
+      renderReviews({ reviews: fiveReviews() });
+
+      await act(async () => {});
+      expect(screen.queryByText(/verified purchase/)).not.toBeInTheDocument();
+      expect(screen.queryByText("Verified purchase")).not.toBeInTheDocument();
+    });
+
+    it("does not count a pubkey that has no review here", async () => {
+      resolveVerified(["r1", "stranger"]);
+      renderReviews({ reviews: fiveReviews() });
+
+      expect(
+        await screen.findByText("1 verified purchase")
+      ).toBeInTheDocument();
+    });
+
+    it("does not fetch without reviews or without a d tag", () => {
+      renderReviews();
+      renderReviews({ reviews: fiveReviews(), withoutDTag: true });
+
+      expect(fetchVerifiedReviewersMock).not.toHaveBeenCalled();
+    });
+
+    it("does not fetch again when sorting or expanding", async () => {
+      resolveVerified(["r1"]);
+      renderReviews({ reviews: fiveReviews() });
+      await screen.findByText("1 verified purchase");
+
+      fireEvent.change(screen.getByLabelText("Sort reviews"), {
+        target: { value: "positive" },
+      });
+      fireEvent.click(screen.getByText("Show all 5 reviews"));
+
+      expect(fetchVerifiedReviewersMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("fetches again when a new reviewer appears", async () => {
+      resolveVerified(["r1"]);
+      const reviews = fiveReviews();
+      const { rerender } = renderReviews({ reviews });
+      await screen.findByText("1 verified purchase");
+
+      // Same reviewers in a new map: no new fetch.
+      rerender(reviewsTree({ reviews: new Map(reviews) }));
+      expect(fetchVerifiedReviewersMock).toHaveBeenCalledTimes(1);
+
+      resolveVerified(["r1", "r6"]);
+      rerender(
+        reviewsTree({
+          reviews: new Map([...reviews, ["r6", review({ createdAt: 600 })]]),
+        })
+      );
+
+      expect(
+        await screen.findByText("2 verified purchases")
+      ).toBeInTheDocument();
+      expect(fetchVerifiedReviewersMock).toHaveBeenCalledTimes(2);
+      expect(fetchVerifiedReviewersMock).toHaveBeenLastCalledWith(
+        SELLER,
+        LISTING,
+        "r1,r2,r3,r4,r5,r6"
+      );
+    });
+
+    it("shows no badge when the fetch fails", async () => {
+      // The client resolves to an empty set on any failure.
+      resolveVerified([]);
+      renderReviews({ reviews: fiveReviews() });
+
+      await act(async () => {});
+      expect(screen.queryByText("Verified purchase")).not.toBeInTheDocument();
+    });
   });
 });
