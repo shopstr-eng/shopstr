@@ -4,6 +4,7 @@ import {
   fetchProductByDTagAndPubkey,
   fetchProductByIdFromDb,
   getDbPool,
+  PRODUCT_LISTING_KEY_LATERAL_SQL,
 } from "@/utils/db/db-service";
 import { buildPricingBlock } from "@/utils/parsers/product-tag-helpers";
 import {
@@ -112,18 +113,10 @@ async function fetchAllProductsFromDbStrict(
          SELECT DISTINCT ON (p.pubkey, d.d_tag)
            p.id, p.pubkey, p.created_at, p.kind, p.tags, p.content, p.sig
          FROM product_events p,
-         LATERAL (
-           SELECT COALESCE(
-             (SELECT elem->>1
-              FROM jsonb_array_elements(p.tags) elem
-              WHERE elem->>0 = 'd'
-              LIMIT 1),
-             p.id
-           ) AS d_tag
-         ) d
+         ${PRODUCT_LISTING_KEY_LATERAL_SQL}
          WHERE p.kind = 30402
            ${sellerPubkey ? "AND p.pubkey = $3" : ""}
-         ORDER BY p.pubkey, d.d_tag, p.created_at DESC
+         ORDER BY p.pubkey, d.d_tag, p.created_at DESC, p.id
        ) pe
        ORDER BY pe.created_at DESC
        LIMIT $1 OFFSET $2`,

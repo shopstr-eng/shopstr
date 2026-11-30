@@ -1586,6 +1586,24 @@ export async function cachedEventsBelongToPubkey(
   }
 }
 
+// product_events keeps every version of a listing, because orders, hodl and
+// escrow look a listing up by the event id the buyer saw. Anything that wants
+// "current listings" must group rows by listing first. This LATERAL join gives
+// each row its listing key as `d.d_tag`: the first d tag value, or the event id
+// when there is no d tag. It expects product_events to be aliased as `p`.
+// Pair it with `DISTINCT ON (p.pubkey, d.d_tag)` and
+// `ORDER BY p.pubkey, d.d_tag, p.created_at DESC, p.id` to keep the newest
+// version (lowest id on a created_at tie, as in compareReplaceableEvents).
+export const PRODUCT_LISTING_KEY_LATERAL_SQL = `LATERAL (
+  SELECT COALESCE(
+    (SELECT elem->>1
+     FROM jsonb_array_elements(p.tags) elem
+     WHERE elem->>0 = 'd'
+     LIMIT 1),
+    p.id
+  ) AS d_tag
+) d`;
+
 // Fetch all products from database, returning only the latest version per
 // (pubkey, d-tag) so that updated or deleted-then-re-listed products never
 // show stale duplicates.
@@ -1610,17 +1628,9 @@ export async function fetchAllProductsFromDb(
          SELECT DISTINCT ON (p.pubkey, d.d_tag)
            p.id, p.pubkey, p.created_at, p.kind, p.tags, p.content, p.sig
          FROM product_events p,
-         LATERAL (
-           SELECT COALESCE(
-             (SELECT elem->>1
-              FROM jsonb_array_elements(p.tags) elem
-              WHERE elem->>0 = 'd'
-              LIMIT 1),
-             p.id
-           ) AS d_tag
-         ) d
+         ${PRODUCT_LISTING_KEY_LATERAL_SQL}
          WHERE p.kind = 30402
-         ORDER BY p.pubkey, d.d_tag, p.created_at DESC
+         ORDER BY p.pubkey, d.d_tag, p.created_at DESC, p.id
        ) pe
        ORDER BY pe.created_at DESC
        LIMIT $1 OFFSET $2`,
@@ -1659,15 +1669,10 @@ export async function fetchProductStatsFromDb(): Promise<{
     client = await dbPool.connect();
 
     const result = await client.query(
-      `SELECT COUNT(DISTINCT (p.pubkey, COALESCE(
-                (SELECT elem->>1
-                 FROM jsonb_array_elements(p.tags) elem
-                 WHERE elem->>0 = 'd'
-                 LIMIT 1),
-                p.id
-              ))) AS count,
+      `SELECT COUNT(DISTINCT (p.pubkey, d.d_tag)) AS count,
               MAX(p.created_at) AS latest_created_at
-       FROM product_events p
+       FROM product_events p,
+       ${PRODUCT_LISTING_KEY_LATERAL_SQL}
        WHERE p.kind = 30402`
     );
 
@@ -3375,7 +3380,9 @@ export async function deleteDiscountCode(
   }
 }
 
-// Marketplace stats: listing count + distinct seller count
+// Marketplace stats: listing count + distinct seller count. Every edit of a
+// listing is stored as its own row, so listings are counted by listing key,
+// not by row.
 export async function fetchMarketplaceStats(): Promise<{
   listingCount: number;
   sellerCount: number;
@@ -3388,7 +3395,11 @@ export async function fetchMarketplaceStats(): Promise<{
       listing_count: string;
       seller_count: string;
     }>(
-      `SELECT COUNT(*) AS listing_count, COUNT(DISTINCT pubkey) AS seller_count FROM product_events`
+      `SELECT COUNT(DISTINCT (p.pubkey, d.d_tag)) AS listing_count,
+              COUNT(DISTINCT p.pubkey) AS seller_count
+       FROM product_events p,
+       ${PRODUCT_LISTING_KEY_LATERAL_SQL}
+       WHERE p.kind = 30402`
     );
     const row = result.rows[0];
     return {
@@ -3491,7 +3502,7 @@ export async function fetchProductByDTagAndPubkey(
            SELECT 1 FROM jsonb_array_elements(tags) t
            WHERE t->>0 = 'd' AND t->>1 = $2
          )
-       ORDER BY created_at DESC LIMIT 1`,
+       ORDER BY created_at DESC, id LIMIT 1`,
       [pubkey, dTag]
     );
     if (result.rows.length === 0) return null;
@@ -3526,12 +3537,25 @@ export async function fetchProductByListingSlug(
   try {
     client = await dbPool.connect();
     const result = await client.query(
-      `SELECT id, pubkey, created_at, kind, tags, content, sig
-       FROM product_events
+      // Only the newest version of each listing may match. An old version
+      // still carries the listing's old title, so matching it would resolve a
+      // renamed listing by its old slug, or shadow a different listing that
+      // now has that title. The title filter runs after grouping, so a listing
+      // whose newest version has no title does not fall back to an old one.
+      `SELECT pe.id, pe.pubkey, pe.created_at, pe.kind,
+              pe.tags, pe.content, pe.sig
+       FROM (
+         SELECT DISTINCT ON (p.pubkey, d.d_tag)
+           p.id, p.pubkey, p.created_at, p.kind, p.tags, p.content, p.sig
+         FROM product_events p,
+         ${PRODUCT_LISTING_KEY_LATERAL_SQL}
+         WHERE p.kind = 30402
+         ORDER BY p.pubkey, d.d_tag, p.created_at DESC, p.id
+       ) pe
        WHERE EXISTS (
-         SELECT 1 FROM jsonb_array_elements(tags) t WHERE t->>0 = 'title'
+         SELECT 1 FROM jsonb_array_elements(pe.tags) t WHERE t->>0 = 'title'
        )
-       ORDER BY created_at DESC`
+       ORDER BY pe.created_at DESC, pe.id`
     );
     const matchingRow = findListingBySlug(
       slug,
