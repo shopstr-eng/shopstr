@@ -665,6 +665,23 @@ describe("discount display (seller-keyed)", () => {
     expect(screen.getAllByText("Discounted price:")).toHaveLength(1);
   });
 
+  it("shows a sat line as it is charged, without fractions", () => {
+    renderCartInvoiceCard(
+      [makeCartProduct({ id: "prod-a", pubkey: "seller_a", price: 999 })],
+      {
+        quantities: { "prod-a": 3 },
+        appliedDiscounts: { seller_a: 10 },
+      }
+    );
+
+    expect(
+      screen.getByText("Discounted price:").closest("div")
+    ).toHaveTextContent("2,700 SATS");
+    expect(
+      screen.getByText(/Discount \(10%\):/).closest("div")
+    ).toHaveTextContent("-297 SATS");
+  });
+
   it("forwards discountCodes verbatim into requestCartQuote's body for server re-validation", async () => {
     const products = makeDigitalCart();
     renderCartInvoiceCard(products, {

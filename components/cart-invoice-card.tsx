@@ -107,6 +107,7 @@ import { nip19 } from "nostr-tools";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import { NostrWebLNProvider } from "@getalby/sdk";
 import { formatWithCommas } from "./utility-components/display-monetary-info";
+import { toCartDiscountDisplay } from "@/utils/payments/display-amounts";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import SignInModal from "./sign-in/SignInModal";
 import FailureModal from "@/components/utility-components/failure-modal";
@@ -2655,19 +2656,22 @@ export default function CartInvoiceCard({
                   <div className="space-y-3">
                     {products.map((product) => {
                       const discount = appliedDiscounts[product.pubkey] || 0;
-                      const basePrice =
-                        (product.bulkPrice !== undefined
+                      const originalPrice =
+                        product.bulkPrice !== undefined
                           ? product.bulkPrice
                           : product.volumePrice !== undefined
                             ? product.volumePrice
                             : product.weightPrice !== undefined
                               ? product.weightPrice
-                              : (product.price ?? 0)) *
-                        (quantities[product.id] || 1);
-                      const discountedPrice =
-                        discount > 0
-                          ? basePrice * (1 - discount / 100)
-                          : basePrice;
+                              : (product.price ?? 0);
+                      const basePrice =
+                        originalPrice * (quantities[product.id] || 1);
+                      const discounted = toCartDiscountDisplay(
+                        originalPrice,
+                        quantities[product.id] || 1,
+                        discount,
+                        product.currency
+                      );
 
                       // Determine if shipping should be shown for this product
                       const shouldShowShipping =
@@ -2713,9 +2717,7 @@ export default function CartInvoiceCard({
                                 <span>
                                   -
                                   {formatWithCommas(
-                                    Math.ceil(
-                                      ((basePrice * discount) / 100) * 100
-                                    ) / 100,
+                                    discounted.savings,
                                     product.currency
                                   )}
                                 </span>
@@ -2724,7 +2726,7 @@ export default function CartInvoiceCard({
                                 <span className="ml-2">Discounted price:</span>
                                 <span>
                                   {formatWithCommas(
-                                    discountedPrice,
+                                    discounted.price,
                                     product.currency
                                   )}
                                 </span>
@@ -2908,10 +2910,12 @@ export default function CartInvoiceCard({
                             : (product.price ?? 0);
                     const basePrice =
                       originalPrice * (quantities[product.id] || 1);
-                    const discountedPrice =
-                      discount > 0
-                        ? basePrice * (1 - discount / 100)
-                        : basePrice;
+                    const discounted = toCartDiscountDisplay(
+                      originalPrice,
+                      quantities[product.id] || 1,
+                      discount,
+                      product.currency
+                    );
 
                     // Determine if shipping should be shown for this product
                     const shouldShowShipping =
@@ -2970,9 +2974,7 @@ export default function CartInvoiceCard({
                               <span>
                                 -
                                 {formatWithCommas(
-                                  Math.ceil(
-                                    ((basePrice * discount) / 100) * 100
-                                  ) / 100,
+                                  discounted.savings,
                                   product.currency
                                 )}
                               </span>
@@ -2981,7 +2983,7 @@ export default function CartInvoiceCard({
                               <span className="ml-2">Discounted price:</span>
                               <span>
                                 {formatWithCommas(
-                                  discountedPrice,
+                                  discounted.price,
                                   product.currency
                                 )}
                               </span>

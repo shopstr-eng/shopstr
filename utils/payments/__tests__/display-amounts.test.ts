@@ -1,4 +1,5 @@
 import {
+  toCartDiscountDisplay,
   toDisplayAmount,
   toDisplaySavings,
 } from "@/utils/payments/display-amounts";
@@ -30,5 +31,29 @@ describe("toDisplaySavings", () => {
 
   it("returns the discount amount for other currencies", () => {
     expect(toDisplaySavings(19.99, 2, "USD")).toBe(2);
+  });
+});
+
+describe("toCartDiscountDisplay", () => {
+  it("rounds the sat unit price up before multiplying, as charged", () => {
+    // 899.1 is charged as 900 per unit.
+    expect(toCartDiscountDisplay(999, 3, 10, "SATS")).toEqual({
+      savings: 297,
+      price: 2700,
+    });
+  });
+
+  it("shows no floating point noise for a whole-sat result", () => {
+    expect(toCartDiscountDisplay(100, 1, 41, "sats")).toEqual({
+      savings: 41,
+      price: 59,
+    });
+  });
+
+  it("keeps fractions in other currencies", () => {
+    expect(toCartDiscountDisplay(19.99, 1, 10, "USD")).toEqual({
+      savings: 2,
+      price: 17.991,
+    });
   });
 });
