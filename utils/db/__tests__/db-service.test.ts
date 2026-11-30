@@ -4306,6 +4306,155 @@ describe("db-service helpers", () => {
     );
 
     maybeItTc(
+      "counts and resolves listings by their newest version only",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          const sellerA = "a".repeat(64);
+          const sellerB = "b".repeat(64);
+          const product = (
+            id: string,
+            pubkey: string,
+            created_at: number,
+            tags: string[][]
+          ): NostrEvent => ({
+            id,
+            pubkey,
+            created_at,
+            kind: 30402,
+            tags,
+            content: id,
+            sig: "sig",
+          });
+
+          await db.cacheEvents([
+            // One listing edited twice: three stored versions.
+            product("mug-v1", sellerA, 100, [
+              ["d", "mug"],
+              ["title", "Red Mug"],
+              ["price", "10", "USD"],
+            ]),
+            product("mug-v2", sellerA, 200, [
+              ["d", "mug"],
+              ["title", "Red Mug"],
+              ["price", "12", "USD"],
+            ]),
+            product("mug-v3", sellerA, 300, [
+              ["d", "mug"],
+              ["title", "Blue Mug"],
+              ["price", "15", "USD"],
+            ]),
+            // A different listing that is now titled "Red Mug". It is older
+            // than mug-v2, so without grouping mug-v2 would win the slug.
+            product("other-red-mug", sellerB, 50, [
+              ["d", "other"],
+              ["title", "Red Mug"],
+            ]),
+            // Listings without a d tag are keyed by event id.
+            product("no-d-1", sellerB, 60, [["title", "Plain One"]]),
+            product("no-d-2", sellerB, 70, [["title", "Plain Two"]]),
+          ]);
+
+          // Every version is kept for lookups by the event id a buyer saw.
+          for (const id of ["mug-v1", "mug-v2", "mug-v3"]) {
+            await expect(db.fetchProductByIdFromDb(id)).resolves.toMatchObject({
+              id,
+            });
+          }
+
+          await expect(db.fetchMarketplaceStats()).resolves.toEqual({
+            listingCount: 4,
+            sellerCount: 2,
+          });
+
+          const current = await db.fetchAllProductsFromDb(10_000);
+          expect(current.map((event) => event.id).sort()).toEqual(
+            ["mug-v3", "no-d-1", "no-d-2", "other-red-mug"].sort()
+          );
+          expect(current).toHaveLength(
+            (await db.fetchMarketplaceStats()).listingCount
+          );
+          await expect(db.fetchProductStatsFromDb()).resolves.toEqual({
+            count: current.length,
+            latestCreatedAt: 300,
+          });
+
+          await expect(
+            db.fetchProductByListingSlug("Blue-Mug")
+          ).resolves.toMatchObject({ id: "mug-v3" });
+          // The old title now resolves to the other listing, not to mug-v2.
+          await expect(
+            db.fetchProductByListingSlug("Red-Mug")
+          ).resolves.toMatchObject({ id: "other-red-mug" });
+          // The old slug with the renamed listing's own pubkey suffix no longer
+          // resolves either.
+          await expect(
+            db.fetchProductByListingSlug(`Red-Mug-${sellerA.slice(0, 8)}`)
+          ).resolves.toBeNull();
+          await expect(
+            db.fetchProductByListingSlug("Plain-One")
+          ).resolves.toMatchObject({ id: "no-d-1" });
+        });
+      }
+    );
+
+    maybeItTc("resolves a renamed listing only by its new slug", async () => {
+      await withPostgresDbService(async (db) => {
+        await waitForTables(db, ["product_events"]);
+
+        const seller = "c".repeat(64);
+        const product = (
+          id: string,
+          created_at: number,
+          title: string
+        ): NostrEvent => ({
+          id,
+          pubkey: seller,
+          created_at,
+          kind: 30402,
+          tags: [
+            ["d", "lamp"],
+            ["title", title],
+          ],
+          content: id,
+          sig: "sig",
+        });
+
+        await db.cacheEvent(product("lamp-v1", 100, "Desk Lamp"));
+        await db.cacheEvent(product("lamp-v2", 200, "Floor Lamp"));
+
+        await expect(db.fetchProductByIdFromDb("lamp-v1")).resolves.toEqual(
+          expect.objectContaining({ id: "lamp-v1" })
+        );
+        await expect(
+          db.fetchProductByListingSlug("Desk-Lamp")
+        ).resolves.toBeNull();
+        await expect(
+          db.fetchProductByListingSlug("Floor-Lamp")
+        ).resolves.toMatchObject({ id: "lamp-v2" });
+        await expect(db.fetchMarketplaceStats()).resolves.toEqual({
+          listingCount: 1,
+          sellerCount: 1,
+        });
+
+        // Two versions with the same created_at: the lower id wins, as in
+        // compareReplaceableEvents.
+        await db.cacheEvent(product("lamp-v3-b", 300, "Tie B"));
+        await db.cacheEvent(product("lamp-v3-a", 300, "Tie A"));
+        await expect(
+          db.fetchProductByDTagAndPubkey("lamp", seller)
+        ).resolves.toMatchObject({ id: "lamp-v3-a" });
+        const current = await db.fetchAllProductsFromDb(10_000);
+        expect(current.map((event) => event.id)).toEqual(["lamp-v3-a"]);
+        await expect(
+          db.fetchProductByListingSlug("Tie-A")
+        ).resolves.toMatchObject({ id: "lamp-v3-a" });
+        await expect(db.fetchProductByListingSlug("Tie-B")).resolves.toBeNull();
+      });
+    });
+
+    maybeItTc(
       "returns only the seller's replies to cached reviews of the listing",
       async () => {
         await withPostgresDbService(async (db) => {
