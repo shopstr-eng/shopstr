@@ -93,7 +93,10 @@ function rowToNostrEvent(row: DbEventRow): NostrEvent {
   };
 }
 
+// With `sellerPubkey`, the limit applies to that seller's listings only, so
+// they are found however many newer listings other sellers have.
 async function fetchAllProductsFromDbStrict(
+  sellerPubkey?: string,
   limit = 500,
   offset = 0
 ): Promise<NostrEvent[]> {
@@ -119,11 +122,12 @@ async function fetchAllProductsFromDbStrict(
            ) AS d_tag
          ) d
          WHERE p.kind = 30402
+           ${sellerPubkey ? "AND p.pubkey = $3" : ""}
          ORDER BY p.pubkey, d.d_tag, p.created_at DESC
        ) pe
        ORDER BY pe.created_at DESC
        LIMIT $1 OFFSET $2`,
-      [limit, offset]
+      sellerPubkey ? [limit, offset, sellerPubkey] : [limit, offset]
     );
 
     return result.rows.map(rowToNostrEvent);
@@ -499,7 +503,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         [profileEvents, productEvents, reviewEvents] = await withTimeout(
           Promise.all([
             fetchAllProfilesFromDbStrict(),
-            fetchAllProductsFromDbStrict(),
+            fetchAllProductsFromDbStrict(pubkey),
             fetchReviewsFromDbStrict(),
           ]),
           DB_TIMEOUT_MS,
@@ -820,7 +824,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         const [profileEvents, productEvents] = await withTimeout(
           Promise.all([
             fetchAllProfilesFromDbStrict(),
-            fetchAllProductsFromDbStrict(),
+            fetchAllProductsFromDbStrict(resolvedPubkey),
           ]),
           DB_TIMEOUT_MS,
           "get_storefront profiles+products fetch"
