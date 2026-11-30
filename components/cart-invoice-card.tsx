@@ -107,6 +107,10 @@ import { nip19 } from "nostr-tools";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import { NostrWebLNProvider } from "@getalby/sdk";
 import { formatWithCommas } from "./utility-components/display-monetary-info";
+import {
+  getCartLineDisplayAmounts,
+  toDisplayAmount,
+} from "@/utils/payments/display-amounts";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import SignInModal from "./sign-in/SignInModal";
 import FailureModal from "@/components/utility-components/failure-modal";
@@ -2655,19 +2659,20 @@ export default function CartInvoiceCard({
                   <div className="space-y-3">
                     {products.map((product) => {
                       const discount = appliedDiscounts[product.pubkey] || 0;
-                      const basePrice =
-                        (product.bulkPrice !== undefined
-                          ? product.bulkPrice
-                          : product.volumePrice !== undefined
-                            ? product.volumePrice
-                            : product.weightPrice !== undefined
-                              ? product.weightPrice
-                              : (product.price ?? 0)) *
-                        (quantities[product.id] || 1);
-                      const discountedPrice =
-                        discount > 0
-                          ? basePrice * (1 - discount / 100)
-                          : basePrice;
+                      const line = getCartLineDisplayAmounts({
+                        unitPrice:
+                          product.bulkPrice !== undefined
+                            ? product.bulkPrice
+                            : product.volumePrice !== undefined
+                              ? product.volumePrice
+                              : product.weightPrice !== undefined
+                                ? product.weightPrice
+                                : (product.price ?? 0),
+                        unitShippingCost: getCartUnitShippingCost(product),
+                        quantity: quantities[product.id] || 1,
+                        discountPercent: discount,
+                        currency: product.currency,
+                      });
 
                       // Determine if shipping should be shown for this product
                       const shouldShowShipping =
@@ -2698,7 +2703,10 @@ export default function CartInvoiceCard({
                                 discount > 0 ? "text-gray-500 line-through" : ""
                               }
                             >
-                              {formatWithCommas(basePrice, product.currency)}
+                              {formatWithCommas(
+                                line.productCost,
+                                product.currency
+                              )}
                             </span>
                           </div>
                           {discount > 0 && (
@@ -2713,9 +2721,7 @@ export default function CartInvoiceCard({
                                 <span>
                                   -
                                   {formatWithCommas(
-                                    Math.ceil(
-                                      ((basePrice * discount) / 100) * 100
-                                    ) / 100,
+                                    line.savings,
                                     product.currency
                                   )}
                                 </span>
@@ -2724,7 +2730,7 @@ export default function CartInvoiceCard({
                                 <span className="ml-2">Discounted price:</span>
                                 <span>
                                   {formatWithCommas(
-                                    discountedPrice,
+                                    line.discountedPrice,
                                     product.currency
                                   )}
                                 </span>
@@ -2737,8 +2743,7 @@ export default function CartInvoiceCard({
                                 <span className="ml-2">Shipping cost:</span>
                                 <span>
                                   {formatWithCommas(
-                                    getCartUnitShippingCost(product) *
-                                      (quantities[product.id] || 1),
+                                    line.shippingCost,
                                     product.currency
                                   )}
                                 </span>
@@ -2906,12 +2911,13 @@ export default function CartInvoiceCard({
                           : product.weightPrice !== undefined
                             ? product.weightPrice
                             : (product.price ?? 0);
-                    const basePrice =
-                      originalPrice * (quantities[product.id] || 1);
-                    const discountedPrice =
-                      discount > 0
-                        ? basePrice * (1 - discount / 100)
-                        : basePrice;
+                    const line = getCartLineDisplayAmounts({
+                      unitPrice: originalPrice,
+                      unitShippingCost: getCartUnitShippingCost(product),
+                      quantity: quantities[product.id] || 1,
+                      discountPercent: discount,
+                      currency: product.currency,
+                    });
 
                     // Determine if shipping should be shown for this product
                     const shouldShowShipping =
@@ -2938,7 +2944,10 @@ export default function CartInvoiceCard({
                         <div className="flex justify-between text-sm text-gray-500 dark:text-gray-400">
                           <span className="ml-2">Price:</span>
                           <span>
-                            {formatWithCommas(originalPrice, product.currency)}
+                            {formatWithCommas(
+                              toDisplayAmount(originalPrice, product.currency),
+                              product.currency
+                            )}
                           </span>
                         </div>
                         {quantities[product.id] &&
@@ -2954,7 +2963,10 @@ export default function CartInvoiceCard({
                                     : ""
                                 }
                               >
-                                {formatWithCommas(basePrice, product.currency)}
+                                {formatWithCommas(
+                                  line.productCost,
+                                  product.currency
+                                )}
                               </span>
                             </div>
                           )}
@@ -2970,9 +2982,7 @@ export default function CartInvoiceCard({
                               <span>
                                 -
                                 {formatWithCommas(
-                                  Math.ceil(
-                                    ((basePrice * discount) / 100) * 100
-                                  ) / 100,
+                                  line.savings,
                                   product.currency
                                 )}
                               </span>
@@ -2981,7 +2991,7 @@ export default function CartInvoiceCard({
                               <span className="ml-2">Discounted price:</span>
                               <span>
                                 {formatWithCommas(
-                                  discountedPrice,
+                                  line.discountedPrice,
                                   product.currency
                                 )}
                               </span>
@@ -2994,8 +3004,7 @@ export default function CartInvoiceCard({
                               <span className="ml-2">Shipping cost:</span>
                               <span>
                                 {formatWithCommas(
-                                  getCartUnitShippingCost(product) *
-                                    (quantities[product.id] || 1),
+                                  line.shippingCost,
                                   product.currency
                                 )}
                               </span>
