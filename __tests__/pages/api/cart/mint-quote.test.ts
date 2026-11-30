@@ -533,31 +533,73 @@ describe("/api/cart/mint-quote", () => {
     expect(res.jsonBody.breakdown).toEqual({ "prod-a": 110, "prod-c": 50 });
   });
 
-  it("reprices from the latest event version of each listing", async () => {
+  it.each([false, true])(
+    "returns the changed listing before pricing or minting (priceOnly: %s)",
+    async (priceOnly) => {
+      const updated = {
+        ...productA,
+        id: "prod-a-v2",
+        created_at: 2,
+        content: "New description",
+      };
+      fetchProductByDTagAndPubkeyMock.mockImplementation(
+        async (dTag: string) =>
+          dTag === "d-a" ? updated : (eventsByDTag[dTag] ?? null)
+      );
+      const res = createResponse();
+      await handler(
+        createRequest({
+          items: [
+            {
+              productId: "prod-a",
+              quantity: 1,
+              selectedSize: priceOnly ? "Removed size" : undefined,
+            },
+            { productId: "prod-b", quantity: 1 },
+          ],
+          formType: "shipping",
+          priceOnly,
+        }),
+        res as unknown as NextApiResponse
+      );
+      expect(res.statusCode).toBe(409);
+      expect(res.jsonBody).toMatchObject({
+        code: "cart_listings_changed",
+        updates: [{ productId: "prod-a", event: updated }],
+      });
+      expect(mockCashuMint).not.toHaveBeenCalled();
+      expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    }
+  );
+
+  it("quotes the reviewed event with its current price and delivery terms", async () => {
+    const updated = {
+      ...productA,
+      id: "prod-a-v2",
+      created_at: 2,
+      tags: productA.tags.map((tag) => {
+        if (tag[0] === "price") return ["price", "150", "sats"];
+        if (tag[0] === "shipping") return ["shipping", "Free", "0", "sats"];
+        return tag;
+      }),
+    };
+    fetchProductByIdFromDbMock.mockResolvedValue(updated);
     fetchProductByDTagAndPubkeyMock.mockImplementation(async (dTag: string) =>
-      dTag === "d-a"
-        ? {
-            ...productA,
-            id: "prod-a-v2",
-            created_at: 2,
-            tags: productA.tags.map((tag) =>
-              tag[0] === "price" ? ["price", "150", "sats"] : tag
-            ),
-          }
-        : (eventsByDTag[dTag] ?? null)
+      dTag === "d-a" ? updated : (eventsByDTag[dTag] ?? null)
     );
     const res = createResponse();
 
     await handler(
       createRequest({
-        items: [{ productId: "prod-a", quantity: 1 }],
+        items: [{ productId: updated.id, quantity: 1 }],
         formType: "shipping",
       }),
       res as unknown as NextApiResponse
     );
 
     expect(res.statusCode).toBe(200);
-    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(160);
+    expect(res.jsonBody.breakdown).toEqual({ [updated.id]: 150 });
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(150);
   });
 
   it("rejects empty carts, bad quantities, and duplicates", async () => {

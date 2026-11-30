@@ -29,9 +29,17 @@ import {
 } from "@/utils/db/db-service";
 import { toCashuMintAmountSats } from "@/utils/cashu/payment-amount";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
+import type { CartListingUpdate } from "@/utils/payments/cart-listing-updates";
 
 const MAX_CART_ITEMS = 50;
 const MAX_ITEM_QUANTITY = 10000;
+
+export class CartListingsChangedError extends Error {
+  constructor(public readonly updates: CartListingUpdate[]) {
+    super("A listing in your cart changed. Review your cart before paying.");
+    this.name = "CartListingsChangedError";
+  }
+}
 
 export type CartQuoteItemRequest = {
   productId?: string;
@@ -165,7 +173,8 @@ function parseShopProfileContent(
  * server total matches what the buyer saw by construction.
  */
 export async function computeCartPricing(
-  request: CartPricingRequest
+  request: CartPricingRequest,
+  { requireCurrentListings = false } = {}
 ): Promise<CartPricingResult> {
   if (
     request.formType !== "shipping" &&
@@ -182,23 +191,24 @@ export async function computeCartPricing(
     throw new PricingValidationError("Invalid shipping/pickup preference");
   }
 
-  const items = normalizeCartItems(request.items);
-
-  const resolved: Array<{
-    product: ProductData;
-    quantity: number;
-    unitPrice: number;
-    currency: string;
-  }> = [];
-
-  for (const item of items) {
+  const listings: { item: NormalizedCartItem; product: ProductData }[] = [];
+  for (const item of normalizeCartItems(request.items)) {
     const product = await resolveLatestListing(item.productId);
-    const unitPricing = computeListingUnitPricing(product, {
-      selectedSize: item.selectedSize,
-      selectedVolume: item.selectedVolume,
-      selectedWeight: item.selectedWeight,
-      selectedBulkOption: item.selectedBulkOption,
+    listings.push({ item, product });
+  }
+
+  if (requireCurrentListings) {
+    const updates = listings.flatMap(({ item, product }) => {
+      if (item.productId === product.id) return [];
+      if (!product.rawEvent)
+        throw new Error("Updated listing event is missing");
+      return [{ productId: item.productId, event: product.rawEvent }];
     });
+    if (updates.length > 0) throw new CartListingsChangedError(updates);
+  }
+
+  const resolved = listings.map(({ item, product }) => {
+    const unitPricing = computeListingUnitPricing(product, item);
     // computeListingUnitPricing only rejects sold-out listings, so the
     // requested quantity is checked here. A selected size has its own stock;
     // a missing stock value means unlimited. With a bulk tier, the quantity
@@ -211,13 +221,13 @@ export async function computeCartPricing(
         `Insufficient stock for "${product.title}"`
       );
     }
-    resolved.push({
+    return {
       product,
       quantity: item.quantity,
       unitPrice: unitPricing.unitPrice,
       currency: unitPricing.currency,
-    });
-  }
+    };
+  });
 
   const sellerPubkeys = Array.from(
     new Set(resolved.map((entry) => entry.product.pubkey))

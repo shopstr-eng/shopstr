@@ -2,9 +2,11 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { Mint as CashuMint, Wallet as CashuWallet } from "@cashu/cashu-ts";
 import { withMintRetry } from "@/utils/cashu/mint-retry-service";
 import {
+  CartListingsChangedError,
   computeCartPricing,
   CartPricingRequest,
 } from "@/utils/payments/cart-pricing";
+import { CART_LISTINGS_CHANGED } from "@/utils/payments/cart-listing-updates";
 import { respondWithQuoteRouteError } from "@/utils/payments/listing-resolution";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
@@ -38,12 +40,10 @@ export default async function handler(
   } = req.body as CartMintQuoteRequest;
 
   try {
-    const pricing = await computeCartPricing({
-      items,
-      formType,
-      shippingPickupPreference,
-      discountCodes,
-    });
+    const pricing = await computeCartPricing(
+      { items, formType, shippingPickupPreference, discountCodes },
+      { requireCurrentListings: true }
+    );
     const mint = getTrustedMintUrl();
 
     if (priceOnly) {
@@ -72,6 +72,13 @@ export default async function handler(
       appliedDiscounts: pricing.appliedDiscounts,
     });
   } catch (error) {
+    if (error instanceof CartListingsChangedError) {
+      return res.status(409).json({
+        code: CART_LISTINGS_CHANGED,
+        error: error.message,
+        updates: error.updates,
+      });
+    }
     return respondWithQuoteRouteError(res, error);
   }
 }
