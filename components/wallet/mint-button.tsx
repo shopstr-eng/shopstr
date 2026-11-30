@@ -32,6 +32,7 @@ import {
 } from "@cashu/cashu-ts";
 import QRCode from "qrcode";
 import FailureModal from "@/components/utility-components/failure-modal";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 import {
   NostrContext,
   SignerContext,
@@ -239,7 +240,7 @@ const MintButton = () => {
           storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
           storage.setJson(STORAGE_KEYS.HISTORY, [
             {
-              type: 3,
+              type: TRANSACTION_TYPES.MINT,
               amount: invoiceAmount,
               date: Math.floor(Date.now() / 1000),
             },

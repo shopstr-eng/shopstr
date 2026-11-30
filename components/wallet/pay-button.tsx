@@ -31,6 +31,7 @@ import {
 import { safeMeltProofs } from "@/utils/cashu/melt-retry-service";
 import { safeSwap } from "@/utils/cashu/swap-retry-service";
 import { sumProofAmounts } from "@/utils/cashu/proof-amount";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 import { formatWithCommas } from "../utility-components/display-monetary-info";
 import { CashuWalletContext } from "../../utils/context/context";
 import {
@@ -194,7 +195,7 @@ const PayButton = () => {
       const transactionAmount = filteredTokenAmount - changeAmount;
       storage.setJson(STORAGE_KEYS.HISTORY, [
         {
-          type: 4,
+          type: TRANSACTION_TYPES.LIGHTNING_PAY,
           amount: transactionAmount,
           date: Math.floor(Date.now() / 1000),
         },

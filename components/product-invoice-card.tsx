@@ -116,6 +116,7 @@ import {
   ShippingFormData,
   ContactFormData,
   SavedAddress,
+  TRANSACTION_TYPES,
 } from "@/utils/types/types";
 import { Controller } from "react-hook-form";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
@@ -2242,7 +2243,7 @@ export default function ProductInvoiceCard({
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
       storage.setJson(STORAGE_KEYS.HISTORY, [
         {
-          type: 5,
+          type: TRANSACTION_TYPES.PURCHASE,
           amount: serverAmount,
           date: Math.floor(Date.now() / 1000),
         },

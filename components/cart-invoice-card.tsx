@@ -123,6 +123,7 @@ import {
   CombinedFormData,
   SavedAddress,
   ShopProfile,
+  TRANSACTION_TYPES,
 } from "@/utils/types/types";
 import { Controller } from "react-hook-form";
 import {
@@ -2163,7 +2164,7 @@ export default function CartInvoiceCard({
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
       storage.setJson(STORAGE_KEYS.HISTORY, [
         {
-          type: 5,
+          type: TRANSACTION_TYPES.PURCHASE,
           amount: serverAmount,
           date: Math.floor(Date.now() / 1000),
         },
