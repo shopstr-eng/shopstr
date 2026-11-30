@@ -95,11 +95,28 @@ describe("product catalog resource", () => {
     expect(fetchProductPageFromDb).not.toHaveBeenCalled();
   });
 
-  it("fails the read when the database query fails", async () => {
-    jest
-      .mocked(fetchProductPageFromDb)
-      .mockRejectedValue(new Error("database down"));
+  it.each([
+    ["page query", fetchProductPageFromDb],
+    ["count query", fetchProductStatsFromDb],
+  ])(
+    "fails the read without exposing the error when the %s fails",
+    async (_name, query) => {
+      const consoleError = jest
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      const failure = new Error('relation "product_events" does not exist');
+      jest.mocked(fetchProductPageFromDb).mockResolvedValue([]);
+      jest.mocked(query).mockRejectedValue(failure);
 
-    await expect(readCatalog(CATALOG_URI)).rejects.toThrow("database down");
-  });
+      const error = await readCatalog(CATALOG_URI).catch((e: Error) => e);
+
+      expect(error.message).toContain("Unable to read the product catalog");
+      expect(error.message).not.toContain("product_events");
+      expect(consoleError).toHaveBeenCalledWith(
+        "Failed to read the product catalog:",
+        failure
+      );
+      consoleError.mockRestore();
+    }
+  );
 });

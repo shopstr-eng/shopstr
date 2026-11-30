@@ -62,13 +62,26 @@ function parseCatalogCursor(cursor: string) {
   return { createdAt: Number(createdAt), id };
 }
 
+// Database errors are logged here and not sent to the client.
+async function fetchCatalogData(after?: { createdAt: number; id: string }) {
+  try {
+    return await Promise.all([
+      // The one extra row shows whether another page follows.
+      fetchProductPageFromDb(CATALOG_PAGE_SIZE + 1, after),
+      fetchProductStatsFromDb({ rethrow: true }),
+    ]);
+  } catch (error) {
+    console.error("Failed to read the product catalog:", error);
+    throw new McpError(
+      ErrorCode.InternalError,
+      "Unable to read the product catalog"
+    );
+  }
+}
+
 async function readCatalogPage(uri: string, cursor?: string) {
   const after = cursor === undefined ? undefined : parseCatalogCursor(cursor);
-  const [events, stats] = await Promise.all([
-    // The one extra row shows whether another page follows.
-    fetchProductPageFromDb(CATALOG_PAGE_SIZE + 1, after),
-    fetchProductStatsFromDb({ rethrow: true }),
-  ]);
+  const [events, stats] = await fetchCatalogData(after);
 
   const page = events.slice(0, CATALOG_PAGE_SIZE);
   const last = page[page.length - 1];
