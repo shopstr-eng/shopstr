@@ -15,6 +15,7 @@ export async function createOrUpdateCommunity(
     image: string;
     moderators: string[];
     relays?: CommunityRelays;
+    preservedTags?: string[][]; // kept, apart from marking moderators
   }
 ) {
   const tags: string[][] = [
@@ -25,7 +26,10 @@ export async function createOrUpdateCommunity(
     ["t", "shopstr"],
   ];
 
+  const preservedTags = details.preservedTags ?? [];
+
   for (const mod_pk of details.moderators) {
+    if (preservedTags.some((t) => t[0] === "p" && t[1] === mod_pk)) continue;
     tags.push(["p", mod_pk, "", "moderator"]);
   }
 
@@ -40,6 +44,14 @@ export async function createOrUpdateCommunity(
     for (const r of requests) tags.push(["relay", r, "requests"]);
     for (const r of metadata) tags.push(["relay", r, "metadata"]);
     for (const r of all) tags.push(["relay", r]);
+  }
+
+  // A moderator whose existing tag has no marker gets one; the relay hint stays.
+  for (const tag of preservedTags) {
+    const [name, value, relayHint = ""] = tag;
+    const isModerator =
+      name === "p" && !!value && details.moderators.includes(value);
+    tags.push(isModerator ? ["p", value, relayHint, "moderator"] : tag);
   }
 
   const eventTemplate: EventTemplate = {

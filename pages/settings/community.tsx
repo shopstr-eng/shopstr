@@ -15,10 +15,13 @@ import {
 import { CommunityContext } from "@/utils/context/context";
 import { createOrUpdateCommunity } from "@/utils/nostr/community";
 import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
+import { pickPreferredReplaceableEvent } from "@/utils/nostr/replaceable-events";
 import CreateCommunityForm from "@/components/communities/CreateCommunityForm";
 import { Community } from "@/utils/types/types";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import ProtectedRoute from "@/components/utility-components/protected-route";
+
+const LATEST_VERSION_TIMEOUT_MS = 10_000;
 
 const CommunityManagementPage = () => {
   const { signer, pubkey } = useContext(SignerContext);
@@ -49,10 +52,32 @@ const CommunityManagementPage = () => {
       return;
     }
     try {
+      // Kind 34550 is replaceable, so an edit has to carry over the moderator
+      // and relay tags of the latest version it replaces. Relays may hold a
+      // newer one than the page has loaded.
+      const loaded = Array.from(communities.values())
+        .filter((c) => c.pubkey === pubkey && c.d === data.d)
+        .map((c) => ({
+          id: c.id,
+          created_at: c.createdAt,
+          tags: c.tags ?? [],
+        }));
+      const published = loaded.length
+        ? await nostr.fetch(
+            [{ kinds: [34550], authors: [pubkey], "#d": [data.d] }],
+            {},
+            undefined,
+            LATEST_VERSION_TIMEOUT_MS
+          )
+        : [];
+      const latest = pickPreferredReplaceableEvent([...loaded, ...published]);
       // createOrUpdateCommunity signs, publishes and caches the event itself.
       await createOrUpdateCommunity(signer, nostr, {
         ...data,
         moderators: [pubkey], // Add creator as a moderator
+        preservedTags: latest?.tags.filter(
+          (tag) => tag[0] === "p" || tag[0] === "relay"
+        ),
       });
       alert("Community saved! It may take a few moments to appear.");
       setCommunityToEdit(null);
