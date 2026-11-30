@@ -110,7 +110,7 @@ jest.mock("@/utils/url-slugs", () => ({
   ),
 }));
 
-const renderDisplayProducts = ({
+const buildDisplayProducts = ({
   focusedPubkey,
   nostr,
   productEvents = [],
@@ -140,77 +140,76 @@ const renderDisplayProducts = ({
   removeDeletedProductEvent?: jest.Mock;
   wotFilter?: boolean;
   followsLoading?: boolean;
-}) =>
-  render(
-    <SignerContext.Provider
-      value={{ pubkey: "viewer-pubkey", isLoggedIn: true }}
-    >
-      <NostrContext.Provider
-        value={{ nostr: nostr as unknown as NostrManager }}
+}) => (
+  <SignerContext.Provider value={{ pubkey: "viewer-pubkey", isLoggedIn: true }}>
+    <NostrContext.Provider value={{ nostr: nostr as unknown as NostrManager }}>
+      <RelaysContext.Provider
+        value={{
+          relayList,
+          readRelayList: [],
+          writeRelayList: [],
+          isLoading: false,
+        }}
       >
-        <RelaysContext.Provider
+        <ProfileMapContext.Provider
           value={{
-            relayList,
-            readRelayList: [],
-            writeRelayList: [],
+            profileData,
             isLoading: false,
+            updateProfileData: jest.fn(),
           }}
         >
-          <ProfileMapContext.Provider
+          <ShopMapContext.Provider
             value={{
-              profileData,
+              shopData,
               isLoading: false,
-              updateProfileData: jest.fn(),
+              updateShopData: jest.fn(),
             }}
           >
-            <ShopMapContext.Provider
+            <FollowsContext.Provider
               value={{
-                shopData,
-                isLoading: false,
-                updateShopData: jest.fn(),
+                directFollowList: followList,
+                followList,
+                firstDegreeFollowsLength,
+                isLoading: followsLoading,
+                addFollow: async () => ({ ok: false, reason: "unknown" }),
+                removeFollow: async () => ({ ok: false, reason: "unknown" }),
               }}
             >
-              <FollowsContext.Provider
+              <ReportsContext.Provider
                 value={{
-                  directFollowList: followList,
-                  followList,
-                  firstDegreeFollowsLength,
-                  isLoading: followsLoading,
-                  addFollow: async () => ({ ok: false, reason: "unknown" }),
-                  removeFollow: async () => ({ ok: false, reason: "unknown" }),
+                  isLoading: false,
+                  reportEvents,
+                  addReportEvent: jest.fn(),
                 }}
               >
-                <ReportsContext.Provider
+                <ProductContext.Provider
                   value={{
+                    productEvents,
                     isLoading: false,
-                    reportEvents,
-                    addReportEvent: jest.fn(),
+                    addNewlyCreatedProductEvent,
+                    removeDeletedProductEvent,
                   }}
                 >
-                  <ProductContext.Provider
-                    value={{
-                      productEvents,
-                      isLoading: false,
-                      addNewlyCreatedProductEvent,
-                      removeDeletedProductEvent,
-                    }}
-                  >
-                    <DisplayProducts
-                      focusedPubkey={focusedPubkey}
-                      selectedCategories={new Set()}
-                      selectedLocation=""
-                      selectedSearch={selectedSearch}
-                      wotFilter={wotFilter}
-                    />
-                  </ProductContext.Provider>
-                </ReportsContext.Provider>
-              </FollowsContext.Provider>
-            </ShopMapContext.Provider>
-          </ProfileMapContext.Provider>
-        </RelaysContext.Provider>
-      </NostrContext.Provider>
-    </SignerContext.Provider>
-  );
+                  <DisplayProducts
+                    focusedPubkey={focusedPubkey}
+                    selectedCategories={new Set()}
+                    selectedLocation=""
+                    selectedSearch={selectedSearch}
+                    wotFilter={wotFilter}
+                  />
+                </ProductContext.Provider>
+              </ReportsContext.Provider>
+            </FollowsContext.Provider>
+          </ShopMapContext.Provider>
+        </ProfileMapContext.Provider>
+      </RelaysContext.Provider>
+    </NostrContext.Provider>
+  </SignerContext.Provider>
+);
+
+const renderDisplayProducts = (
+  options: Parameters<typeof buildDisplayProducts>[0]
+) => render(buildDisplayProducts(options));
 
 const expectNip50RelayFetches = (
   fetchMock: jest.Mock,
@@ -1141,6 +1140,69 @@ describe("DisplayProducts empty state", () => {
     expect(added.some((text) => text.includes("No products found"))).toBe(
       false
     );
+  });
+
+  it("does not flash the loading spinner when a loaded product list refreshes", async () => {
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+    const { container, rerender } = renderDisplayProducts({
+      nostr,
+      selectedSearch: "",
+      productEvents: [listing],
+    });
+    expect(await screen.findByText("Coffee Beans")).toBeInTheDocument();
+    expect(container.querySelector('[aria-label="Loading"]')).toBeNull();
+
+    // Relay results and database batches replace the product list while the
+    // grid is already on screen. Record every node React adds meanwhile.
+    const addedLoadingNodes: Node[] = [];
+    const observer = new MutationObserver((records) => {
+      records.forEach((record) =>
+        record.addedNodes.forEach((node) => {
+          if (
+            node instanceof Element &&
+            (node.matches('[aria-label="Loading"]') ||
+              node.querySelector('[aria-label="Loading"]'))
+          ) {
+            addedLoadingNodes.push(node);
+          }
+        })
+      );
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    const tea = {
+      ...listing,
+      id: "product-2",
+      created_at: 2,
+      tags: [
+        ["d", "green-tea"],
+        ["title", "Green Tea"],
+        ["price", "8", "USD"],
+        ["image", "https://example.com/tea.png"],
+      ],
+    } as NostrEvent;
+    rerender(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: [listing, tea],
+      })
+    );
+
+    expect(await screen.findByText("Green Tea")).toBeInTheDocument();
+    observer.takeRecords().forEach((record) =>
+      record.addedNodes.forEach((node) => {
+        if (
+          node instanceof Element &&
+          (node.matches('[aria-label="Loading"]') ||
+            node.querySelector('[aria-label="Loading"]'))
+        ) {
+          addedLoadingNodes.push(node);
+        }
+      })
+    );
+    observer.disconnect();
+    expect(addedLoadingNodes).toHaveLength(0);
   });
 
   it("keeps loading while the web of trust filter waits for follows", async () => {
