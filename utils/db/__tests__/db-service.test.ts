@@ -5033,8 +5033,7 @@ describe("db-service helpers", () => {
             latestCreatedAt: 0,
           });
 
-          // Written directly so that two revisions of one listing can both
-          // be present, which the write path would collapse into one.
+          // Inserted in bulk. One listing gets a second revision below.
           const insert = `INSERT INTO product_events
               (id, pubkey, created_at, kind, tags, content, sig)`;
           await db.getDbPool().query(
@@ -5071,8 +5070,7 @@ describe("db-service helpers", () => {
         await withPostgresDbService(async (db) => {
           await waitForTables(db, ["product_events"]);
 
-          // Written directly so that two revisions of one listing can both
-          // be present. b, c and d share a timestamp.
+          // b, c and d share a timestamp. "a" has an older revision.
           await db.getDbPool().query(
             `INSERT INTO product_events
                (id, pubkey, created_at, kind, tags, content, sig)
@@ -5096,6 +5094,29 @@ describe("db-service helpers", () => {
           }
 
           expect(ids).toEqual([["a", "b"], ["c", "d"], ["e"], []]);
+        });
+      }
+    );
+
+    maybeItTc(
+      "picks the lowest id between two revisions with the same timestamp",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          await db.getDbPool().query(
+            `INSERT INTO product_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             VALUES
+               ('z', 'seller-1', 100, 30402, '[["d","1"]]', '', 'sig'),
+               ('m', 'seller-1', 100, 30402, '[["d","1"]]', '', 'sig')`
+          );
+
+          const page = await db.fetchProductPageFromDb(10);
+          expect(page.map((event) => event.id)).toEqual(["m"]);
+          await expect(
+            db.fetchProductByDTagAndPubkey("1", "seller-1")
+          ).resolves.toMatchObject({ id: "m" });
         });
       }
     );

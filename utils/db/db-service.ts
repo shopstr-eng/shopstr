@@ -3532,7 +3532,7 @@ export async function fetchProductByDTagAndPubkey(
            SELECT 1 FROM jsonb_array_elements(tags) t
            WHERE t->>0 = 'd' AND t->>1 = $2
          )
-       ORDER BY created_at DESC LIMIT 1`,
+       ORDER BY created_at DESC, id ASC LIMIT 1`,
       [pubkey, dTag]
     );
     if (result.rows.length === 0) return null;
