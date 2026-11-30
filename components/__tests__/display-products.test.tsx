@@ -129,7 +129,7 @@ const renderDisplayProducts = ({
   focusedPubkey?: string;
   nostr: { fetch: jest.Mock };
   productEvents?: NostrEvent[];
-  profileData?: Map<string, Partial<ProfileData>>;
+  profileData?: Map<string, ProfileData>;
   shopData?: Map<string, ShopProfile>;
   relayList?: string[];
   selectedSearch?: string;
