@@ -5066,6 +5066,41 @@ describe("db-service helpers", () => {
     );
 
     maybeItTc(
+      "fetchProductPageFromDb pages through listings without skips or repeats",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          // Written directly so that two revisions of one listing can both
+          // be present. b, c and d share a timestamp.
+          await db.getDbPool().query(
+            `INSERT INTO product_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             VALUES
+               ('a', 'seller-1', 300, 30402, '[["d","1"]]', '', 'sig'),
+               ('d', 'seller-1', 200, 30402, '[["d","2"]]', '', 'sig'),
+               ('b', 'seller-2', 200, 30402, '[["d","2"]]', '', 'sig'),
+               ('c', 'seller-3', 200, 30402, '[]', '', 'sig'),
+               ('old-a', 'seller-1', 100, 30402, '[["d","1"]]', '', 'sig'),
+               ('e', 'seller-1', 50, 30402, '[["d","3"]]', '', 'sig')`
+          );
+
+          const ids: string[][] = [];
+          let after: { createdAt: number; id: string } | undefined;
+          for (let page = 0; page < 4; page++) {
+            const events = await db.fetchProductPageFromDb(2, after);
+            ids.push(events.map((event) => event.id));
+            const last = events[events.length - 1];
+            if (!last) break;
+            after = { createdAt: last.created_at, id: last.id };
+          }
+
+          expect(ids).toEqual([["a", "b"], ["c", "d"], ["e"], []]);
+        });
+      }
+    );
+
+    maybeItTc(
       "fetchAllProductsFromDb returns only the latest row per pubkey and d tag",
       async () => {
         await withPostgresDbService(async (db) => {

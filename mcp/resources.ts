@@ -1,5 +1,12 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { fetchAllProductsFromDb } from "@/utils/db/db-service";
+import {
+  McpServer,
+  ResourceTemplate,
+} from "@modelcontextprotocol/sdk/server/mcp.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import {
+  fetchProductPageFromDb,
+  fetchProductStatsFromDb,
+} from "@/utils/db/db-service";
 import {
   getEffectiveShippingCost,
   parseShippingFromTags,
@@ -43,31 +50,73 @@ function buildCatalogEntry(event: NostrEvent) {
   };
 }
 
+const CATALOG_URI = "shopstr://catalog/products";
+const CATALOG_PAGE_SIZE = 500;
+
+// A cursor names the last listing of a page: "<created_at>_<event id>".
+function parseCatalogCursor(cursor: string) {
+  const [, createdAt, id] = /^(\d{1,15})_(.+)$/.exec(cursor) ?? [];
+  if (!createdAt || !id) {
+    throw new McpError(ErrorCode.InvalidParams, "Invalid catalog cursor");
+  }
+  return { createdAt: Number(createdAt), id };
+}
+
+async function readCatalogPage(uri: string, cursor?: string) {
+  const after = cursor === undefined ? undefined : parseCatalogCursor(cursor);
+  const [events, stats] = await Promise.all([
+    // The one extra row shows whether another page follows.
+    fetchProductPageFromDb(CATALOG_PAGE_SIZE + 1, after),
+    fetchProductStatsFromDb({ rethrow: true }),
+  ]);
+
+  const page = events.slice(0, CATALOG_PAGE_SIZE);
+  const last = page[page.length - 1];
+  const nextCursor =
+    events.length > CATALOG_PAGE_SIZE && last
+      ? `${last.created_at}_${last.id}`
+      : null;
+  const catalog = page.map(buildCatalogEntry);
+
+  return {
+    contents: [
+      {
+        uri,
+        mimeType: "application/json",
+        text: JSON.stringify(
+          {
+            count: catalog.length,
+            total: stats.count,
+            pageSize: CATALOG_PAGE_SIZE,
+            nextCursor,
+            products: catalog,
+          },
+          null,
+          2
+        ),
+      },
+    ],
+  };
+}
+
 export function registerResources(server: McpServer) {
   server.resource(
     "product-catalog",
-    "shopstr://catalog/products",
+    CATALOG_URI,
     {
-      description: "Full product catalog with all available listings",
+      description: `All listings, newest first, ${CATALOG_PAGE_SIZE} per page. Read ${CATALOG_URI}?cursor=<nextCursor> for the next page.`,
       mimeType: "application/json",
     },
-    async () => {
-      const events = await fetchAllProductsFromDb();
-      const catalog = events.map(buildCatalogEntry);
+    async () => readCatalogPage(CATALOG_URI)
+  );
 
-      return {
-        contents: [
-          {
-            uri: "shopstr://catalog/products",
-            mimeType: "application/json",
-            text: JSON.stringify(
-              { count: catalog.length, products: catalog },
-              null,
-              2
-            ),
-          },
-        ],
-      };
-    }
+  server.resource(
+    "product-catalog-page",
+    new ResourceTemplate(`${CATALOG_URI}{?cursor}`, { list: undefined }),
+    {
+      description: "A later page of the product catalog",
+      mimeType: "application/json",
+    },
+    async (uri, { cursor }) => readCatalogPage(uri.toString(), String(cursor))
   );
 }

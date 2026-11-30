@@ -673,7 +673,8 @@ export default function handler(_req: NextApiRequest, res: NextApiResponse) {
         {
           uri: "shopstr://catalog/products",
           name: "Product Catalog",
-          description: "Browse the full product catalog",
+          description:
+            "Browse the full product catalog, 500 per page. Add ?cursor=<nextCursor> for the next page",
         },
       ],
     },

@@ -1,0 +1,105 @@
+/** @jest-environment node */
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerResources } from "@/mcp/resources";
+import {
+  fetchProductPageFromDb,
+  fetchProductStatsFromDb,
+} from "@/utils/db/db-service";
+
+jest.mock("@/utils/db/db-service", () => ({
+  fetchProductPageFromDb: jest.fn(),
+  fetchProductStatsFromDb: jest.fn(),
+}));
+
+const CATALOG_URI = "shopstr://catalog/products";
+
+const listings = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `listing-${index}`,
+    pubkey: "seller",
+    created_at: 10_000 - index,
+    kind: 30402,
+    tags: [["title", `Listing ${index}`]],
+    content: "",
+    sig: "sig",
+  }));
+
+describe("product catalog resource", () => {
+  let client: Client;
+
+  const readCatalog = async (uri: string) => {
+    const { contents } = await client.readResource({ uri });
+    return JSON.parse((contents[0] as { text: string }).text);
+  };
+
+  beforeEach(async () => {
+    jest.mocked(fetchProductPageFromDb).mockReset();
+    jest.mocked(fetchProductStatsFromDb).mockReset();
+    jest
+      .mocked(fetchProductStatsFromDb)
+      .mockResolvedValue({ count: 1200, latestCreatedAt: 10_000 });
+
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    registerResources(server);
+    client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+  });
+
+  afterEach(async () => {
+    await client.close();
+  });
+
+  it("returns the first page with the total and the next cursor", async () => {
+    jest.mocked(fetchProductPageFromDb).mockResolvedValue(listings(501));
+
+    const body = await readCatalog(CATALOG_URI);
+
+    expect(fetchProductPageFromDb).toHaveBeenCalledWith(501, undefined);
+    expect(body).toMatchObject({
+      count: 500,
+      total: 1200,
+      pageSize: 500,
+      nextCursor: "9501_listing-499",
+    });
+    expect(body.products).toHaveLength(500);
+  });
+
+  it("reads the page after a cursor", async () => {
+    jest.mocked(fetchProductPageFromDb).mockResolvedValue(listings(2));
+
+    const body = await readCatalog(`${CATALOG_URI}?cursor=9501_listing-499`);
+
+    expect(fetchProductPageFromDb).toHaveBeenCalledWith(501, {
+      createdAt: 9501,
+      id: "listing-499",
+    });
+    expect(body).toMatchObject({ count: 2, total: 1200, nextCursor: null });
+  });
+
+  it("has no next cursor when the last page is exactly full", async () => {
+    jest.mocked(fetchProductPageFromDb).mockResolvedValue(listings(500));
+
+    const body = await readCatalog(CATALOG_URI);
+
+    expect(body).toMatchObject({ count: 500, nextCursor: null });
+  });
+
+  it("rejects a malformed cursor without querying", async () => {
+    await expect(
+      readCatalog(`${CATALOG_URI}?cursor=not-a-cursor`)
+    ).rejects.toThrow("Invalid catalog cursor");
+    expect(fetchProductPageFromDb).not.toHaveBeenCalled();
+  });
+
+  it("fails the read when the database query fails", async () => {
+    jest
+      .mocked(fetchProductPageFromDb)
+      .mockRejectedValue(new Error("database down"));
+
+    await expect(readCatalog(CATALOG_URI)).rejects.toThrow("database down");
+  });
+});
