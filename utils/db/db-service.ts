@@ -1646,6 +1646,45 @@ export async function fetchAllProductsFromDb(
   }
 }
 
+// Counts every listing, grouped by (pubkey, d-tag) as in
+// fetchAllProductsFromDb but without its row limit.
+export async function fetchProductStatsFromDb(): Promise<{
+  count: number;
+  latestCreatedAt: number;
+}> {
+  const dbPool = getDbPool();
+  let client;
+
+  try {
+    client = await dbPool.connect();
+
+    const result = await client.query(
+      `SELECT COUNT(DISTINCT (p.pubkey, COALESCE(
+                (SELECT elem->>1
+                 FROM jsonb_array_elements(p.tags) elem
+                 WHERE elem->>0 = 'd'
+                 LIMIT 1),
+                p.id
+              ))) AS count,
+              MAX(p.created_at) AS latest_created_at
+       FROM product_events p
+       WHERE p.kind = 30402`
+    );
+
+    return {
+      count: Number(result.rows[0].count),
+      latestCreatedAt: Number(result.rows[0].latest_created_at ?? 0),
+    };
+  } catch (error) {
+    console.error("Failed to fetch product stats from database:", error);
+    return { count: 0, latestCreatedAt: 0 };
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+}
+
 // Fetch all reviews from database
 export async function fetchAllReviewsFromDb(): Promise<NostrEvent[]> {
   return fetchCachedEvents(31555);
