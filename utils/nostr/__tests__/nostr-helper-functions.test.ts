@@ -2452,7 +2452,11 @@ describe("finalizeAndSendNostrEvent", () => {
   it("calls nostr.publish via newPromiseWithTimeout and returns cleanly on success", async () => {
     const signedEvent = makeSignedEvent();
     const signer = { sign: jest.fn().mockResolvedValue(signedEvent) };
-    const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
+    const nostr = {
+      publish: jest
+        .fn()
+        .mockResolvedValue([{ status: "fulfilled", value: "" }]),
+    };
     const consoleWarnSpy = jest
       .spyOn(console, "warn")
       .mockImplementation(() => {});

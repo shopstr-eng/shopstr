@@ -40,6 +40,7 @@ import {
   type NIP46SignerCredentials,
 } from "@/utils/nostr/nip46-encryption";
 import { getDefaultRelays, withBlastr } from "./relay-config";
+import { countAcceptingRelays } from "./relay-results";
 export { getDefaultRelays, withBlastr };
 
 export const REPORT_TYPES = [
@@ -585,7 +586,10 @@ async function publishEventWithRetryTracking(
       await newPromiseWithTimeout(
         async (resolve, reject) => {
           try {
-            await nostr.publish(signedEvent, relayUrls);
+            const results = await nostr.publish(signedEvent, relayUrls);
+            if (countAcceptingRelays(results) === 0) {
+              throw new Error("No relay accepted the event.");
+            }
             resolve(undefined);
           } catch (err) {
             reject(err as Error);
