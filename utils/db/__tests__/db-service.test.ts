@@ -5023,6 +5023,49 @@ describe("db-service helpers", () => {
     );
 
     maybeItTc(
+      "fetchProductStatsFromDb counts listings past the list query limit",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          await expect(db.fetchProductStatsFromDb()).resolves.toEqual({
+            count: 0,
+            latestCreatedAt: 0,
+          });
+
+          // Written directly so that two revisions of one listing can both
+          // be present, which the write path would collapse into one.
+          const insert = `INSERT INTO product_events
+              (id, pubkey, created_at, kind, tags, content, sig)`;
+          await db.getDbPool().query(
+            `${insert}
+             SELECT 'listing-' || n, 'seller-1', n, 30402,
+                    jsonb_build_array(jsonb_build_array('d', 'd-' || n)),
+                    '', 'sig'
+             FROM generate_series(1, 501) n`
+          );
+          await db.getDbPool().query(
+            `${insert} VALUES
+             ('revision', 'seller-1', 900, 30402, '[["d","d-1"]]', '', 'sig'),
+             ('other-seller', 'seller-2', 800, 30402, '[["d","d-1"]]', '', 'sig'),
+             ('no-d-1', 'seller-3', 10, 30402, '[]', '', 'sig'),
+             ('no-d-2', 'seller-3', 11, 30402, '[]', '', 'sig')`
+          );
+
+          // 501 listings, plus another seller's and two without a d tag.
+          await expect(db.fetchProductStatsFromDb()).resolves.toEqual({
+            count: 504,
+            latestCreatedAt: 900,
+          });
+          await expect(db.fetchAllProductsFromDb(1000)).resolves.toHaveLength(
+            504
+          );
+          await expect(db.fetchAllProductsFromDb()).resolves.toHaveLength(500);
+        });
+      }
+    );
+
+    maybeItTc(
       "fetchAllProductsFromDb returns only the latest row per pubkey and d tag",
       async () => {
         await withPostgresDbService(async (db) => {
