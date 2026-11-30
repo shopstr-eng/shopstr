@@ -157,6 +157,8 @@ describe("CommunityManagementPage save", () => {
       .mockResolvedValue({ id: "signed-event-id" } as any);
     jest.mocked(cacheEventToDatabase).mockReset();
     jest.mocked(cacheEventToDatabase).mockResolvedValue(undefined);
+    nostr.fetch.mockReset();
+    nostr.fetch.mockResolvedValue([]);
     alertSpy = jest.spyOn(window, "alert").mockImplementation(() => {});
   });
 
@@ -251,5 +253,74 @@ describe("CommunityManagementPage save", () => {
     ]);
 
     expect(publishedTags()).toEqual([...FORM_TAGS, OWNER_TAG, newModerator]);
+  });
+
+  it("marks the creator as moderator on an existing tag without a marker", async () => {
+    await submitEdit([
+      makeCommunity("v1", 100, [["p", OWNER_PUBKEY, "wss://hint.example"]]),
+    ]);
+
+    expect(publishedTags()).toEqual([
+      ...FORM_TAGS,
+      ["p", OWNER_PUBKEY, "wss://hint.example", "moderator"],
+    ]);
+  });
+
+  it("takes the tags from a newer version found on relays", async () => {
+    const addedElsewhere = ["p", "e".repeat(64), "", "moderator"];
+    nostr.fetch.mockResolvedValue([
+      {
+        id: "relay-version",
+        created_at: 300,
+        tags: [["d", "coffee-lovers"], OWNER_TAG, addedElsewhere],
+      },
+    ]);
+
+    await submitEdit([makeCommunity("v1", 100, [OWNER_TAG])]);
+
+    expect(nostr.fetch).toHaveBeenCalledWith(
+      [{ kinds: [34550], authors: [OWNER_PUBKEY], "#d": ["coffee-lovers"] }],
+      {},
+      undefined,
+      10_000
+    );
+    expect(publishedTags()).toEqual([...FORM_TAGS, OWNER_TAG, addedElsewhere]);
+  });
+
+  it("keeps the loaded version when relays only have an older one", async () => {
+    nostr.fetch.mockResolvedValue([
+      {
+        id: "relay-version",
+        created_at: 50,
+        tags: [["d", "coffee-lovers"], OWNER_TAG],
+      },
+    ]);
+
+    await submitEdit([
+      makeCommunity("v1", 100, [OWNER_TAG, ...MEMBER_AND_RELAY_TAGS]),
+    ]);
+
+    expect(publishedTags()).toEqual([
+      ...FORM_TAGS,
+      OWNER_TAG,
+      ...MEMBER_AND_RELAY_TAGS,
+    ]);
+  });
+
+  it("publishes nothing when reading the latest version fails", async () => {
+    const consoleError = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    nostr.fetch.mockRejectedValue(new Error("relay down"));
+
+    renderPage([makeCommunity("v1", 100, [OWNER_TAG])]);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit community" }));
+
+    await waitFor(() =>
+      expect(alertSpy).toHaveBeenCalledWith("Failed to save community.")
+    );
+    expect(finalizeAndSendNostrEvent).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 });
