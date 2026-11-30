@@ -15,6 +15,7 @@ export async function createOrUpdateCommunity(
     image: string;
     moderators: string[];
     relays?: CommunityRelays;
+    preservedTags?: string[][]; // published unchanged
   }
 ) {
   const tags: string[][] = [
@@ -25,7 +26,10 @@ export async function createOrUpdateCommunity(
     ["t", "shopstr"],
   ];
 
+  const preservedTags = details.preservedTags ?? [];
+
   for (const mod_pk of details.moderators) {
+    if (preservedTags.some((t) => t[0] === "p" && t[1] === mod_pk)) continue;
     tags.push(["p", mod_pk, "", "moderator"]);
   }
 
@@ -41,6 +45,8 @@ export async function createOrUpdateCommunity(
     for (const r of metadata) tags.push(["relay", r, "metadata"]);
     for (const r of all) tags.push(["relay", r]);
   }
+
+  tags.push(...preservedTags);
 
   const eventTemplate: EventTemplate = {
     kind: 34550,

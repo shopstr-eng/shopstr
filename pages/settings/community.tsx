@@ -49,10 +49,18 @@ const CommunityManagementPage = () => {
       return;
     }
     try {
+      // Kind 34550 is replaceable, so an edit has to carry over the moderator
+      // and relay tags of the newest version it replaces.
+      const [current] = Array.from(communities.values())
+        .filter((c) => c.pubkey === pubkey && c.d === data.d)
+        .sort((a, b) => b.createdAt - a.createdAt);
       // createOrUpdateCommunity signs, publishes and caches the event itself.
       await createOrUpdateCommunity(signer, nostr, {
         ...data,
         moderators: [pubkey], // Add creator as a moderator
+        preservedTags: current?.tags?.filter(
+          (tag) => tag[0] === "p" || tag[0] === "relay"
+        ),
       });
       alert("Community saved! It may take a few moments to appear.");
       setCommunityToEdit(null);

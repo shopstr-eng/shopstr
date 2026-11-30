@@ -36,6 +36,7 @@ export interface Community {
   moderators: string[];
   relays: CommunityRelays;
   relaysList?: string[];
+  tags?: string[][]; // as published, so an edit can carry them over
 }
 
 export interface CommunityPost extends NostrEvent {
