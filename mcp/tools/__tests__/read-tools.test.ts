@@ -1081,6 +1081,26 @@ describe("list_companies", () => {
   });
 });
 
+// 500 newer listings from another seller, then one older listing of ours.
+// Like the product list query, rows are filtered by the seller parameter when
+// one is passed, then cut to the limit.
+function olderSellerListing(sql: string, params?: unknown[]) {
+  if (sql.includes("profile_events")) return { rows: [makeProfileRow()] };
+  if (!sql.includes("product_events")) return { rows: [] };
+  const rows = [
+    ...Array.from({ length: 500 }, (_, index) =>
+      makeProductRow({ id: `other-${index}`, pubkey: "someone-else" })
+    ),
+    makeProductRow({ id: "older" }),
+  ];
+  const [limit, offset, seller] = params as [number, number, string?];
+  return {
+    rows: rows
+      .filter((row) => !seller || row.pubkey === seller)
+      .slice(offset, offset + limit),
+  };
+}
+
 describe("get_company_details", () => {
   function getCallback() {
     return getTool(registerToolsForTest(), "get_company_details");
@@ -1139,6 +1159,16 @@ describe("get_company_details", () => {
 
     expect(result.isError).toBe(true);
     expect(textPayload(result).error).toBe("Company not found");
+  });
+
+  it("lists the seller's products even when 500 newer listings exist", async () => {
+    mockDbPool(olderSellerListing);
+    const tool = getCallback();
+
+    const result = await tool({ pubkey: TEST_PUBKEY });
+
+    const payload = textPayload(result);
+    expect(payload.products.items.map((p: any) => p.id)).toEqual(["older"]);
   });
 
   it("scopes products and reviews to the requested pubkey", async () => {
@@ -1847,6 +1877,17 @@ describe("get_storefront", () => {
       error: "DB fetch failed",
       code: "DB_ERROR",
     });
+  });
+
+  it("lists the seller's products even when 500 newer listings exist", async () => {
+    const { connectQuery } = mockStorefrontDbPool();
+    connectQuery.mockImplementation(olderSellerListing);
+    const tool = getCallback();
+
+    const result = await tool({ pubkey: TEST_PUBKEY });
+
+    const payload = textPayload(result);
+    expect(payload.products.items.map((p: any) => p.id)).toEqual(["older"]);
   });
 
   it("returns DB_ERROR when the profiles+products Promise.all fails", async () => {
