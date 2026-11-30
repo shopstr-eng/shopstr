@@ -15,6 +15,7 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 
 /**
  * Mounted once near the root of the app. On first signer/nostr availability,
@@ -63,7 +64,7 @@ export function MintRecoveryBoot(): null {
             storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
             storage.setJson(STORAGE_KEYS.HISTORY, [
               {
-                type: 3,
+                type: TRANSACTION_TYPES.MINT,
                 amount: quote.amount,
                 date: Math.floor(Date.now() / 1000),
               },

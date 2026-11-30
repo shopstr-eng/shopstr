@@ -1,6 +1,7 @@
 import { Proof } from "@cashu/cashu-ts";
 import { publishProofEvent } from "@/utils/nostr/nostr-helper-functions";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 
 type Nostr = Parameters<typeof publishProofEvent>[0];
 type Signer = Parameters<typeof publishProofEvent>[1];
@@ -32,7 +33,7 @@ export async function recoverProofsToBuyerWallet(
   storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
   storage.setJson(STORAGE_KEYS.HISTORY, [
     {
-      type: 3,
+      type: TRANSACTION_TYPES.MINT,
       amount,
       date: Math.floor(Date.now() / 1000),
     },
