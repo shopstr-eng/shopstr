@@ -8,6 +8,10 @@ import { getListingSlug } from "@/utils/url-slugs";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 import { ProfileWithDropdown } from "./profile/profile-dropdown";
 import { DisplayCheckoutCost } from "./display-monetary-info";
+import {
+  toDisplayAmount,
+  toDisplaySavings,
+} from "@/utils/payments/display-amounts";
 import ProductInvoiceCard from "../product-invoice-card";
 import { useRouter } from "next/router";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
@@ -805,7 +809,15 @@ export default function CheckoutCard({
                     />
                   )}
                   <div className="mt-4">
-                    <DisplayCheckoutCost monetaryInfo={updatedProductData} />
+                    <DisplayCheckoutCost
+                      monetaryInfo={{
+                        ...updatedProductData,
+                        price: toDisplayAmount(
+                          discountedPrice,
+                          productData.currency
+                        ),
+                      }}
+                    />
                     {selectedBulkOption && selectedBulkOption !== "1" && (
                       <p className="text-light-text dark:text-dark-text mt-1 text-sm">
                         Bundle: {selectedBulkOption} units
@@ -854,7 +866,11 @@ export default function CheckoutCard({
                           {appliedDiscount > 0 && (
                             <p className="text-sm text-green-600 dark:text-green-400">
                               {appliedDiscount}% discount applied! You save{" "}
-                              {Math.ceil((discountAmount / 100) * 100) / 100}{" "}
+                              {toDisplaySavings(
+                                currentPrice,
+                                discountAmount,
+                                productData.currency
+                              )}{" "}
                               {productData.currency}
                             </p>
                           )}
