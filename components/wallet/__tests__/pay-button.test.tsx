@@ -474,6 +474,40 @@ describe("PayButton Component", () => {
     ]);
   });
 
+  test("does not swap when signer rejects before swap", async () => {
+    const mockInvoice = "lnbc100n...";
+    const rejectingSigner = {
+      getPubKey: jest.fn().mockRejectedValue(new Error("Signer rejected")),
+    };
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "rejected-signer-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+
+    renderComponent(rejectingSigner);
+
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: mockInvoice } });
+
+    const modal = screen.getByRole("dialog");
+    const submitButton = within(modal).getByRole("button", { name: "Pay" });
+    fireEvent.click(submitButton);
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment failed!")).toBeVisible();
+    });
+
+    expect(rejectingSigner.getPubKey).toHaveBeenCalledTimes(1);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorageMock.getItem("tokens") || "[]")).toEqual(
+      initialTokens
+    );
+  });
+
   test("closes payment failed modal", async () => {
     const mockInvoice = "lnbc100n...";
     mockCreateMeltQuote.mockResolvedValue({

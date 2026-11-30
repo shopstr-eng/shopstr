@@ -111,6 +111,7 @@ const PayButton = () => {
       const meltQuote = await wallet.createMeltQuoteBolt11(invoiceString);
       const meltQuoteTotal =
         meltQuote.amount.toNumber() + meltQuote.fee_reserve.toNumber();
+      const ownerPubkey = await signer!.getPubKey();
       const swapOutcome = await safeSwap(
         wallet,
         meltQuoteTotal,
@@ -185,7 +186,6 @@ const PayButton = () => {
         // Keep change is spendable; quarantine `send` until the quote
         // resolves. Do not leave the pre-swap spent inputs in the balance.
         storage.setJson(STORAGE_KEYS.TOKENS, [...proofsOutsideMint, ...keep]);
-        const ownerPubkey = await signer!.getPubKey();
         recordPendingWalletMelt({
           meltQuoteId: meltOutcome.meltQuote.quote,
           mintUrl: mints[0]!,
@@ -194,8 +194,7 @@ const PayButton = () => {
           status: meltOutcome.status,
           recoverableProofs: keep,
           quarantinedProofs: send,
-          errorMessage:
-            meltOutcome.errorMessage ?? "Melt outcome ambiguous",
+          errorMessage: meltOutcome.errorMessage ?? "Melt outcome ambiguous",
         });
         if (keep.length > 0) {
           await publishProofEvent(
