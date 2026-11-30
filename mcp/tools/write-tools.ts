@@ -13,9 +13,13 @@ import {
   getDbPool,
 } from "@/utils/db/db-service";
 import { v4 as uuidv4 } from "uuid";
-import dns from "dns";
-import { promisify } from "util";
 import { registerTool } from "./register-tool";
+import {
+  checkCustomDomainDns,
+  CUSTOM_DOMAIN_CNAME_TARGET,
+  CUSTOM_DOMAIN_KNOWN_IPS,
+} from "@/utils/storefront-domain-dns";
+import { normalizeCustomDomain } from "@/utils/storefront-domains";
 import {
   canActorSendShippingUpdate,
   canActorUpdateMcpOrderStatus,
@@ -36,9 +40,6 @@ import {
   payInvoiceFromAgentWallet,
   receiveAgentCashuToken,
 } from "@/utils/mcp/agent-cashu-wallet";
-
-const resolveCname = promisify(dns.resolveCname);
-const resolve4 = promisify(dns.resolve4);
 
 function noSignerError() {
   return {
@@ -1242,9 +1243,9 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             category: z
               .string()
               .describe(
-                "Rating category (e.g. 'quality', 'communication', 'shipping')"
+                "Rating category. Shopstr uses 'thumb' (overall), 'quality', 'accuracy', 'value', 'delivery'"
               ),
-            value: z.number().describe("Rating value (typically 0-5)"),
+            value: z.number().describe("Rating value from 0 (bad) to 1 (good)"),
           })
         )
         .optional()
@@ -2672,17 +2673,15 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       shopSlug: z
         .string()
         .optional()
-        .describe("Your shop slug (required for register action)"),
+        .describe(
+          "Optional. Your shop slug is read from your account. If given, it must match."
+        ),
     },
     async (params) => {
       const startTime = Date.now();
       if (apiKey.permissions !== "full_access") return permissionError();
       const signer = await getSigner(apiKey);
       if (!signer) return noSignerError();
-
-      const TARGET_CNAME = "shopstr.market";
-      const TARGET_CNAMES = ["shopstr.market", "shopstr.store"];
-      const TARGET_IPS = ["34.111.179.208"];
 
       try {
         const pubkey = signer.getPubKey();
@@ -2691,7 +2690,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           const pool = await getDbPool();
           await pool.query(
             `DELETE FROM custom_domains WHERE pubkey = $1 AND domain = $2`,
-            [pubkey, params.domain]
+            [pubkey, normalizeCustomDomain(params.domain) ?? params.domain]
           );
           return successResponse(
             { domain: params.domain, removed: true },
@@ -2699,36 +2698,22 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           );
         }
 
-        let cnameOk = false;
-        let aOk = false;
-        let resolvedCname: string | null = null;
-        let resolvedIps: string[] = [];
-
-        try {
-          const cnames = await resolveCname(params.domain);
-          resolvedCname = cnames[0] || null;
-          cnameOk =
-            !!resolvedCname &&
-            TARGET_CNAMES.some(
-              (target) =>
-                resolvedCname!.toLowerCase() === target ||
-                resolvedCname!.toLowerCase().endsWith("." + target)
-            );
-        } catch {}
-
-        if (!cnameOk) {
-          try {
-            resolvedIps = await resolve4(params.domain);
-            aOk = resolvedIps.some((ip) => TARGET_IPS.includes(ip));
-          } catch {}
+        const domain = normalizeCustomDomain(params.domain);
+        if (!domain) {
+          return errorResponse(
+            "Invalid domain",
+            `${params.domain} is not a valid custom domain. Use a domain you own, like shop.myfarm.com.`,
+            startTime
+          );
         }
 
-        const dnsOk = cnameOk || aOk;
+        const { dnsOk, cnameOk, aOk, resolvedCname, resolvedIps } =
+          await checkCustomDomainDns(domain);
 
         if (params.action === "verify") {
           return successResponse(
             {
-              domain: params.domain,
+              domain,
               dnsOk,
               cnameOk,
               aOk,
@@ -2736,7 +2721,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
               resolvedIps,
               instructions: dnsOk
                 ? "DNS is correctly configured."
-                : `Please add a CNAME record pointing ${params.domain} to ${TARGET_CNAME}, or an A record pointing to ${TARGET_IPS[0]}.`,
+                : `Please add a CNAME record pointing ${domain} to ${CUSTOM_DOMAIN_CNAME_TARGET}, or an A record pointing to ${CUSTOM_DOMAIN_KNOWN_IPS[0]}.`,
             },
             startTime
           );
@@ -2746,38 +2731,55 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           if (!dnsOk) {
             return errorResponse(
               "DNS verification failed",
-              `Domain ${params.domain} does not point to ${TARGET_CNAME}. Please configure your DNS first.`,
-              startTime
-            );
-          }
-          if (!params.shopSlug) {
-            return errorResponse(
-              "Missing shopSlug",
-              "shopSlug is required for the register action",
+              `Domain ${domain} does not point to ${CUSTOM_DOMAIN_CNAME_TARGET}. Please configure your DNS first.`,
               startTime
             );
           }
           const pool = await getDbPool();
-          const result = await pool.query(
-            `INSERT INTO custom_domains (pubkey, domain, shop_slug, verified_at)
-             VALUES ($1, $2, $3, NOW())
-             ON CONFLICT (domain) DO UPDATE
-               SET shop_slug = EXCLUDED.shop_slug,
-                   verified_at = NOW()
-             WHERE custom_domains.pubkey = EXCLUDED.pubkey`,
-            [pubkey, params.domain, params.shopSlug]
+          const slugResult = await pool.query(
+            "SELECT slug FROM shop_slugs WHERE pubkey = $1",
+            [pubkey]
           );
-          if (result.rowCount === 0) {
+          const shopSlug: string | undefined = slugResult.rows[0]?.slug;
+          if (!shopSlug) {
             return errorResponse(
-              "Domain already registered",
-              `Domain ${params.domain} is already registered to another account.`,
+              "No shop slug",
+              "Set up a shop slug with register_shop_slug before registering a custom domain.",
               startTime
             );
           }
+          if (params.shopSlug && params.shopSlug !== shopSlug) {
+            return errorResponse(
+              "Shop slug mismatch",
+              `shopSlug does not match your shop slug "${shopSlug}".`,
+              startTime
+            );
+          }
+          try {
+            await pool.query(
+              `INSERT INTO custom_domains (pubkey, domain, shop_slug, verified)
+               VALUES ($1, $2, $3, TRUE)
+               ON CONFLICT (pubkey) DO UPDATE
+                 SET domain = EXCLUDED.domain,
+                     shop_slug = EXCLUDED.shop_slug,
+                     verified = TRUE,
+                     updated_at = NOW()`,
+              [pubkey, domain, shopSlug]
+            );
+          } catch (error) {
+            if ((error as { code?: string })?.code === "23505") {
+              return errorResponse(
+                "Domain already registered",
+                `Domain ${domain} is already registered to another account.`,
+                startTime
+              );
+            }
+            throw error;
+          }
           return successResponse(
             {
-              domain: params.domain,
-              shopSlug: params.shopSlug,
+              domain,
+              shopSlug,
               registered: true,
               dnsOk,
             },

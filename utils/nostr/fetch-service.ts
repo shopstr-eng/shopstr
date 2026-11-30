@@ -34,7 +34,7 @@ import {
 import { productSatisfiesSearchFilter } from "@/utils/parsers/product-filter-helpers";
 import { parseCommunityEvent } from "../parsers/community-parser-functions";
 import {
-  getRatingsByCategory,
+  getCountedRatings,
   getReviewScore,
 } from "@/utils/parsers/review-parser-functions";
 import { hashToCurve } from "@cashu/cashu-ts";
@@ -1506,7 +1506,7 @@ export const fetchReviews = async (
       scores.push(score);
       merchantScoresMap.set(merchantPubkey!, scores);
 
-      const ratingTags = [...getRatingsByCategory(event.tags)].map(
+      const ratingTags = [...getCountedRatings(event.tags)].map(
         ([category, value]) => ["rating", String(value), category]
       );
 
@@ -1517,6 +1517,9 @@ export const fetchReviews = async (
         merchantProducts.get(productDTag) ?? new Map<string, string[][]>();
       productReviews.set(event.pubkey, [
         ["comment", event.content],
+        ["created_at", String(event.created_at)],
+        // Seller replies reference the review event by id (NIP-22).
+        ["event_id", event.id],
         ...ratingTags,
       ]);
       merchantProducts.set(productDTag, productReviews);
@@ -1547,7 +1550,13 @@ export const fetchReviews = async (
     "#d": [...addresses],
   };
 
-  const fetchedEvents = await nostr.fetch([reviewsFilter], {}, relays);
+  // A failed relay fetch keeps the reviews already loaded from the DB.
+  let fetchedEvents: NostrEvent[] = [];
+  try {
+    fetchedEvents = await nostr.fetch([reviewsFilter], {}, relays);
+  } catch (error) {
+    console.error("Failed to fetch reviews from relays: ", error);
+  }
 
   for (const event of fetchedEvents) addReviewEvent(event);
 

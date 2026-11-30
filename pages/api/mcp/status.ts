@@ -1,9 +1,9 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { getMetrics } from "@/utils/mcp/metrics";
 import {
-  fetchAllProductsFromDb,
   fetchAllProfilesFromDb,
   fetchCachedEvents,
+  fetchProductStatsFromDb,
 } from "@/utils/db/db-service";
 import { applyRateLimit } from "@/utils/rate-limit";
 
@@ -23,17 +23,13 @@ export default async function handler(
     const metrics = getMetrics();
 
     const [products, profiles, reviews] = await Promise.all([
-      fetchAllProductsFromDb(),
+      fetchProductStatsFromDb(),
       fetchAllProfilesFromDb(),
       fetchCachedEvents(31555),
     ]);
 
     const shopProfiles = profiles.filter((p) => p.kind === 30019);
 
-    const latestProduct = products.reduce(
-      (max, p) => (Number(p.created_at) > max ? Number(p.created_at) : max),
-      0
-    );
     const latestProfile = profiles.reduce(
       (max, p) => (Number(p.created_at) > max ? Number(p.created_at) : max),
       0
@@ -52,9 +48,9 @@ export default async function handler(
       ...metrics,
       data: {
         products: {
-          count: products.length,
-          lastUpdated: latestProduct
-            ? new Date(latestProduct * 1000).toISOString()
+          count: products.count,
+          lastUpdated: products.latestCreatedAt
+            ? new Date(products.latestCreatedAt * 1000).toISOString()
             : null,
         },
         companies: {

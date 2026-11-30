@@ -8,6 +8,10 @@ import { getListingSlug } from "@/utils/url-slugs";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 import { ProfileWithDropdown } from "./profile/profile-dropdown";
 import { DisplayCheckoutCost } from "./display-monetary-info";
+import {
+  toDisplayAmount,
+  toDisplaySavings,
+} from "@/utils/payments/display-amounts";
 import ProductInvoiceCard from "../product-invoice-card";
 import { useRouter } from "next/router";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
@@ -20,6 +24,7 @@ import {
   DropdownTrigger,
   DropdownMenu,
   DropdownItem,
+  Tooltip,
 } from "@heroui/react";
 import { locationAvatar } from "./dropdowns/location-dropdown";
 import {
@@ -44,6 +49,7 @@ import VolumeSelector from "./volume-selector";
 import WeightSelector from "./weight-selector";
 import BulkSelector from "./bulk-selector";
 import ZapsnagButton from "@/components/ZapsnagButton";
+import ProductRatingSummary from "@/components/product-rating-summary";
 import { RawEventModal, EventIdModal } from "./modals/event-modals";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import useReportEventFlow from "./use-report-event-flow";
@@ -104,9 +110,6 @@ export default function CheckoutCard({
   const [isAdded, setIsAdded] = useState(false);
 
   const [merchantReview, setMerchantReview] = useState(0);
-  const [productReviews, setProductReviews] =
-    useState<Map<string, string[][]>>();
-  const [isFetchingReviews, setIsFetchingReviews] = useState(false);
 
   const [merchantQuality, setMerchantQuality] = useState("");
 
@@ -251,7 +254,6 @@ export default function CheckoutCard({
   }, [cart, productData.id]);
 
   useEffect(() => {
-    setIsFetchingReviews(true);
     if (
       productData.pubkey &&
       reviewsContext.merchantReviewsData.has(productData.pubkey) &&
@@ -262,10 +264,7 @@ export default function CheckoutCard({
         "undefined"
     ) {
       const merchantScoresMap = reviewsContext.merchantReviewsData;
-      const productReviewScore = reviewsContext.productReviewsData.get(
-        productData.pubkey
-      );
-      if (merchantScoresMap && productReviewScore) {
+      if (merchantScoresMap) {
         for (const [productPubkey, scores] of merchantScoresMap.entries()) {
           if (productPubkey === productData.pubkey) {
             const averageScore =
@@ -273,18 +272,9 @@ export default function CheckoutCard({
             setMerchantReview(averageScore);
           }
         }
-        const productReviewValue = productData.d
-          ? productReviewScore.get(productData.d)
-          : undefined;
-        setProductReviews(
-          productReviewValue !== undefined
-            ? productReviewValue
-            : new Map<string, string[][]>()
-        );
       }
     }
-    setIsFetchingReviews(false);
-  }, [productData.pubkey, reviewsContext, productData.d]);
+  }, [productData.pubkey, reviewsContext]);
 
   useEffect(() => {
     if (containerRef.current) {
@@ -319,15 +309,22 @@ export default function CheckoutCard({
     if (!reviewsContext.merchantReviewsData.has(productData.pubkey)) {
       setMerchantQuality("");
     } else if (merchantReview >= 0.75) {
-      setMerchantQuality("Trustworthy");
+      setMerchantQuality("Trustworthy seller");
     } else if (merchantReview >= 0.5) {
-      setMerchantQuality("Solid");
+      setMerchantQuality("Solid seller");
     } else if (merchantReview >= 0.25) {
-      setMerchantQuality("Questionable");
+      setMerchantQuality("Questionable seller");
     } else {
       setMerchantQuality("Don't trust, don't bother verifying");
     }
   }, [reviewsContext, merchantReview, productData.pubkey]);
+
+  // The badge rates the seller across all their products, not this listing.
+  const merchantReviewCount =
+    reviewsContext.merchantReviewsData.get(productData.pubkey)?.length ?? 0;
+  const merchantReviewsTooltip = `Based on ${merchantReviewCount} ${
+    merchantReviewCount === 1 ? "review" : "reviews"
+  } across this seller's products`;
 
   const toggleBuyNow = () => {
     if (isLoggedIn) {
@@ -627,7 +624,7 @@ export default function CheckoutCard({
                 </div>
                 <div className="w-1/2 px-3">
                   <div className="flex w-full flex-col gap-4">
-                    <div className="flex flex-wrap items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
                       <ProfileWithDropdown
                         pubkey={productData.pubkey}
                         dropDownKeys={
@@ -643,39 +640,50 @@ export default function CheckoutCard({
                         }
                       />
                       {merchantQuality !== "" && (
-                        <div className="inline-flex items-center gap-1 rounded-lg border-2 border-black px-2 dark:border-white">
-                          {merchantReview >= 0.5 ? (
-                            <>
-                              <FaceSmileIcon
-                                className={`h-10 w-10 p-1 ${
-                                  merchantReview >= 0.75
-                                    ? "text-green-500"
-                                    : "text-green-300"
-                                }`}
-                              />
-                              <span className="text-light-text dark:text-dark-text mr-2 text-sm whitespace-nowrap">
-                                {merchantQuality}
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              <FaceFrownIcon
-                                className={`h-10 w-10 p-1 ${
-                                  merchantReview >= 0.25
-                                    ? "text-red-300"
-                                    : "text-red-500"
-                                }`}
-                              />
-                              <span className="text-light-text dark:text-dark-text mr-2 text-sm whitespace-nowrap">
-                                {merchantQuality}
-                              </span>
-                            </>
-                          )}
-                        </div>
+                        <Tooltip
+                          content={merchantReviewsTooltip}
+                          placement="bottom"
+                          delay={300}
+                          closeDelay={0}
+                        >
+                          <span
+                            tabIndex={0}
+                            aria-label={`${merchantQuality}. ${merchantReviewsTooltip}`}
+                            className="focus-visible:outline-shopstr-purple dark:focus-visible:outline-shopstr-yellow inline-flex rounded-full focus-visible:outline-2 focus-visible:outline-offset-2"
+                          >
+                            <Chip
+                              variant="flat"
+                              startContent={
+                                merchantReview >= 0.5 ? (
+                                  <FaceSmileIcon
+                                    aria-hidden="true"
+                                    className={`h-4 w-4 ${
+                                      merchantReview >= 0.75
+                                        ? "text-green-500"
+                                        : "text-green-300"
+                                    }`}
+                                  />
+                                ) : (
+                                  <FaceFrownIcon
+                                    aria-hidden="true"
+                                    className={`h-4 w-4 ${
+                                      merchantReview >= 0.25
+                                        ? "text-red-300"
+                                        : "text-red-500"
+                                    }`}
+                                  />
+                                )
+                              }
+                              classNames={{ base: "gap-0.5 px-2" }}
+                            >
+                              {merchantQuality}
+                            </Chip>
+                          </span>
+                        </Tooltip>
                       )}
                     </div>
                   </div>
-                  <div className="mt-4 flex w-full items-start justify-between">
+                  <div className="mt-3 flex w-full items-start justify-between">
                     <h2 className="text-light-text dark:text-dark-text text-left text-2xl font-bold">
                       {productData.title}
                       {isExpired && (
@@ -727,6 +735,12 @@ export default function CheckoutCard({
                       </Dropdown>
                     )}
                   </div>
+                  {!isZapsnag && (
+                    <ProductRatingSummary
+                      merchantPubkey={productData.pubkey}
+                      productDTag={productData.d}
+                    />
+                  )}
                   {productData.expiration && (
                     <p
                       className={`mt-1 text-left text-sm ${
@@ -795,7 +809,15 @@ export default function CheckoutCard({
                     />
                   )}
                   <div className="mt-4">
-                    <DisplayCheckoutCost monetaryInfo={updatedProductData} />
+                    <DisplayCheckoutCost
+                      monetaryInfo={{
+                        ...updatedProductData,
+                        price: toDisplayAmount(
+                          discountedPrice,
+                          productData.currency
+                        ),
+                      }}
+                    />
                     {selectedBulkOption && selectedBulkOption !== "1" && (
                       <p className="text-light-text dark:text-dark-text mt-1 text-sm">
                         Bundle: {selectedBulkOption} units
@@ -827,13 +849,14 @@ export default function CheckoutCard({
                             {appliedDiscount > 0 ? (
                               <Button
                                 color="warning"
+                                className="h-14"
                                 onClick={handleRemoveDiscount}
                               >
                                 Remove
                               </Button>
                             ) : (
                               <Button
-                                className={SHOPSTRBUTTONCLASSNAMES}
+                                className={`${SHOPSTRBUTTONCLASSNAMES} h-14`}
                                 onClick={handleApplyDiscount}
                               >
                                 Apply
@@ -843,14 +866,18 @@ export default function CheckoutCard({
                           {appliedDiscount > 0 && (
                             <p className="text-sm text-green-600 dark:text-green-400">
                               {appliedDiscount}% discount applied! You save{" "}
-                              {Math.ceil((discountAmount / 100) * 100) / 100}{" "}
+                              {toDisplaySavings(
+                                currentPrice,
+                                discountAmount,
+                                productData.currency
+                              )}{" "}
                               {productData.currency}
                             </p>
                           )}
                         </div>
                       )}
 
-                      <div className="pb-1">
+                      <div className="mt-3">
                         <Chip
                           key={productData.location}
                           startContent={locationAvatar(productData.location)}
@@ -865,7 +892,7 @@ export default function CheckoutCard({
                       </div>
                       {p2pkIndicator()}
                       {renderSizeGrid()}
-                      <div className="flex w-full flex-col gap-2">
+                      <div className="mt-3 flex w-full flex-col gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           {productData.status !== "sold" ? (
                             <>
@@ -934,7 +961,7 @@ export default function CheckoutCard({
                       onClick={() => {
                         handleSendMessage(productData.pubkey);
                       }}
-                      className="cursor-pointer text-gray-500"
+                      className="mt-2 inline-block cursor-pointer text-gray-500"
                     >
                       or{" "}
                       <span className="hover:text-light-text dark:hover:text-dark-text underline">
@@ -958,112 +985,6 @@ export default function CheckoutCard({
                   </button>
                 )}
               </div>
-              {!isFetchingReviews && productReviews && (
-                <div className="mt-4 max-w-full p-4 pt-4">
-                  <h3 className="text-light-text dark:text-dark-text mb-3 text-lg font-semibold">
-                    Product Reviews
-                  </h3>
-                  {productReviews.size > 0 ? (
-                    <div className="space-y-3">
-                      {Array.from(productReviews.entries()).map(
-                        ([reviewerPubkey, reviewData]) => (
-                          <div
-                            key={reviewerPubkey}
-                            className="rounded-lg border-2 border-black p-3 dark:border-white"
-                          >
-                            <div className="mb-2 flex items-center gap-2">
-                              <ProfileWithDropdown
-                                pubkey={reviewerPubkey}
-                                dropDownKeys={
-                                  reviewerPubkey === userPubkey
-                                    ? ["shop_profile"]
-                                    : [
-                                        "shop",
-                                        "inquiry",
-                                        "copy_npub",
-                                        "report_profile",
-                                        "follow",
-                                      ]
-                                }
-                              />
-                            </div>
-                            <div className="flex flex-col">
-                              <div className="mb-1 flex flex-wrap gap-2">
-                                {reviewData.map(
-                                  ([_, value, category], index) => {
-                                    if (category === undefined) {
-                                      // Don't render the comment here; we'll show it later.
-                                      return null;
-                                    } else if (category === "thumb") {
-                                      return (
-                                        <Chip
-                                          key={index}
-                                          className={`text-light-text dark:text-dark-text ${
-                                            value === "1"
-                                              ? "bg-green-500"
-                                              : "bg-red-500"
-                                          }`}
-                                        >
-                                          {`overall: ${
-                                            value === "1" ? "👍" : "👎"
-                                          }`}
-                                        </Chip>
-                                      );
-                                    } else {
-                                      // Render chips for other categories
-                                      return (
-                                        <Chip
-                                          key={index}
-                                          className={`text-light-text dark:text-dark-text ${
-                                            value === "1"
-                                              ? "bg-green-500"
-                                              : "bg-red-500"
-                                          }`}
-                                        >
-                                          {`${category}: ${
-                                            value === "1" ? "👍" : "👎"
-                                          }`}
-                                        </Chip>
-                                      );
-                                    }
-                                  }
-                                )}
-                              </div>
-                              {reviewData.map(([category, value], index) => {
-                                if (category === "comment" && value !== "") {
-                                  // Render the comment text below the chips
-                                  return (
-                                    <p
-                                      key={index}
-                                      className="text-light-text dark:text-dark-text italic"
-                                    >
-                                      &ldquo;{value}&rdquo;
-                                    </p>
-                                  );
-                                }
-                                return null;
-                              })}
-                            </div>
-                          </div>
-                        )
-                      )}
-                    </div>
-                  ) : (
-                    <div className="flex justify-center">
-                      <div className="bg-light-fg dark:bg-dark-fg w-full max-w-xl rounded-lg p-10 text-center shadow-lg">
-                        <span className="text-light-text dark:text-dark-text block text-5xl">
-                          No reviews . . . yet!
-                        </span>
-                        <div className="flex flex-col items-center justify-center gap-3 pt-5 opacity-80">
-                          <span className="text-light-text dark:text-dark-text text-2xl">
-                            Be the first to leave a review!
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           </>
         ) : (

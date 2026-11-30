@@ -22,23 +22,19 @@ import {
   ArrowUturnLeftIcon,
   ArrowsUpDownIcon,
   ChatBubbleLeftIcon,
-  HandThumbDownIcon,
-  HandThumbUpIcon,
 } from "@heroicons/react/24/outline";
 import { ChatObject, NostrMessageEvent } from "../../utils/types/types";
 import ChatMessage from "./chat-message";
 import { ProfileWithDropdown } from "@/components/utility-components/profile/profile-dropdown";
 import { generateKeys } from "@/utils/nostr/key-utilities";
-import { publishReviewEvent } from "@/utils/nostr/nostr-helper-functions";
 import {
   constructGiftWrappedEvent,
   constructMessageSeal,
   constructMessageGiftWrap,
   sendGiftWrappedMessageEvent,
 } from "@/utils/nostr/gift-wrap";
-import { calculateWeightedScore } from "@/utils/parsers/review-parser-functions";
-import { ReviewsContext } from "../../utils/context/context";
 import FailureModal from "../utility-components/failure-modal";
+import ReviewFormModal from "./review-form-modal";
 import { getLatestShippingInfo } from "@/utils/messages/order-message-utils";
 import {
   NostrContext,
@@ -81,23 +77,10 @@ const ChatPanel = ({
 
   const [canReview, setCanReview] = useState(false);
 
-  const [selectedThumb, setSelectedThumb] = useState<"up" | "down" | null>(
-    null
-  );
-  const [reviewOptions, setReviewOptions] = useState<Map<string, number>>(
-    new Map([
-      ["value", 0],
-      ["quality", 0],
-      ["delivery", 0],
-      ["communication", 0],
-    ])
-  );
   const [productAddress, setProductAddress] = useState("");
   const [orderId, setOrderId] = useState("");
   const [showFailureModal, setShowFailureModal] = useState(false);
   const [failureText, setFailureText] = useState("");
-
-  const reviewsContext = useContext(ReviewsContext);
 
   const {
     handleSubmit: handleShippingSubmit,
@@ -111,21 +94,7 @@ const ChatPanel = ({
     },
   });
 
-  const {
-    handleSubmit: handleReviewSubmit,
-    control: reviewControl,
-    reset: reviewReset,
-  } = useForm({
-    defaultValues: {
-      comment: "",
-    },
-  });
-
-  const {
-    signer,
-    pubkey: userPubkey,
-    npub: userNPub,
-  } = useContext(SignerContext);
+  const { signer, npub: userNPub } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
 
   const bottomDivRef = useRef<HTMLDivElement>(null);
@@ -241,7 +210,6 @@ const ChatPanel = ({
   };
 
   const handleToggleReviewModal = () => {
-    reviewReset();
     setShowReviewModal(!showReviewModal);
   };
 
@@ -319,43 +287,6 @@ const ChatPanel = ({
       handleToggleShippingModal();
     } catch (error) {
       console.error(error);
-    }
-  };
-
-  const onReviewSubmit = async (data: { [x: string]: string }) => {
-    try {
-      const [_, _kind, merchantPubkey, dTag] = productAddress.split(":");
-      const eventTags = [
-        ["d", `a:${productAddress}`],
-        ["rating", (selectedThumb === "up" ? 1 : 0).toString(), "thumb"],
-      ];
-      reviewOptions.forEach((value, key) => {
-        eventTags.push(["rating", value.toString(), key]);
-      });
-      const productReviewsData = new Map<string, string[][]>();
-      productReviewsData.set(userPubkey!, eventTags);
-      await publishReviewEvent(nostr!, signer!, data.comment!, eventTags);
-      reviewsContext.updateProductReviewsData(
-        merchantPubkey!,
-        dTag!,
-        productReviewsData
-      );
-      const merchantScoresMap = reviewsContext.merchantReviewsData;
-      if (!merchantScoresMap.has(merchantPubkey!)) {
-        merchantScoresMap.set(merchantPubkey!, []);
-      }
-      merchantScoresMap
-        .get(merchantPubkey!)!
-        .push(calculateWeightedScore(eventTags));
-      reviewsContext.updateMerchantReviewsData(
-        merchantPubkey!,
-        merchantScoresMap.get(merchantPubkey!) || [
-          calculateWeightedScore(eventTags),
-        ]
-      );
-      handleToggleReviewModal();
-    } catch (error) {
-      console.error("Error submitting review:", error);
     }
   };
 
@@ -614,163 +545,11 @@ const ChatPanel = ({
                 Leave a Review
               </Button>
             </div>
-            <Modal
-              backdrop="blur"
+            <ReviewFormModal
               isOpen={showReviewModal}
-              onClose={handleToggleReviewModal}
-              classNames={{
-                body: "py-6",
-                backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
-                header: "border-b-[1px] border-[#292f46]",
-                footer: "border-t-[1px] border-[#292f46]",
-                closeButton: "hover:bg-black/5 active:bg-white/10",
-              }}
-              scrollBehavior={"outside"}
-              size="2xl"
-            >
-              <ModalContent>
-                <ModalHeader className="text-light-text dark:text-dark-text flex flex-col gap-1">
-                  Leave a Review
-                </ModalHeader>
-                <form onSubmit={handleReviewSubmit(onReviewSubmit)}>
-                  <ModalBody>
-                    <div className="mb-4 flex items-center justify-center gap-16">
-                      <div className="flex items-center gap-3">
-                        <span className="text-light-text dark:text-dark-text">
-                          Good Overall
-                        </span>
-                        <HandThumbUpIcon
-                          className={`h-12 w-12 cursor-pointer rounded-lg border-2 p-2 transition-colors ${
-                            selectedThumb === "up"
-                              ? "border-green-500 text-green-500"
-                              : "border-light-text text-light-text dark:border-dark-text dark:text-dark-text hover:border-green-500 hover:text-green-500"
-                          }`}
-                          onClick={() => setSelectedThumb("up")}
-                        />
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <HandThumbDownIcon
-                          className={`h-12 w-12 cursor-pointer rounded-lg border-2 p-2 transition-colors ${
-                            selectedThumb === "down"
-                              ? "border-red-500 text-red-500"
-                              : "border-light-text text-light-text dark:border-dark-text dark:text-dark-text hover:border-red-500 hover:text-red-500"
-                          }`}
-                          onClick={() => setSelectedThumb("down")}
-                        />
-                        <span className="text-light-text dark:text-dark-text">
-                          Bad Overall
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="mb-4 flex flex-col gap-3">
-                      <label className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={reviewOptions.get("value") === 1}
-                          onChange={(e) =>
-                            setReviewOptions((prev) => {
-                              const newMap = new Map(prev);
-                              newMap.set("value", e.target.checked ? 1 : 0);
-                              return newMap;
-                            })
-                          }
-                        />
-                        <span className="text-light-text dark:text-dark-text">
-                          Good Value
-                        </span>
-                      </label>
-                      <label className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={reviewOptions.get("quality") === 1}
-                          onChange={(e) =>
-                            setReviewOptions((prev) => {
-                              const newMap = new Map(prev);
-                              newMap.set("quality", e.target.checked ? 1 : 0);
-                              return newMap;
-                            })
-                          }
-                        />
-                        <span className="text-light-text dark:text-dark-text">
-                          Good Quality
-                        </span>
-                      </label>
-                      <label className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={reviewOptions.get("delivery") === 1}
-                          onChange={(e) =>
-                            setReviewOptions((prev) => {
-                              const newMap = new Map(prev);
-                              newMap.set("delivery", e.target.checked ? 1 : 0);
-                              return newMap;
-                            })
-                          }
-                        />
-                        <span className="text-light-text dark:text-dark-text">
-                          Quick Delivery
-                        </span>
-                      </label>
-                      <label className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={reviewOptions.get("communication") === 1}
-                          onChange={(e) =>
-                            setReviewOptions((prev) => {
-                              const newMap = new Map(prev);
-                              newMap.set(
-                                "communication",
-                                e.target.checked ? 1 : 0
-                              );
-                              return newMap;
-                            })
-                          }
-                        />
-                        <span className="text-light-text dark:text-dark-text">
-                          Good Communication
-                        </span>
-                      </label>
-                    </div>
-
-                    <Controller
-                      name="comment"
-                      control={reviewControl}
-                      rules={{ required: "A comment is required." }}
-                      render={({ field, fieldState: { error } }) => (
-                        <div>
-                          <textarea
-                            {...field}
-                            className="border-light-fg bg-light-bg text-light-text dark:border-dark-fg dark:bg-dark-bg dark:text-dark-text w-full rounded-md border-2 p-2"
-                            rows={4}
-                            placeholder="Write your review comment here..."
-                          />
-                          {error && (
-                            <p className="text-red-500">{error.message}</p>
-                          )}
-                        </div>
-                      )}
-                    />
-                  </ModalBody>
-                  <ModalFooter>
-                    <Button
-                      color="danger"
-                      variant="light"
-                      onClick={handleToggleReviewModal}
-                    >
-                      Cancel
-                    </Button>
-                    <Button
-                      className={SHOPSTRBUTTONCLASSNAMES}
-                      type="submit"
-                      isDisabled={!selectedThumb}
-                    >
-                      Leave Review
-                    </Button>
-                  </ModalFooter>
-                </form>
-              </ModalContent>
-            </Modal>
+              onClose={() => setShowReviewModal(false)}
+              productAddress={productAddress}
+            />
           </>
         )
       )}

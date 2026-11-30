@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import OrdersDashboard from "../orders-dashboard";
 import {
@@ -21,6 +22,13 @@ jest.mock("@/utils/db/order-participants-client", () => ({
 
 jest.mock("@/utils/nostr/nip98-auth", () => ({
   createNip98AuthorizationHeader: jest.fn(async () => "Nostr auth"),
+}));
+
+const publishReviewEventMock = jest.fn();
+
+jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
+  ...jest.requireActual("@/utils/nostr/nostr-helper-functions"),
+  publishReviewEvent: (...args: unknown[]) => publishReviewEventMock(...args),
 }));
 
 jest.mock("@/utils/nostr/key-utilities", () => ({
@@ -104,7 +112,14 @@ function updateStatusCalls() {
     .map(([, init]) => JSON.parse(init.body));
 }
 
-function renderDashboard(viewer: string, messages: NostrMessageEvent[]) {
+function renderDashboard(
+  viewer: string,
+  messages: NostrMessageEvent[],
+  productReviewsData: Map<
+    string,
+    Map<string, Map<string, string[][]>>
+  > = new Map()
+) {
   const chatsMap = new Map<string, NostrMessageEvent[]>([["chat", messages]]);
   return render(
     <SignerContext.Provider
@@ -122,7 +137,7 @@ function renderDashboard(viewer: string, messages: NostrMessageEvent[]) {
           value={
             {
               merchantReviewsData: new Map(),
-              productReviewsData: new Map(),
+              productReviewsData,
               updateMerchantReviewsData: jest.fn(),
               updateProductReviewsData: jest.fn(),
             } as any
@@ -314,5 +329,105 @@ describe("OrdersDashboard status trust", () => {
         messageId: cancelMsg.id,
       })
     );
+  });
+});
+
+describe("OrdersDashboard own review", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    messageCounter = 0;
+    fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url === "/api/db/get-order-statuses" ? { statuses: {} } : {},
+    }));
+    global.fetch = fetchMock as any;
+  });
+
+  const shippedOrder = () => [
+    orderMessage(ALICE, { subject: "order-payment" }),
+    orderMessage(BOB, { subject: "shipping-info", status: "shipped" }),
+  ];
+
+  it("offers Leave Review for a shipped order the buyer hasn't reviewed", async () => {
+    renderDashboard(ALICE, shippedOrder());
+
+    expect(
+      await screen.findByRole("button", { name: "Leave Review" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Your rating/)).not.toBeInTheDocument();
+  });
+
+  it("shows the buyer's saved review as stars and hides Leave Review", async () => {
+    const reviews = new Map([
+      [
+        BOB,
+        new Map([
+          [
+            "listing-1",
+            new Map([
+              [
+                ALICE,
+                [
+                  ["comment", "Good"],
+                  ["rating", "1", "thumb"],
+                  ["rating", "1", "quality"],
+                  ["rating", "0", "delivery"],
+                ],
+              ],
+            ]),
+          ],
+        ]),
+      ],
+    ]);
+    renderDashboard(ALICE, shippedOrder(), reviews);
+
+    // 0.5 + 0.5 * 0.5 = 0.75 → 3.8 stars.
+    expect(
+      await screen.findByRole("img", {
+        name: "Your rating: 3.8 out of 5 stars",
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Leave Review" })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rating:/)).not.toBeInTheDocument();
+  });
+
+  it("opens the shared review form and shows the new rating as stars", async () => {
+    publishReviewEventMock.mockResolvedValue({
+      id: "signed-review-id",
+      created_at: 1700000000,
+    });
+    renderDashboard(ALICE, shippedOrder());
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Leave Review" })
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Good" }));
+    await userEvent.type(screen.getByLabelText("Your review"), "Great");
+    await userEvent.click(screen.getByRole("button", { name: "Post review" }));
+
+    await waitFor(() =>
+      expect(publishReviewEventMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        "Great",
+        [
+          ["d", `a:${PRODUCT_ADDRESS}`],
+          ["rating", "1", "thumb"],
+        ]
+      )
+    );
+    expect(
+      await screen.findByRole("img", {
+        name: "Your rating: 5.0 out of 5 stars",
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Leave Review" })
+    ).not.toBeInTheDocument();
   });
 });

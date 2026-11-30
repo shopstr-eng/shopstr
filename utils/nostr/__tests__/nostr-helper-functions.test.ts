@@ -113,6 +113,7 @@ import {
 } from "@/utils/nostr/request-auth";
 import type { NostrEventTemplate } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
+import type { NostrManager } from "@/utils/nostr/nostr-manager";
 import { newPromiseWithTimeout } from "@/utils/timeout";
 
 const originalCrypto = globalThis.crypto;
@@ -690,17 +691,19 @@ describe("publishReviewEvent", () => {
     };
   }
 
-  it("creates a kind-31555 event, sends it, and caches it when signedEvent is truthy", async () => {
+  it("creates a kind-31555 event, sends it, caches it once and returns it", async () => {
     const signedEvent = makeSignedReviewEvent();
     const signer = { sign: jest.fn().mockResolvedValue(signedEvent) };
     const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
 
-    await publishReviewEvent(
-      nostr as any,
-      signer as any,
-      "Great seller!",
-      eventTags
-    );
+    await expect(
+      publishReviewEvent(
+        nostr as any,
+        signer as any,
+        "Great seller!",
+        eventTags
+      )
+    ).resolves.toBe(signedEvent);
 
     expect(signer.sign).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -713,34 +716,32 @@ describe("publishReviewEvent", () => {
       signedEvent,
       expect.arrayContaining(["wss://relay.example"])
     );
+    // finalizeAndSendNostrEvent caches it; publishReviewEvent doesn't again.
+    expect(cacheEventToDatabase).toHaveBeenCalledTimes(1);
     expect(cacheEventToDatabase).toHaveBeenCalledWith(signedEvent);
   });
 
-  it("logs console.error (fire-and-forget) when caching rejects", async () => {
+  it("still returns the signed event when the relay publish fails", async () => {
     const signedEvent = makeSignedReviewEvent();
-    const signer = { sign: jest.fn().mockResolvedValue(signedEvent) };
-    const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
-    const consoleErrorSpy = jest
-      .spyOn(console, "error")
+    const signer = {
+      sign: jest.fn().mockResolvedValue(signedEvent),
+      getPubKey: jest.fn().mockResolvedValue("reviewer-pubkey"),
+    };
+    const nostr = { publish: jest.fn().mockRejectedValue(new Error("down")) };
+    const consoleWarnSpy = jest
+      .spyOn(console, "warn")
       .mockImplementation(() => {});
-    // First call happens inside finalizeAndSendNostrEvent (succeeds); second
-    // is the explicit cache call in publishReviewEvent (rejects).
-    (cacheEventToDatabase as jest.Mock)
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error("Cache write failed"));
 
-    await publishReviewEvent(
-      nostr as any,
-      signer as any,
-      "Great seller!",
-      eventTags
-    );
-
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
-      "Failed to cache review event to database:",
-      expect.any(Error)
-    );
-    consoleErrorSpy.mockRestore();
+    await expect(
+      publishReviewEvent(
+        nostr as any,
+        signer as any,
+        "Great seller!",
+        eventTags
+      )
+    ).resolves.toBe(signedEvent);
+    expect(cacheEventToDatabase).toHaveBeenCalledTimes(1);
+    consoleWarnSpy.mockRestore();
   });
 
   it("catches outer errors, calls console.error, and re-throws them", async () => {
@@ -1988,6 +1989,32 @@ describe("PostListing", () => {
     expect(result).toEqual(
       expect.objectContaining({ kind: 30402, id: "signed-30402" })
     );
+  });
+
+  it("gives an edit a newer timestamp when the previous revision is from the same second", async () => {
+    const signer = makeSigner();
+    const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
+    const previousCreatedAt = 1700000000;
+    const now = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(previousCreatedAt * 1000);
+
+    try {
+      const result = await PostListing(
+        values,
+        signer as unknown as NostrSigner,
+        true,
+        nostr as unknown as NostrManager,
+        previousCreatedAt
+      );
+      expect(result.created_at).toBe(previousCreatedAt + 1);
+      expect(result.tags).toContainEqual([
+        "published_at",
+        String(previousCreatedAt + 1),
+      ]);
+    } finally {
+      now.mockRestore();
+    }
   });
 });
 

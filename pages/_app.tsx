@@ -74,6 +74,7 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { retryFailedRelayPublishes } from "@/utils/nostr/retry-service";
+import { mergeProductReviewsData } from "@/utils/parsers/product-reviews";
 import { MintRecoveryBoot } from "@/components/utility-components/mint-recovery-boot";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import {
@@ -190,15 +191,13 @@ function Shopstr({ props }: { props: AppProps }) {
         productReviewsData: Map<string, string[][]>
       ) => {
         setReviewsContext((reviewsContext) => {
-          const productReviewsDataMap = new Map(
-            reviewsContext.productReviewsData
-          );
-          const productScoreMap = new Map(
-            reviewsContext.productReviewsData.get(merchantPubkey)
-          );
-          productReviewsDataMap.set(
+          // Merged into the product's existing reviews, so posting one review
+          // does not hide the others until a reload.
+          const productReviewsDataMap = mergeProductReviewsData(
+            reviewsContext.productReviewsData,
             merchantPubkey,
-            productScoreMap.set(productDTag, productReviewsData)
+            productDTag,
+            productReviewsData
           );
           return {
             merchantReviewsData: reviewsContext.merchantReviewsData,

@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import {
   ArrowDownTrayIcon,
   ArrowUpTrayIcon,
@@ -7,28 +6,40 @@ import {
   ShoppingBagIcon,
 } from "@heroicons/react/24/outline";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
-import { Transaction } from "@/utils/types/types";
+import { useLocalStorageSubscription } from "@/utils/hooks/useLocalStorageSubscription";
+import {
+  Transaction,
+  TRANSACTION_TYPES,
+  TransactionType,
+} from "@/utils/types/types";
 
 // add found proofs as nutsack deposit with different icon
 
-const Transactions = () => {
-  const [history, setHistory] = useState<Transaction[]>([]);
+const renderTransactionIcon = (type: TransactionType) => {
+  switch (type) {
+    case TRANSACTION_TYPES.RECEIVE:
+      return <ArrowDownTrayIcon className="mr-2 h-5 w-5 text-green-500" />;
+    case TRANSACTION_TYPES.SEND:
+      return <ArrowUpTrayIcon className="mr-2 h-5 w-5 text-red-500" />;
+    case TRANSACTION_TYPES.MINT:
+      return <BanknotesIcon className="mr-2 h-5 w-5 text-green-500" />;
+    case TRANSACTION_TYPES.LIGHTNING_PAY:
+      return <BoltIcon className="mr-2 h-5 w-5 text-red-500" />;
+    case TRANSACTION_TYPES.PURCHASE:
+      return (
+        <ShoppingBagIcon className="text-shopstr-purple-light dark:text-shopstr-yellow-light mr-2 h-5 w-5" />
+      );
+    default:
+      return null;
+  }
+};
 
-  useEffect(() => {
-    // Function to fetch and update transactions
-    const fetchAndUpdateTransactions = () => {
-      const history = storage.getJson<Transaction[]>(STORAGE_KEYS.HISTORY, []);
-      setHistory(history);
-    };
-    // Initial fetch
-    fetchAndUpdateTransactions();
-    // Set up polling with setInterval
-    const interval = setInterval(() => {
-      fetchAndUpdateTransactions();
-    }, 2100); // Polling every 2100 milliseconds (2.1 seconds)
-    // Clean up on component unmount
-    return () => clearInterval(interval);
-  }, []);
+const Transactions = () => {
+  const history = useLocalStorageSubscription<Transaction[]>(
+    STORAGE_KEYS.HISTORY,
+    () => storage.getJson<Transaction[]>(STORAGE_KEYS.HISTORY, []),
+    []
+  );
 
   const formatDate = (timestamp: number) => {
     const date = new Date(timestamp * 1000);
@@ -68,17 +79,7 @@ const Transactions = () => {
                 className="border-b bg-white dark:border-gray-700 dark:bg-gray-800"
               >
                 <td className="flex items-center px-6 py-4">
-                  {transaction.type === 1 ? (
-                    <ArrowDownTrayIcon className="mr-2 h-5 w-5 text-green-500" />
-                  ) : transaction.type === 2 ? (
-                    <ArrowUpTrayIcon className="mr-2 h-5 w-5 text-red-500" />
-                  ) : transaction.type === 3 ? (
-                    <BanknotesIcon className="mr-2 h-5 w-5 text-green-500" />
-                  ) : transaction.type === 4 ? (
-                    <BoltIcon className="mr-2 h-5 w-5 text-red-500" />
-                  ) : transaction.type === 5 ? (
-                    <ShoppingBagIcon className="text-shopstr-purple-light dark:text-shopstr-yellow-light mr-2 h-5 w-5" />
-                  ) : null}
+                  {renderTransactionIcon(transaction.type)}
                 </td>
                 <td className="px-6 py-4">{transaction.amount} sats</td>
                 <td className="px-6 py-4">{formatDate(transaction.date)}</td>

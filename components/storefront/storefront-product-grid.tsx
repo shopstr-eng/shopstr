@@ -31,7 +31,9 @@ export default function StorefrontProductGrid({
   const featuredProduct =
     layout === "featured" && products.length > 0 ? products[0] : null;
   const remainingProducts =
-    layout === "featured" ? visibleProducts.slice(1) : visibleProducts;
+    featuredProduct && currentPage === 1
+      ? visibleProducts.slice(1)
+      : visibleProducts;
 
   if (products.length === 0) {
     return (

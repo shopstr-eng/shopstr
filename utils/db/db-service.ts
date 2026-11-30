@@ -397,7 +397,7 @@ async function initializeTables(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_wallet_events_pubkey ON wallet_events(pubkey);
       CREATE INDEX IF NOT EXISTS idx_wallet_events_kind ON wallet_events(kind);
 
-      -- Community events (kind 34550 - community definition, kind 1111 - posts, kind 4550 - approvals)
+      -- Community events (kind 34550 - community definition, kind 1111 - posts and review replies, kind 4550 - approvals)
       CREATE TABLE IF NOT EXISTS community_events (
           id TEXT PRIMARY KEY,
           pubkey TEXT NOT NULL,
@@ -515,7 +515,8 @@ async function initializeTables(): Promise<void> {
           order_id TEXT PRIMARY KEY,
           buyer_pubkey TEXT NOT NULL,
           seller_pubkey TEXT NOT NULL,
-          -- 30402 listing address, or the note id of a zapsnag listing
+          -- 30402 listing address, or the note id of a zapsnag listing. The
+          -- buyer's claim at checkout; never compared with what was shipped.
           product_address TEXT NOT NULL,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
@@ -653,7 +654,6 @@ async function initializeTables(): Promise<void> {
           WHERE table_name = 'message_events' AND column_name = 'is_read'
         ) THEN
           ALTER TABLE message_events ADD COLUMN is_read BOOLEAN DEFAULT FALSE;
-          CREATE INDEX IF NOT EXISTS idx_message_events_is_read ON message_events(is_read);
         END IF;
         
         IF NOT EXISTS (
@@ -668,9 +668,17 @@ async function initializeTables(): Promise<void> {
           WHERE table_name = 'message_events' AND column_name = 'order_id'
         ) THEN
           ALTER TABLE message_events ADD COLUMN order_id TEXT DEFAULT NULL;
-          CREATE INDEX IF NOT EXISTS idx_message_events_order_id ON message_events(order_id);
         END IF;
       END $$;
+    `);
+
+    // Created unconditionally, after the migration above guarantees the
+    // columns exist. They used to be created only inside the "column is
+    // missing" branch, so a database whose message_events was created with
+    // the columns already in CREATE TABLE never got either index.
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_message_events_is_read ON message_events(is_read);
+      CREATE INDEX IF NOT EXISTS idx_message_events_order_id ON message_events(order_id);
     `);
 
     // Migration: hodl_escrow_orders.accepted_at was first shipped as a plain
@@ -1578,6 +1586,24 @@ export async function cachedEventsBelongToPubkey(
   }
 }
 
+// The newest event of every listing address (pubkey, d-tag). On equal
+// timestamps the lowest id wins, as in NIP-01.
+const LATEST_PRODUCT_PER_LISTING_SQL = `
+  SELECT DISTINCT ON (p.pubkey, d.d_tag)
+    p.id, p.pubkey, p.created_at, p.kind, p.tags, p.content, p.sig
+  FROM product_events p,
+  LATERAL (
+    SELECT COALESCE(
+      (SELECT elem->>1
+       FROM jsonb_array_elements(p.tags) elem
+       WHERE elem->>0 = 'd'
+       LIMIT 1),
+      p.id
+    ) AS d_tag
+  ) d
+  WHERE p.kind = 30402
+  ORDER BY p.pubkey, d.d_tag, p.created_at DESC, p.id ASC`;
+
 // Fetch all products from database, returning only the latest version per
 // (pubkey, d-tag) so that updated or deleted-then-re-listed products never
 // show stale duplicates.
@@ -1598,22 +1624,7 @@ export async function fetchAllProductsFromDb(
     const result = await client.query(
       `SELECT pe.id, pe.pubkey, pe.created_at, pe.kind,
               pe.tags, pe.content, pe.sig
-       FROM (
-         SELECT DISTINCT ON (p.pubkey, d.d_tag)
-           p.id, p.pubkey, p.created_at, p.kind, p.tags, p.content, p.sig
-         FROM product_events p,
-         LATERAL (
-           SELECT COALESCE(
-             (SELECT elem->>1
-              FROM jsonb_array_elements(p.tags) elem
-              WHERE elem->>0 = 'd'
-              LIMIT 1),
-             p.id
-           ) AS d_tag
-         ) d
-         WHERE p.kind = 30402
-         ORDER BY p.pubkey, d.d_tag, p.created_at DESC
-       ) pe
+       FROM (${LATEST_PRODUCT_PER_LISTING_SQL}) pe
        ORDER BY pe.created_at DESC
        LIMIT $1 OFFSET $2`,
       [limit, offset]
@@ -1631,6 +1642,83 @@ export async function fetchAllProductsFromDb(
   } catch (error) {
     console.error("Failed to fetch products from database:", error);
     return [];
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+}
+
+// One page of listings, newest first with the id as tie-break, starting after
+// the given listing. Throws on failure, so an error cannot pass for the end of
+// the list.
+export async function fetchProductPageFromDb(
+  limit: number,
+  after?: { createdAt: number; id: string }
+): Promise<NostrEvent[]> {
+  const dbPool = getDbPool();
+  let client;
+
+  try {
+    client = await dbPool.connect();
+
+    const result = await client.query(
+      `SELECT pe.id, pe.pubkey, pe.created_at, pe.kind,
+              pe.tags, pe.content, pe.sig
+       FROM (${LATEST_PRODUCT_PER_LISTING_SQL}) pe
+       ${
+         after
+           ? "WHERE pe.created_at < $2 OR (pe.created_at = $2 AND pe.id > $3)"
+           : ""
+       }
+       ORDER BY pe.created_at DESC, pe.id ASC
+       LIMIT $1`,
+      after ? [limit, after.createdAt, after.id] : [limit]
+    );
+
+    return result.rows.map(mapCachedEventRow);
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+}
+
+// Counts every listing, grouped by (pubkey, d-tag) as in
+// fetchAllProductsFromDb but without its row limit.
+export async function fetchProductStatsFromDb(options?: {
+  rethrow?: boolean;
+}): Promise<{
+  count: number;
+  latestCreatedAt: number;
+}> {
+  const dbPool = getDbPool();
+  let client;
+
+  try {
+    client = await dbPool.connect();
+
+    const result = await client.query(
+      `SELECT COUNT(DISTINCT (p.pubkey, COALESCE(
+                (SELECT elem->>1
+                 FROM jsonb_array_elements(p.tags) elem
+                 WHERE elem->>0 = 'd'
+                 LIMIT 1),
+                p.id
+              ))) AS count,
+              MAX(p.created_at) AS latest_created_at
+       FROM product_events p
+       WHERE p.kind = 30402`
+    );
+
+    return {
+      count: Number(result.rows[0].count),
+      latestCreatedAt: Number(result.rows[0].latest_created_at ?? 0),
+    };
+  } catch (error) {
+    console.error("Failed to fetch product stats from database:", error);
+    if (options?.rethrow) throw error;
+    return { count: 0, latestCreatedAt: 0 };
   } finally {
     if (client) {
       client.release();
@@ -2679,6 +2767,12 @@ export async function registerOrderParticipants(
   const client = await dbPool.connect();
 
   try {
+    // An order id that already has cached order messages belongs to an order
+    // placed before this record existed (a real checkout registers before the
+    // id leaves the buyer's device, and messages only get an order id through
+    // update-order-status, which needs a registered order). Registering it now
+    // could pair a status the seller set back then with a product of the
+    // buyer's choosing, so it is refused and comes back as a conflict below.
     const inserted = await client.query(
       `INSERT INTO order_participants (
          order_id,
@@ -2686,7 +2780,10 @@ export async function registerOrderParticipants(
          seller_pubkey,
          product_address
        )
-       VALUES ($1, $2, $3, $4)
+       SELECT $1, $2, $3, $4
+       WHERE NOT EXISTS (
+         SELECT 1 FROM message_events WHERE order_id = $1
+       )
        ON CONFLICT (order_id) DO NOTHING
        RETURNING order_id`,
       [
@@ -2974,6 +3071,123 @@ export async function getOrderStatuses(
     if (client) {
       client.release();
     }
+  }
+}
+
+// Reviewers of the listing `30402:<merchantPubkey>:<d>` whose purchase of it
+// rests only on records the reviewer cannot write:
+// - the reviewer has a cached review of this listing (so nobody can ask about
+//   a pubkey that never publicly reviewed it), and is not the merchant;
+// - an order_participants row names them as the buyer of this listing from
+//   this merchant (first write wins, never updated);
+// - the merchant set that order to shipped or completed: only rows the
+//   merchant's own status writes reach (pubkey or p tag = merchant) count,
+//   and a buyer's cancel on any row of the order removes it. MCP orders count
+//   when their server-written mcp_orders row is shipped or delivered.
+// Tags inside the review event itself are never trusted.
+//
+// Known limitations:
+// - A seller can badge their own fake review by buying with a second key.
+// - product_address on an order_participants row is the buyer's claim at
+//   checkout and is never compared with what the seller shipped. A buyer with
+//   a modified client and a real, shipped order from this seller could record
+//   it as another product of the same seller. It cannot reach another seller,
+//   and MCP orders are unaffected (their address is derived on the server).
+export async function getVerifiedReviewers(
+  merchantPubkey: string,
+  d: string
+): Promise<string[]> {
+  const productAddress = `30402:${merchantPubkey}:${d}`;
+  const dbPool = await getInitializedDbPool();
+  const client = await dbPool.connect();
+
+  try {
+    const result = await client.query<{ pubkey: string }>(
+      `SELECT DISTINCT r.pubkey
+       FROM review_events r
+       JOIN order_participants op
+         ON op.buyer_pubkey = r.pubkey
+        AND op.seller_pubkey = $1
+        AND op.product_address = $2
+       WHERE r.tags @> $3::jsonb
+         AND r.pubkey <> $1
+         AND (
+           (
+             EXISTS (
+               SELECT 1 FROM message_events me
+               WHERE me.order_id = op.order_id
+                 AND me.order_status IN ('shipped', 'completed')
+                 AND (
+                   me.pubkey = op.seller_pubkey
+                   OR me.tags @> jsonb_build_array(
+                     jsonb_build_array('p', op.seller_pubkey)
+                   )
+                 )
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM message_events me
+               WHERE me.order_id = op.order_id
+                 AND me.order_status = 'canceled'
+             )
+           )
+           OR EXISTS (
+             SELECT 1 FROM mcp_orders mo
+             WHERE mo.order_id = op.order_id
+               AND mo.buyer_pubkey = op.buyer_pubkey
+               AND mo.seller_pubkey = op.seller_pubkey
+               AND mo.order_status IN ('shipped', 'delivered')
+           )
+         )
+       ORDER BY r.pubkey
+       LIMIT 1000`,
+      [
+        merchantPubkey,
+        productAddress,
+        buildReviewDTagFilter(`a:${productAddress}`),
+      ]
+    );
+    return result.rows.map((row) => row.pubkey);
+  } finally {
+    client.release();
+  }
+}
+
+// The cached seller replies (kind 1111) to the cached reviews of one listing.
+// Only events signed by the listing's seller, whose root (`A`) is the address
+// of a review of this listing by someone else, and that are comments on a
+// review (`K` = 31555). The client checks every rule again (signature,
+// top-level, deletions), so this only narrows the rows; it never decides
+// what is shown.
+export async function fetchReviewRepliesFromDb(
+  merchantPubkey: string,
+  d: string
+): Promise<NostrEvent[]> {
+  const reviewDTag = `a:30402:${merchantPubkey}:${d}`;
+  const dbPool = await getInitializedDbPool();
+  const client = await dbPool.connect();
+
+  try {
+    const result = await client.query(
+      `SELECT c.id, c.pubkey, c.created_at, c.kind, c.tags, c.content, c.sig
+       FROM community_events c
+       WHERE c.kind = 1111
+         AND c.pubkey = $1
+         AND c.tags @> '[["K","31555"]]'::jsonb
+         AND EXISTS (
+           SELECT 1 FROM review_events r
+           WHERE r.tags @> $3::jsonb
+             AND r.pubkey <> $1
+             AND c.tags @> jsonb_build_array(
+               jsonb_build_array('A', '31555:' || r.pubkey || ':' || $2::text)
+             )
+         )
+       ORDER BY c.created_at DESC, c.id ASC
+       LIMIT 500`,
+      [merchantPubkey, reviewDTag, buildReviewDTagFilter(reviewDTag)]
+    );
+    return result.rows.map(mapCachedEventRow);
+  } finally {
+    client.release();
   }
 }
 
@@ -3318,7 +3532,7 @@ export async function fetchProductByDTagAndPubkey(
            SELECT 1 FROM jsonb_array_elements(tags) t
            WHERE t->>0 = 'd' AND t->>1 = $2
          )
-       ORDER BY created_at DESC LIMIT 1`,
+       ORDER BY created_at DESC, id ASC LIMIT 1`,
       [pubkey, dTag]
     );
     if (result.rows.length === 0) return null;

@@ -43,6 +43,7 @@ import {
 } from "@cashu/cashu-ts";
 import { safeMeltProofs } from "@/utils/cashu/melt-retry-service";
 import { safeSwap } from "@/utils/cashu/swap-retry-service";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 import { formatWithCommas } from "./display-monetary-info";
 import {
   NostrContext,
@@ -549,7 +550,7 @@ export default function ClaimButton({
         setIsRedeeming(false);
         storage.setJson(STORAGE_KEYS.HISTORY, [
           {
-            type: 1,
+            type: TRANSACTION_TYPES.RECEIVE,
             amount: tokenAmount,
             date: Math.floor(Date.now() / 1000),
           },
@@ -606,7 +607,7 @@ export default function ClaimButton({
         setIsRedeeming(false);
         storage.setJson(STORAGE_KEYS.HISTORY, [
           {
-            type: 1,
+            type: TRANSACTION_TYPES.RECEIVE,
             amount: tokenAmount,
             date: Math.floor(Date.now() / 1000),
           },

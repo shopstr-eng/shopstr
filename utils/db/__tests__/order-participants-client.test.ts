@@ -89,11 +89,13 @@ describe("registerOrderParticipantsOnServer", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  // Includes an order id that already has order messages, which the server
+  // refuses with 409; checkout carries on without a participant record.
   it("resolves false instead of throwing when the server refuses", async () => {
     fetchMock.mockResolvedValue({
       ok: false,
       status: 409,
-      json: async () => ({ error: "conflict" }),
+      json: async () => ({ error: "Order id is already in use" }),
     });
 
     await expect(

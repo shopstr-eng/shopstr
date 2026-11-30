@@ -36,6 +36,7 @@ export interface Community {
   moderators: string[];
   relays: CommunityRelays;
   relaysList?: string[];
+  tags?: string[][]; // as published, so an edit can carry them over
 }
 
 export interface CommunityPost extends NostrEvent {
@@ -247,8 +248,19 @@ export interface ProfileData {
   nip05Verified?: boolean;
 }
 
+export const TRANSACTION_TYPES = {
+  RECEIVE: 1,
+  SEND: 2,
+  MINT: 3,
+  LIGHTNING_PAY: 4,
+  PURCHASE: 5,
+} as const;
+
+export type TransactionType =
+  (typeof TRANSACTION_TYPES)[keyof typeof TRANSACTION_TYPES];
+
 export interface Transaction {
-  type: number;
+  type: TransactionType;
   amount: number;
   date: number;
 }

@@ -7,7 +7,8 @@ const initializeApiKeysTableMock = jest.fn();
 const applyRateLimitMock = jest.fn();
 const recordRequestMock = jest.fn();
 
-const fetchAllProductsFromDbMock = jest.fn();
+// The cached listing rows, newest first.
+const listingRowsMock = jest.fn();
 const fetchAllProfilesFromDbMock = jest.fn();
 const validateDiscountCodeMock = jest.fn();
 
@@ -17,6 +18,7 @@ const listMcpOrdersMock = jest.fn();
 const listMcpOrdersAsSellerMock = jest.fn();
 const formatOrderForResponseMock = jest.fn();
 const updateMcpOrderPaymentMock = jest.fn();
+const saveMcpLightningPaymentMock = jest.fn();
 
 const getTokenMetadataMock = jest.fn();
 const registerOrderParticipantsMock = jest.fn();
@@ -43,8 +45,17 @@ jest.mock("@/utils/mcp/metrics", () => ({
 }));
 
 jest.mock("@/utils/db/db-service", () => ({
-  fetchAllProductsFromDb: (...args: unknown[]) =>
-    fetchAllProductsFromDbMock(...args),
+  // The three product queries behave like db-service over listingRowsMock.
+  fetchAllProductsFromDb: async () => (await listingRowsMock()).slice(0, 500),
+  fetchProductByIdFromDb: async (id: string) =>
+    (await listingRowsMock()).find((row: NostrEvent) => row.id === id) ?? null,
+  fetchProductByDTagAndPubkey: async (dTag: string, pubkey: string) =>
+    (await listingRowsMock()).find(
+      (row: NostrEvent) =>
+        row.pubkey === pubkey &&
+        row.tags.some((tag) => tag[0] === "d" && tag[1] === dTag)
+    ) ?? null,
+  DatabaseUnavailableError: class DatabaseUnavailableError extends Error {},
   fetchAllProfilesFromDb: (...args: unknown[]) =>
     fetchAllProfilesFromDbMock(...args),
   validateDiscountCode: (...args: unknown[]) =>
@@ -69,6 +80,8 @@ jest.mock("@/mcp/tools/purchase-tools", () => ({
     formatOrderForResponseMock(...args),
   updateMcpOrderPayment: (...args: unknown[]) =>
     updateMcpOrderPaymentMock(...args),
+  saveMcpLightningPayment: (...args: unknown[]) =>
+    saveMcpLightningPaymentMock(...args),
 }));
 
 jest.mock("@cashu/cashu-ts", () => ({
@@ -103,7 +116,10 @@ function makeProductEvent(
     pubkey: SELLER_PUBKEY,
     created_at: Math.floor(Date.now() / 1000),
     kind: 30402,
-    tags,
+    tags:
+      !tags || tags.some((tag) => tag[0] === "d")
+        ? tags
+        : [["d", "listing-1"], ...tags],
     content: "",
     sig: "sig",
     ...overrides,
@@ -181,7 +197,6 @@ function createMockResponse(): MockResponse {
 }
 
 let handler: typeof import("@/pages/api/mcp/create-order").default;
-let pendingLightningPayments: typeof import("@/pages/api/mcp/create-order").pendingLightningPayments;
 let callOrder: string[];
 
 beforeEach(async () => {
@@ -201,7 +216,7 @@ beforeEach(async () => {
     return makeApiKey();
   });
 
-  fetchAllProductsFromDbMock.mockResolvedValue([]);
+  listingRowsMock.mockResolvedValue([]);
   fetchAllProfilesFromDbMock.mockResolvedValue([]);
   validateDiscountCodeMock.mockResolvedValue({ valid: false });
 
@@ -252,7 +267,8 @@ beforeEach(async () => {
 
   const mod = await import("@/pages/api/mcp/create-order");
   handler = mod.default;
-  pendingLightningPayments = mod.pendingLightningPayments;
+  saveMcpLightningPaymentMock.mockResolvedValue(undefined);
+  registerOrderParticipantsMock.mockResolvedValue("created");
 });
 
 async function createOrder(body: Record<string, unknown>) {
@@ -338,7 +354,7 @@ describe("request gating & routing", () => {
       expect(res.statusCode).toBe(401);
       expect(getMcpOrderMock).not.toHaveBeenCalled();
       expect(listMcpOrdersMock).not.toHaveBeenCalled();
-      expect(fetchAllProductsFromDbMock).not.toHaveBeenCalled();
+      expect(listingRowsMock).not.toHaveBeenCalled();
     });
 
     it("calls ensureTables/initializeApiKeysTable before authenticateRequest", async () => {
@@ -376,7 +392,7 @@ describe("request gating & routing", () => {
 
       await handler(req, res as unknown as NextApiResponse);
 
-      expect(fetchAllProductsFromDbMock).toHaveBeenCalledTimes(1);
+      expect(listingRowsMock).toHaveBeenCalledTimes(1);
       expect(getMcpOrderMock).not.toHaveBeenCalled();
       expect(listMcpOrdersMock).not.toHaveBeenCalled();
       // No matching product -> 404, proving the request actually flowed
@@ -395,7 +411,7 @@ describe("request gating & routing", () => {
 
       expect(getMcpOrderMock).toHaveBeenCalledWith("mcp_123");
       expect(listMcpOrdersMock).not.toHaveBeenCalled();
-      expect(fetchAllProductsFromDbMock).not.toHaveBeenCalled();
+      expect(listingRowsMock).not.toHaveBeenCalled();
     });
 
     it("routes GET without orderId to handleListOrders", async () => {
@@ -406,7 +422,7 @@ describe("request gating & routing", () => {
 
       expect(listMcpOrdersMock).toHaveBeenCalledWith(BUYER_PUBKEY, 50, 0);
       expect(getMcpOrderMock).not.toHaveBeenCalled();
-      expect(fetchAllProductsFromDbMock).not.toHaveBeenCalled();
+      expect(listingRowsMock).not.toHaveBeenCalled();
     });
 
     it("returns 405 for unsupported methods (e.g. PUT/DELETE) without calling any handleX function", async () => {
@@ -416,7 +432,7 @@ describe("request gating & routing", () => {
       await handler(req, res as unknown as NextApiResponse);
 
       expect(res.statusCode).toBe(405);
-      expect(fetchAllProductsFromDbMock).not.toHaveBeenCalled();
+      expect(listingRowsMock).not.toHaveBeenCalled();
       expect(getMcpOrderMock).not.toHaveBeenCalled();
       expect(listMcpOrdersMock).not.toHaveBeenCalled();
     });
@@ -479,7 +495,7 @@ describe("handleCreateOrder validation & pricing", () => {
 
       expect(res.statusCode).toBe(400);
       expect(res.jsonBody).toMatchObject({ error: "productId is required" });
-      expect(fetchAllProductsFromDbMock).not.toHaveBeenCalled();
+      expect(listingRowsMock).not.toHaveBeenCalled();
     });
 
     it.each([0, -1, 1.5])(
@@ -491,7 +507,7 @@ describe("handleCreateOrder validation & pricing", () => {
         expect(res.jsonBody).toMatchObject({
           error: "quantity must be a positive integer",
         });
-        expect(fetchAllProductsFromDbMock).not.toHaveBeenCalled();
+        expect(listingRowsMock).not.toHaveBeenCalled();
       }
     );
 
@@ -505,11 +521,11 @@ describe("handleCreateOrder validation & pricing", () => {
       expect(res.jsonBody).toMatchObject({
         error: "Invalid paymentMethod. Must be one of: lightning, cashu",
       });
-      expect(fetchAllProductsFromDbMock).not.toHaveBeenCalled();
+      expect(listingRowsMock).not.toHaveBeenCalled();
     });
 
     it("returns 404 when productId does not resolve to any listing", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([["title", "Other product"]], { id: "other" }),
       ]);
 
@@ -519,8 +535,66 @@ describe("handleCreateOrder validation & pricing", () => {
       expect(res.jsonBody).toMatchObject({ error: "Product not found" });
     });
 
-    it("returns 500 'Failed to parse product data' when parseTags returns undefined (event with no tags)", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+    it("orders a listing that is older than the 500 most recent ones", async () => {
+      const newer = Array.from({ length: 500 }, (_, index) =>
+        makeProductEvent([["d", `other-${index}`]], { id: `other-${index}` })
+      );
+      listingRowsMock.mockResolvedValue([
+        ...newer,
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+
+      const res = await createOrder({ productId: "product-1" });
+
+      expect(res.statusCode).toBe(402);
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledWith(1000);
+    });
+
+    it("prices and records the latest revision when given an older revision's id", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "3000", "sats"]], { id: "product-2" }),
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+
+      const res = await createOrder({ productId: "product-1" });
+
+      expect(res.statusCode).toBe(402);
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledWith(3000);
+      expect(createMcpOrderMock.mock.calls[0]![4]).toBe("product-2");
+    });
+
+    it("refuses an older revision's id when the latest revision is sold", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent(
+          [
+            ["price", "1000", "sats"],
+            ["status", "sold"],
+          ],
+          { id: "product-2" }
+        ),
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+
+      const res = await createOrder({ productId: "product-1" });
+
+      expect(res.statusCode).toBe(400);
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    });
+
+    it("returns 503 when the listing lookup cannot reach the database", async () => {
+      const { DatabaseUnavailableError } =
+        await import("@/utils/db/db-service");
+      listingRowsMock.mockRejectedValue(
+        new DatabaseUnavailableError("db down")
+      );
+
+      const res = await createOrder({ productId: "product-1" });
+
+      expect(res.statusCode).toBe(503);
+    });
+
+    it("returns 500 when the listing event cannot be parsed (event with no tags)", async () => {
+      listingRowsMock.mockResolvedValue([
         makeProductEvent(undefined as unknown as string[][]),
       ]);
 
@@ -528,14 +602,14 @@ describe("handleCreateOrder validation & pricing", () => {
 
       expect(res.statusCode).toBe(500);
       expect(res.jsonBody).toMatchObject({
-        error: "Failed to parse product data",
+        error: "Failed to create order",
       });
     });
   });
 
   describe("size selection", () => {
     it("rejects an unrecognized selectedSize, listing availableSizes", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["size", "S", "5"],
@@ -556,7 +630,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("rejects when sizeQuantities stock for the selected size is less than quantity", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["size", "S", "5"],
@@ -578,7 +652,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("falls back to the top-level quantity stock check only when selectedSize is not provided", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["quantity", "3"],
@@ -596,9 +670,91 @@ describe("handleCreateOrder validation & pricing", () => {
     });
   });
 
+  describe("listing availability", () => {
+    const past = String(Math.floor(Date.now() / 1000) - 60);
+    const future = String(Math.floor(Date.now() / 1000) + 3600);
+
+    function withListing(tags: string[][]) {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"], ...tags]),
+      ]);
+    }
+
+    it.each([
+      ["marked sold", [["status", "sold"]], {}, "Listing is sold out"],
+      ["expired", [["valid_until", past]], {}, "Listing has expired"],
+      [
+        "out of stock with a size selected",
+        [
+          ["quantity", "0"],
+          ["size", "M", "2"],
+        ],
+        { selectedSize: "M" },
+        "Listing is sold out",
+      ],
+      [
+        "out of stock in every size",
+        [
+          ["size", "S", "0"],
+          ["size", "M", "0"],
+        ],
+        {},
+        "Listing is sold out",
+      ],
+    ])(
+      "rejects a listing that is %s before requesting payment",
+      async (_name, tags, selection, error) => {
+        withListing(tags);
+
+        const res = await createOrder({
+          productId: "product-1",
+          ...selection,
+        });
+
+        expect(res.statusCode).toBe(400);
+        expect(res.jsonBody).toEqual({ error });
+        expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+        expect(createMcpOrderMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it("rejects a Cashu order for a sold listing before taking the token", async () => {
+      withListing([["status", "sold"]]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        paymentMethod: "cashu",
+        cashuToken: "cashu-token",
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({ error: "Listing is sold out" });
+      expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["active", [["status", "active"]], {}],
+      ["not yet expired", [["valid_until", future]], {}],
+      [
+        "in stock in one size",
+        [
+          ["size", "S", "0"],
+          ["size", "M", "2"],
+        ],
+        { selectedSize: "M" },
+      ],
+    ])("accepts a listing that is %s", async (_name, tags, selection) => {
+      withListing(tags);
+
+      const res = await createOrder({ productId: "product-1", ...selection });
+
+      expect(res.statusCode).toBe(402);
+    });
+  });
+
   describe("volume/weight pricing", () => {
     it("rejects an unrecognized selectedVolume, listing availableVolumes", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["volume", "250ml", "1500"],
@@ -618,7 +774,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("overrides unitPrice with volumePrices when a valid selectedVolume is given", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["volume", "250ml", "1500"],
@@ -639,7 +795,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("rejects an unrecognized selectedWeight, listing availableWeights", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["weight", "100g", "800"],
@@ -659,7 +815,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("uses volume pricing when both volume and weight are selected, matching shared pricing precedence", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["volume", "250ml", "1500"],
@@ -689,7 +845,7 @@ describe("handleCreateOrder validation & pricing", () => {
 
   describe("bulk pricing", () => {
     it("rejects an unrecognized selectedBulkUnits, listing availableBulkTiers", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["bulk", "10", "9000"],
@@ -709,7 +865,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("computes subtotal as bulkTotalPrice * quantity and effectiveQuantity as selectedBulkUnits * quantity", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["bulk", "10", "9000"],
@@ -735,7 +891,7 @@ describe("handleCreateOrder validation & pricing", () => {
     it.each(["Free", "Free/Pickup", "Pickup", "N/A"])(
       "zeroes shippingCost for shippingType %s even if the listing's tag carries a nonzero cost",
       async (shippingType) => {
-        fetchAllProductsFromDbMock.mockResolvedValue([
+        listingRowsMock.mockResolvedValue([
           makeProductEvent([
             ["price", "1000", "sats"],
             ["shipping", shippingType, "500", "sats"],
@@ -753,7 +909,7 @@ describe("handleCreateOrder validation & pricing", () => {
     );
 
     it("keeps the listing's shippingCost for any other shippingType", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["shipping", "Added Cost", "300", "sats"],
@@ -772,7 +928,7 @@ describe("handleCreateOrder validation & pricing", () => {
 
   describe("discount code", () => {
     it("applies discountPercentage to subtotal when validateDiscountCode resolves valid", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
       ]);
       validateDiscountCodeMock.mockResolvedValue({
@@ -795,7 +951,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("leaves subtotal unchanged when validateDiscountCode resolves invalid", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
       ]);
       validateDiscountCodeMock.mockResolvedValue({ valid: false });
@@ -813,7 +969,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("scopes the discount lookup to the product's pubkey (seller), not the buyer", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]], {
           pubkey: SELLER_PUBKEY,
         }),
@@ -840,7 +996,7 @@ describe("handleCreateOrder validation & pricing", () => {
           id: "profile-1",
           pubkey: SELLER_PUBKEY,
           created_at: Math.floor(Date.now() / 1000),
-          kind: 0,
+          kind: 30019,
           tags: [],
           content,
           sig: "sig",
@@ -849,7 +1005,7 @@ describe("handleCreateOrder validation & pricing", () => {
     }
 
     it("applies the seller bitcoin discount after a valid code discount", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
       ]);
       validateDiscountCodeMock.mockResolvedValue({
@@ -877,7 +1033,7 @@ describe("handleCreateOrder validation & pricing", () => {
     it.each([0, -5, "5"])(
       "ignores bitcoin discount value %p when it is not a positive number",
       async (methodDiscount) => {
-        fetchAllProductsFromDbMock.mockResolvedValue([
+        listingRowsMock.mockResolvedValue([
           makeProductEvent([["price", "1000", "sats"]]),
         ]);
         withSellerProfile(
@@ -894,7 +1050,7 @@ describe("handleCreateOrder validation & pricing", () => {
     );
 
     it("ignores a seller profile whose content isn't valid JSON (getSellerProfile catches and returns null)", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
       ]);
       withSellerProfile("not json");
@@ -906,9 +1062,92 @@ describe("handleCreateOrder validation & pricing", () => {
     });
   });
 
+  describe("seller settings split across profile events", () => {
+    const profileEvent = (
+      kind: 0 | 30019,
+      created_at: number,
+      content: Record<string, unknown>
+    ) => ({
+      id: `profile-${kind}`,
+      pubkey: SELLER_PUBKEY,
+      created_at,
+      kind,
+      tags: [],
+      content: JSON.stringify(content),
+      sig: "sig",
+    });
+    const escrowSettings = {
+      p2pk: { enabled: true, pubkey: "d".repeat(64), refundDelayDays: 7 },
+    };
+    const discountSettings = { paymentMethodDiscounts: { bitcoin: 5 } };
+
+    // The database returns profile events newest first.
+    function withProfiles(...events: ReturnType<typeof profileEvent>[]) {
+      fetchAllProfilesFromDbMock.mockResolvedValue(
+        [...events].sort((a, b) => b.created_at - a.created_at)
+      );
+    }
+
+    beforeEach(() => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+    });
+
+    it.each([
+      ["older", 100, 200],
+      ["newer", 200, 100],
+    ])(
+      "refuses an escrow seller when the user profile is %s than the shop profile",
+      async (_order, userCreatedAt, shopCreatedAt) => {
+        withProfiles(
+          profileEvent(0, userCreatedAt, escrowSettings),
+          profileEvent(30019, shopCreatedAt, discountSettings)
+        );
+
+        const res = await createOrder({ productId: "product-1" });
+
+        expect(res.statusCode).toBe(400);
+        expect(res.jsonBody).toMatchObject({
+          error: expect.stringContaining("requires dispute escrow"),
+        });
+        expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      ["older", 100, 200],
+      ["newer", 200, 100],
+    ])(
+      "applies the shop discount when the shop profile is %s than the user profile",
+      async (_order, shopCreatedAt, userCreatedAt) => {
+        withProfiles(
+          profileEvent(30019, shopCreatedAt, discountSettings),
+          profileEvent(0, userCreatedAt, { name: "Seller" })
+        );
+
+        const res = await createOrder({ productId: "product-1" });
+
+        expect(res.statusCode).toBe(402);
+        expect(pricingOf(res).total).toBe(950);
+      }
+    );
+
+    it("looks up each setting only in the profile kind that holds it", async () => {
+      withProfiles();
+
+      await createOrder({ productId: "product-1" });
+
+      expect(fetchAllProfilesFromDbMock.mock.calls).toEqual([
+        [{ kind: 30019, pubkeys: [SELLER_PUBKEY] }],
+        [{ kind: 0, pubkeys: [SELLER_PUBKEY] }],
+      ]);
+    });
+  });
+
   describe("pricing block shape", () => {
     it("omits selectedSpecs when no size/volume/weight/bulk was selected", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
       ]);
 
@@ -918,7 +1157,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("includes selectedSpecs.size when selectedSize was selected", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([
           ["price", "1000", "sats"],
           ["size", "S", "5"],
@@ -934,7 +1173,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("dispatches to handleCashuPayment when paymentMethod is 'cashu' (surfaces its own validation error instead of a Lightning invoice)", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
       ]);
 
@@ -952,7 +1191,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("dispatches to handleLightningPayment by default", async () => {
-      fetchAllProductsFromDbMock.mockResolvedValue([
+      listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
       ]);
 
@@ -963,9 +1202,7 @@ describe("handleCreateOrder validation & pricing", () => {
     });
 
     it("returns a generic 500 response when fetchAllProductsFromDb rejects", async () => {
-      fetchAllProductsFromDbMock.mockRejectedValueOnce(
-        new Error("db unavailable")
-      );
+      listingRowsMock.mockRejectedValueOnce(new Error("db unavailable"));
 
       const res = await createOrder({ productId: "product-1" });
 
@@ -979,7 +1216,7 @@ describe("handleCreateOrder validation & pricing", () => {
 
 describe("handleLightningPayment", () => {
   function withPricedProduct(tags: string[][] = [["price", "1000", "sats"]]) {
-    fetchAllProductsFromDbMock.mockResolvedValue([
+    listingRowsMock.mockResolvedValue([
       makeProductEvent(tags, { pubkey: SELLER_PUBKEY }),
     ]);
   }
@@ -1029,7 +1266,7 @@ describe("handleLightningPayment", () => {
     );
   });
 
-  it("stores the pending payment (quote/mintUrl/amount/orderId) in pendingLightningPayments keyed by the generated orderId", async () => {
+  it("saves the quote, mint, amount and listing in the database", async () => {
     withPricedProduct();
     walletCreateMintQuoteBolt11Mock.mockResolvedValue({
       quote: "quote-7",
@@ -1040,12 +1277,67 @@ describe("handleLightningPayment", () => {
     await createOrder({ productId: "product-1" });
 
     const orderId = createMcpOrderMock.mock.calls[0]?.[0] as string;
-    expect(pendingLightningPayments.get(orderId)).toEqual({
-      quote: "quote-7",
-      mintUrl: "https://mint.example.com",
-      amount: 1000,
+    expect(saveMcpLightningPaymentMock).toHaveBeenCalledWith({
       orderId,
+      quoteId: "quote-7",
+      mintUrl: "https://mint.example.com",
+      amountSats: 1000,
+      productAddress: `30402:${SELLER_PUBKEY}:listing-1`,
+      selectedSpecs: undefined,
     });
+  });
+
+  it("registers the buyer and seller before creating the invoice", async () => {
+    withPricedProduct();
+
+    await createOrder({ productId: "product-1" });
+
+    const orderId = createMcpOrderMock.mock.calls[0]?.[0] as string;
+    expect(registerOrderParticipantsMock).toHaveBeenCalledWith({
+      orderId,
+      buyerPubkey: BUYER_PUBKEY,
+      sellerPubkey: SELLER_PUBKEY,
+      productAddress: `30402:${SELLER_PUBKEY}:listing-1`,
+    });
+    expect(
+      registerOrderParticipantsMock.mock.invocationCallOrder[0]
+    ).toBeLessThan(
+      walletCreateMintQuoteBolt11Mock.mock.invocationCallOrder[0]!
+    );
+  });
+
+  it("refuses sellers with dispute escrow before creating an invoice", async () => {
+    withPricedProduct();
+    fetchAllProfilesFromDbMock.mockResolvedValue([
+      {
+        pubkey: SELLER_PUBKEY,
+        kind: 0,
+        content: JSON.stringify({
+          p2pk: { enabled: true, pubkey: "f".repeat(64), refundDelayDays: 7 },
+        }),
+      },
+    ]);
+
+    const res = await createOrder({ productId: "product-1" });
+
+    expect(res.statusCode).toBe(400);
+    expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    expect(createMcpOrderMock).not.toHaveBeenCalled();
+  });
+
+  it("marks the order failed and returns 500 when the quote cannot be saved", async () => {
+    withPricedProduct();
+    saveMcpLightningPaymentMock.mockRejectedValueOnce(new Error("db down"));
+
+    const res = await createOrder({ productId: "product-1" });
+
+    const orderId = createMcpOrderMock.mock.calls[0]?.[0] as string;
+    expect(res.statusCode).toBe(500);
+    expect(updateMcpOrderPaymentMock).toHaveBeenCalledWith(
+      orderId,
+      `failed_${orderId}`,
+      "failed"
+    );
   });
 
   it("returns 402 payment_required with the bolt11 invoice, quoteId, amount, mintUrl, and a ~10-minute expiresAt", async () => {
@@ -1181,7 +1473,7 @@ describe("handleCashuPayment", () => {
       ["price", "1000", "sats"],
     ]
   ) {
-    fetchAllProductsFromDbMock.mockResolvedValue([
+    listingRowsMock.mockResolvedValue([
       makeProductEvent(tags, { pubkey: SELLER_PUBKEY }),
     ]);
   }

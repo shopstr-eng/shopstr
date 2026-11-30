@@ -28,6 +28,7 @@ import {
   Proof,
 } from "@cashu/cashu-ts";
 import { sumProofAmounts } from "@/utils/cashu/proof-amount";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 import {
   NostrContext,
   SignerContext,
@@ -103,7 +104,7 @@ const ReceiveButton = () => {
     handleToggleReceiveModal();
     storage.setJson(STORAGE_KEYS.HISTORY, [
       {
-        type: 1,
+        type: TRANSACTION_TYPES.RECEIVE,
         amount: transactionAmount,
         date: Math.floor(Date.now() / 1000),
       },
