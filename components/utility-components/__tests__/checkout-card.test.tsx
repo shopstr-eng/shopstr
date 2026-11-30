@@ -308,6 +308,31 @@ describe("discount code — handleApplyDiscount / handleRemoveDiscount", () => {
     expect(props.monetaryInfo.discountPercentage).toBe(20);
   });
 
+  it.each([
+    // 20% of 1000 sats
+    ["SATS", 1000, 20, 800, "You save 200 SATS"],
+    // 10% off 999 sats leaves 899.1, which is charged as 900
+    ["SATS", 999, 10, 900, "You save 99 SATS"],
+    ["USD", 100, 10, 90, "You save 10 USD"],
+  ])(
+    "shows the saving for a %s listing priced %d at %d%% off",
+    async (currency, price, percent, shownPrice, message) => {
+      renderCheckoutCard({ price, currency });
+
+      fireEvent.change(screen.getByLabelText("Discount Code"), {
+        target: { value: "code" },
+      });
+      mockFetchJsonOnce({ valid: true, discount_percentage: percent });
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+      await screen.findByRole("button", { name: "Remove" });
+
+      expect(screen.getByText(/You save/)).toHaveTextContent(message);
+      expect(latestCallProps(mockDisplayCheckoutCost).monetaryInfo.price).toBe(
+        shownPrice
+      );
+    }
+  );
+
   it("shows discountError and leaves appliedDiscount at 0 when the API responds non-OK", async () => {
     renderCheckoutCard();
 

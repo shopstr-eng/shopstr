@@ -588,6 +588,24 @@ describe("discount/total display (currentPrice/appliedDiscount)", () => {
     expect(within(totalRow).getByText("800 SATS")).toBeInTheDocument();
   });
 
+  it("shows the whole-sat amounts that are charged", () => {
+    // 10% off 999 sats leaves 899.1, which is charged as 900.
+    renderProductInvoiceCard(makeDigitalProduct({ price: 899.1 }), {
+      originalPrice: 999,
+      discountPercentage: 10,
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Online order|Digital|Contact/i })
+    );
+
+    const totalRow = screen.getByText("Total:").closest("div")!;
+    expect(within(totalRow).getByText("900 SATS")).toBeInTheDocument();
+    expect(
+      screen.getByText("Discounted price:").closest("div")
+    ).toHaveTextContent("900 SATS");
+    expect(screen.queryByText(/899\.1|99\.9/)).not.toBeInTheDocument();
+  });
+
   it("uses the originalPrice prop over productData.price when both are present", () => {
     renderProductInvoiceCard(
       { price: 500, totalCost: 500 },

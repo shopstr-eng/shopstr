@@ -101,6 +101,10 @@ import { NostrWebLNProvider } from "@getalby/sdk";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import type { ListingPricingResult } from "@/utils/payments/listing-pricing";
 import { formatWithCommas } from "./utility-components/display-monetary-info";
+import {
+  toDisplayAmount,
+  toDisplaySavings,
+} from "@/utils/payments/display-amounts";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import SignInModal from "./sign-in/SignInModal";
 import currencySelection from "../public/currencySelection.json";
@@ -2131,7 +2135,12 @@ export default function ProductInvoiceCard({
   };
 
   const formattedTotalCost = formatWithCommas(
-    formType === "shipping" ? productData.totalCost : (productData.price ?? 0),
+    toDisplayAmount(
+      formType === "shipping"
+        ? productData.totalCost
+        : (productData.price ?? 0),
+      productData.currency
+    ),
     productData.currency
   );
 
@@ -2701,7 +2710,11 @@ export default function ProductInvoiceCard({
                           <span>
                             -
                             {formatWithCommas(
-                              discountAmount,
+                              toDisplaySavings(
+                                currentPrice,
+                                discountAmount,
+                                productData.currency
+                              ),
                               productData.currency
                             )}
                           </span>
@@ -2710,7 +2723,10 @@ export default function ProductInvoiceCard({
                           <span className="ml-2">Discounted price:</span>
                           <span>
                             {formatWithCommas(
-                              discountedPrice,
+                              toDisplayAmount(
+                                discountedPrice,
+                                productData.currency
+                              ),
                               productData.currency
                             )}
                           </span>
@@ -2740,7 +2756,10 @@ export default function ProductInvoiceCard({
                   <div className="flex justify-between border-t pt-2 font-semibold">
                     <span>Total:</span>
                     <span>
-                      {formatWithCommas(discountedTotal, productData.currency)}
+                      {formatWithCommas(
+                        toDisplayAmount(discountedTotal, productData.currency),
+                        productData.currency
+                      )}
                     </span>
                   </div>
                 </div>
@@ -2920,7 +2939,11 @@ export default function ProductInvoiceCard({
                         <span>
                           -
                           {formatWithCommas(
-                            discountAmount,
+                            toDisplaySavings(
+                              currentPrice,
+                              discountAmount,
+                              productData.currency
+                            ),
                             productData.currency
                           )}
                         </span>
@@ -2929,7 +2952,10 @@ export default function ProductInvoiceCard({
                         <span className="ml-2">Discounted price:</span>
                         <span>
                           {formatWithCommas(
-                            discountedPrice,
+                            toDisplayAmount(
+                              discountedPrice,
+                              productData.currency
+                            ),
                             productData.currency
                           )}
                         </span>
@@ -2958,7 +2984,10 @@ export default function ProductInvoiceCard({
                 <div className="flex justify-between border-t pt-2 font-semibold">
                   <span>Total:</span>
                   <span>
-                    {formatWithCommas(discountedTotal, productData.currency)}
+                    {formatWithCommas(
+                      toDisplayAmount(discountedTotal, productData.currency),
+                      productData.currency
+                    )}
                   </span>
                 </div>
               </div>
