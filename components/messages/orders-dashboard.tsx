@@ -57,6 +57,10 @@ import ReviewStars from "@/components/utility-components/review-stars";
 import ReviewFormModal from "./review-form-modal";
 import { createNip98AuthorizationHeader } from "@/utils/nostr/nip98-auth";
 import {
+  MAX_ORDER_ID_LENGTH,
+  MAX_ORDER_IDS_PER_REQUEST,
+} from "@/utils/orders/order-id-list";
+import {
   fetchOrderParticipants,
   type TrustedOrderParticipants,
 } from "@/utils/db/order-participants-client";
@@ -330,29 +334,47 @@ const OrdersDashboard = ({
         }
       }
 
-      if (orderIdSet.size > 0 && signer) {
-        try {
-          const body = JSON.stringify({ orderIds: Array.from(orderIdSet) });
-          const authHeader = await createNip98AuthorizationHeader(
-            signer,
-            `${window.location.origin}/api/db/get-order-statuses`,
-            "POST",
-            body
-          );
-          const response = await fetch("/api/db/get-order-statuses", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: authHeader,
-            },
-            body,
-          });
-          if (response.ok) {
-            const data = await response.json();
-            setCachedStatuses(data.statuses || {});
+      // Statuses are saved under order and message ids only. The lookup keys
+      // also include a local grouping key, whose NUL separator the database
+      // rejects, and one rejected id fails the whole request.
+      const orderIds = Array.from(orderIdSet).filter(
+        (id) => !id.includes("\0") && id.length <= MAX_ORDER_ID_LENGTH
+      );
+
+      if (orderIds.length > 0 && signer) {
+        const url = `${window.location.origin}/api/db/get-order-statuses`;
+        const loaded: Record<string, string> = {};
+
+        for (let i = 0; i < orderIds.length; i += MAX_ORDER_IDS_PER_REQUEST) {
+          try {
+            const body = JSON.stringify({
+              orderIds: orderIds.slice(i, i + MAX_ORDER_IDS_PER_REQUEST),
+            });
+            const authHeader = await createNip98AuthorizationHeader(
+              signer,
+              url,
+              "POST",
+              body
+            );
+            const response = await fetch("/api/db/get-order-statuses", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: authHeader,
+              },
+              body,
+            });
+            if (response.ok) {
+              const data = await response.json();
+              Object.assign(loaded, data.statuses);
+            }
+          } catch (err) {
+            console.error("Failed to load cached statuses:", err);
           }
-        } catch (err) {
-          console.error("Failed to load cached statuses:", err);
+        }
+
+        if (Object.keys(loaded).length > 0) {
+          setCachedStatuses((previous) => ({ ...previous, ...loaded }));
         }
       }
     }

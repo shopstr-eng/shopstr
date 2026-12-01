@@ -12,6 +12,10 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import type { NostrMessageEvent } from "@/utils/types/types";
+import {
+  MAX_ORDER_IDS_PER_REQUEST,
+  parseOrderIdList,
+} from "@/utils/orders/order-id-list";
 
 const fetchOrderParticipantsMock = jest.fn();
 
@@ -279,6 +283,71 @@ describe("OrdersDashboard status trust", () => {
         expect.objectContaining({ orderId: ORDER_ID, status: "shipped" })
       )
     );
+  });
+
+  describe("saved statuses", () => {
+    // Answers like the endpoint: the real id validation, and no NUL
+    // characters, which the database rejects.
+    function mockStatusEndpoint(saved: Record<string, string>) {
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+        if (url !== "/api/db/get-order-statuses") {
+          return { ok: true, status: 200, json: async () => ({}) };
+        }
+
+        const parsed = parseOrderIdList(JSON.parse(String(init.body)).orderIds);
+        if (!parsed.ok || parsed.orderIds.some((id) => id.includes("\0"))) {
+          const status = parsed.ok ? 500 : parsed.status;
+          return { ok: false, status, json: async () => ({}) };
+        }
+
+        const statuses = Object.fromEntries(
+          parsed.orderIds.flatMap((id) => (saved[id] ? [[id, saved[id]]] : []))
+        );
+        return { ok: true, status: 200, json: async () => ({ statuses }) };
+      });
+    }
+
+    function requestedIds(): string[][] {
+      return fetchMock.mock.calls
+        .filter(([url]) => url === "/api/db/get-order-statuses")
+        .map(([, init]) => JSON.parse(init.body).orderIds);
+    }
+
+    // A receipt as checkout sends it, with the tags that form a grouping key.
+    function receipt(address: string): NostrMessageEvent {
+      const message = orderMessage(ALICE, { subject: "order-receipt" });
+      message.tags.push(["amount", "2100"], ["address", address]);
+      return message;
+    }
+
+    it.each([
+      ["a short", "1 Main St"],
+      ["a long", "Jane Doe, 1 Main Street, Springfield, IL, 62701, US"],
+    ])("shows them for an order with %s address", async (_, address) => {
+      mockStatusEndpoint({ [ORDER_ID]: "shipped" });
+      const message = receipt(address);
+      renderDashboard(BOB, [message]);
+
+      expect(await screen.findByText("shipped")).toBeInTheDocument();
+      expect(requestedIds()[0]).toEqual([ORDER_ID, message.id]);
+    });
+
+    it("asks in batches the endpoint accepts", async () => {
+      mockStatusEndpoint({ [ORDER_ID]: "shipped" });
+      const messages = Array.from({ length: MAX_ORDER_IDS_PER_REQUEST }, () =>
+        receipt("1 Main St")
+      );
+      renderDashboard(BOB, messages);
+
+      expect(await screen.findByText("shipped")).toBeInTheDocument();
+      // The order id and one id per message.
+      const batches = requestedIds().slice(0, 2);
+      expect(batches.map((ids) => ids.length)).toEqual([
+        MAX_ORDER_IDS_PER_REQUEST,
+        1,
+      ]);
+      expect(new Set(batches.flat()).size).toBe(MAX_ORDER_IDS_PER_REQUEST + 1);
+    });
   });
 
   it("ignores status changes when participants are unresolved", async () => {
