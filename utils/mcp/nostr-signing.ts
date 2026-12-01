@@ -158,19 +158,26 @@ export class McpRelayManager {
   }
 }
 
+/** What happened to an event on the relay side. */
+export type RelayDelivery = {
+  relayDelivered: boolean;
+  queuedForRetry: boolean;
+};
+
 /**
  * Adds an event to its owner's retry queue, which the web app republishes from.
- * Never throws: the event is already saved in the database.
+ * Returns whether it was queued. Never throws: the event is already saved in
+ * the database.
  */
 export async function queueFailedRelayPublish(
   event: NostrEvent,
   ownerPubkey: string,
   relays: string[]
-): Promise<void> {
+): Promise<boolean> {
   try {
     const { trackFailedRelayPublishRecord } =
       await import("@/utils/db/db-service");
-    await trackFailedRelayPublishRecord({
+    return await trackFailedRelayPublishRecord({
       eventId: event.id,
       ownerPubkey,
       event,
@@ -178,6 +185,7 @@ export async function queueFailedRelayPublish(
     });
   } catch (error) {
     console.error("Failed to track failed relay publish:", error);
+    return false;
   }
 }
 

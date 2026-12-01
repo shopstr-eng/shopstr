@@ -1245,7 +1245,7 @@ describe("registerWriteTools — (community & messaging)", () => {
         } as any;
       });
 
-    mockRelayManagerMethods.publish.mockResolvedValue(undefined);
+    mockRelayManagerMethods.publish.mockResolvedValue(1);
     mockRelayManagerMethods.close.mockReturnValue(undefined);
     mockRelayManagerMethods.getRelayUrls.mockReturnValue([]);
 
@@ -1557,6 +1557,7 @@ describe("registerWriteTools — (community & messaging)", () => {
       });
 
       expect(result.isError).toBeFalsy();
+      expect(textPayload(result).relayDelivered).toBe(false);
       expect(queueFailedRelayPublish).toHaveBeenCalledTimes(2);
       for (const [, ownerPubkey] of (queueFailedRelayPublish as jest.Mock).mock
         .calls) {
@@ -1654,6 +1655,28 @@ describe("registerWriteTools — (community & messaging)", () => {
       expect(payload.orderUpdated).toBe(true);
       expect(payload.addressChangeMessageSent).toBe(true);
       expect(payload.newAddress).toBe("456 New St");
+    });
+
+    it("does not report the address message as sent when no relay accepts it", async () => {
+      jest
+        .mocked(updateMcpOrderAddress)
+        .mockResolvedValueOnce(mockMcpOrder() as any);
+      mockRelayManagerMethods.publish.mockResolvedValueOnce(0);
+      jest.mocked(queueFailedRelayPublish).mockResolvedValueOnce(true);
+      const tool = getCallback();
+
+      const result = await tool({
+        orderId: "order-1",
+        sellerPubkey: "seller-pubkey",
+        newAddress: "456 New St",
+      });
+
+      expect(textPayload(result)).toMatchObject({
+        orderUpdated: true,
+        addressChangeMessageSent: false,
+        relayDelivered: false,
+        queuedForRetry: true,
+      });
     });
 
     it("closes the relay manager in finally even when publish rejects", async () => {
@@ -2014,6 +2037,43 @@ describe("registerWriteTools — (community & messaging)", () => {
       expect(textPayload(withMessage).notificationSent).toBe(true);
       expect(createGiftWrapEvent).toHaveBeenCalledTimes(1);
     });
+
+    it.each([
+      [true, "It is queued for retry."],
+      [false, "It could not be queued for retry."],
+    ])(
+      "reports an undelivered notification apart from the order update (queued: %s)",
+      async (queued, warning) => {
+        const order = mockMcpOrder({
+          seller_pubkey: TEST_PUBKEY,
+          buyer_pubkey: "actual-buyer",
+        });
+        jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
+        jest.mocked(updateMcpOrderStatus).mockResolvedValueOnce({
+          ...order,
+          order_status: "confirmed",
+        } as any);
+        mockRelayManagerMethods.publish.mockResolvedValueOnce(0);
+        jest.mocked(queueFailedRelayPublish).mockResolvedValueOnce(queued);
+        const tool = getCallback();
+
+        const result = await tool({
+          orderId: "order-1",
+          status: "confirmed",
+          buyerPubkey: "actual-buyer",
+          message: "Your order is confirmed!",
+        });
+
+        const payload = textPayload(result);
+        expect(payload).toMatchObject({
+          orderUpdated: true,
+          notificationSent: false,
+          relayDelivered: false,
+          queuedForRetry: queued,
+        });
+        expect(payload.warning).toContain(warning);
+      }
+    );
 
     it("reports notificationSent=false without failing the whole call when the DM send throws", async () => {
       const order = mockMcpOrder({

@@ -269,6 +269,7 @@ describe("/api/arbiter/rule", () => {
       expect.objectContaining({
         senderPrivkeyHexOrNsec: "arbiter-nostr-privkey",
         recipientPubkey: "seller-nostr-pubkey",
+        retryOwnerPubkey: "seller-nostr-pubkey",
         waitForRelayPublish: false,
         payload: {
           type: "escrow-arbiter-sig",

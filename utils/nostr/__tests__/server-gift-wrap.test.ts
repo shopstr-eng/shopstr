@@ -8,8 +8,11 @@ jest.mock("@/utils/db/db-service", () => ({
   cacheEventStrict: (...args: unknown[]) => cacheEventStrictMock(...args),
 }));
 
+const queueMock = jest.fn();
+
 jest.mock("@/utils/mcp/nostr-signing", () => ({
   McpRelayManager: jest.fn(),
+  queueFailedRelayPublish: (...args: unknown[]) => queueMock(...args),
 }));
 
 import { getPublicKey, nip44, verifyEvent } from "nostr-tools";
@@ -111,6 +114,38 @@ describe("sendServerGiftWrappedDm", () => {
       ["order", "order-1"],
     ]);
   });
+
+  it.each([
+    [0, 1],
+    [1, 0],
+  ])(
+    "with %i accepting relays, queues the DM for the retry owner %i times",
+    async (accepted, queued) => {
+      jest.spyOn(console, "warn").mockImplementation(() => {});
+      const relayManager = {
+        publish: jest.fn().mockResolvedValue(accepted),
+        getRelayUrls: () => ["wss://nos.lol"],
+        close: jest.fn(),
+      } as any;
+
+      await sendServerGiftWrappedDm({
+        senderPrivkeyHexOrNsec: SENDER_PRIVKEY,
+        recipientPubkey: RECIPIENT_PUBKEY,
+        content: "payment",
+        relayManager,
+        retryOwnerPubkey: "buyer-pubkey",
+      });
+
+      expect(queueMock).toHaveBeenCalledTimes(queued);
+      if (queued) {
+        expect(queueMock).toHaveBeenCalledWith(
+          cacheEventStrictMock.mock.calls[0]![0],
+          "buyer-pubkey",
+          ["wss://nos.lol"]
+        );
+      }
+    }
+  );
 
   it("does not report delivery or publish when durable caching fails", async () => {
     const relayManager = {
