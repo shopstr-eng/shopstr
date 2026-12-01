@@ -145,6 +145,17 @@ import {
 
 const CART_SHIPPING_CONVERSION_CONCURRENCY = 6;
 
+function removeCartItems(productIds: string[]) {
+  const idsToRemove = new Set(productIds);
+  const cart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, [], {
+    validate: Array.isArray,
+  });
+  const remainingItems = cart.filter((item) => !idsToRemove.has(item?.id));
+  if (remainingItems.length !== cart.length) {
+    storage.setJson(STORAGE_KEYS.CART, remainingItems);
+  }
+}
+
 export default function CartInvoiceCard({
   products,
   quantities,
@@ -1301,6 +1312,7 @@ export default function CartInvoiceCard({
     serverBreakdown: { [productId: string]: number },
     paymentMintUrl: string
   ) {
+    const checkoutProductIds = Object.keys(serverBreakdown);
     let retryCount = 0;
     const maxRetries = 30; // Maximum 30 retries (about 1 minute)
 
@@ -1400,7 +1412,7 @@ export default function CartInvoiceCard({
                   "seller payment hand-off"
                 );
                 markMintQuoteClaimed(hash);
-                storage.setJson(STORAGE_KEYS.CART, []);
+                removeCartItems(checkoutProductIds);
                 setPaymentConfirmed(true);
                 setInvoiceIsPaid(true);
                 setQrCodeUrl(null);
@@ -1453,7 +1465,7 @@ export default function CartInvoiceCard({
                 lastErrorMessage:
                   "Mint reports quote ISSUED before local claim recorded proofs",
               });
-              storage.setJson(STORAGE_KEYS.CART, []);
+              removeCartItems(checkoutProductIds);
               setPaymentConfirmed(true);
               setQrCodeUrl(null);
               setFailureText(
@@ -1476,7 +1488,7 @@ export default function CartInvoiceCard({
             status: "failed_terminal",
             lastErrorMessage: "Quote ISSUED before local claim recorded proofs",
           });
-          storage.setJson(STORAGE_KEYS.CART, []);
+          removeCartItems(checkoutProductIds);
           setPaymentConfirmed(true);
           setQrCodeUrl(null);
           setFailureText(
@@ -2201,7 +2213,7 @@ export default function CartInvoiceCard({
         serverAmount.toString(),
         deletedEventIds
       );
-      storage.setJson(STORAGE_KEYS.CART, []);
+      removeCartItems(Object.keys(cartQuote.breakdown));
       setOrderConfirmed(true);
       setPaymentConfirmed(true);
       setCashuPaymentSent(true);
@@ -3244,16 +3256,7 @@ export default function CartInvoiceCard({
                 <HodlCartCheckout
                   key={userPubkey}
                   items={hodlItems}
-                  onFunded={(id) => {
-                    const saved = storage.getJson<ProductData[]>(
-                      STORAGE_KEYS.CART,
-                      []
-                    );
-                    storage.setJson(
-                      STORAGE_KEYS.CART,
-                      saved.filter((p) => p.id !== id)
-                    );
-                  }}
+                  onFunded={(id) => removeCartItems([id])}
                   onClose={() => {
                     window.location.assign("/cart");
                   }}
