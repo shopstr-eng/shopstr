@@ -8,31 +8,31 @@ Nostr helpers, parser logic, API handlers, and Cashu wallet flows.
 ```bash
 npm test
 npm test -- --watch
-npm test -- --testPathPattern=<pattern>
+npm test -- --testPathPatterns=<pattern>
 npm run test:ci
 npm run test:coverage
 ```
 
-- `npm test` runs the suite in the default local mode with watch enabled.
+- `npm test` runs the whole suite once.
 - `npm test -- --watch` enables file change detection for continuous testing during development.
-- `npm test -- --testPathPattern=nostr-helper` runs tests matching a file pattern (e.g., Nostr tests).
+- `npm test -- --testPathPatterns=nostr-helper` runs tests matching a file pattern (e.g., Nostr tests).
 - `npm run test:ci` runs Jest serially for deterministic CI output (no watch mode).
 - `npm run test:coverage` runs the CI suite with coverage collection and thresholds from `jest.config.cjs`.
 
 ## CI Enforcement
 
-Pull requests to `main` run `.github/workflows/test.yml`. The workflow installs
-dependencies with `npm ci` on Node 22, runs `npm run test:coverage`, and fails
-the PR when either tests or coverage thresholds fail.
+Pull requests to `main`, and pushes to it, run `.github/workflows/test.yml` on
+Node 22. Its jobs:
 
-The coverage threshold currently focuses on the high-risk modules called out for
-CI hardening:
+- run `npm run test:coverage`, which fails when a test or a coverage threshold
+  fails;
+- run `npm run test:integration` against a real PostgreSQL container;
+- build and test the standalone MCP package in `packages/shopstr-mcp`;
+- run `npm audit --audit-level=high` on the root and MCP lockfiles.
 
-- `utils/nostr/nostr-helper-functions.ts`
-- `utils/nostr/fetch-service.ts`
-- `utils/db/cache-event-policy.ts`
-- `utils/parsers/product-parser-functions.ts`
-- `utils/parsers/product-tag-helpers.ts`
+Coverage is collected from `utils/`, `components/`, `pages/` and `mcp/`. The
+thresholds in `jest.config.cjs` apply to the total across those files: 20% of
+lines and statements, 10% of branches and functions.
 
 Raise the threshold as coverage grows. New tests for Nostr order messaging,
 Cashu wallet reconciliation, cache policy, and NIP-99 parsing should prefer

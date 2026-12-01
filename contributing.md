@@ -91,12 +91,10 @@ This application requires a PostgreSQL database. You can run it locally using Do
    docker compose up -d
    ```
 
-2. Create a `.env` file in the root directory. If the repository includes an environment template, copy whichever template file exists:
+2. Create a `.env` file in the root directory by copying the template:
 
    ```bash
    cp .env.example .env
-   # or, in some setups:
-   cp env.example .env
    ```
 
    Or create it manually with:
@@ -232,9 +230,8 @@ git commit --no-verify -m "your commit message"
 
 ## Testing
 
-Jest CI runs on every PR with coverage thresholds for the high-risk modules
-called out in `TESTING.md`, including Nostr helpers, fetch/cache behavior,
-cache policy, and parser logic.
+Jest CI runs on every PR and enforces the coverage thresholds described in
+`TESTING.md`.
 
 To find and run tests near what you changed:
 
@@ -263,8 +260,7 @@ npm test -- --coverage
 - Place test files next to the components they test or in a `__tests__` directory
 - Use descriptive test names
 - Follow existing test patterns
-- See `TESTING.md` for CI coverage expectations and the high-risk modules that
-  currently define the enforced threshold.
+- See `TESTING.md` for what CI runs and the coverage it expects.
 
 ## Creating a Pull Request
 
@@ -304,7 +300,7 @@ docker run -p 3000:3000 shopstr
 
 ### 3. Docker Compose (Optional)
 
-If you need to set up additional services, you can create a `docker-compose.yml` file for your local development needs.
+The repository's `docker-compose.yml` starts the PostgreSQL database used for local development (see [Database Setup](#3-database-setup)). It does not start the app.
 
 ---
 
