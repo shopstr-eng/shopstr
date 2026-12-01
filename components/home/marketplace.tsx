@@ -57,7 +57,7 @@ import {
   isNpub,
 } from "@/utils/url-slugs";
 import { useDebounce } from "@/utils/hooks/useDebounce";
-import { ratingLabel } from "@/utils/parsers/product-reviews";
+import { isThumbUp, ratingLabel } from "@/utils/parsers/product-reviews";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
 import {
   getProfileReportSignal,
@@ -398,11 +398,13 @@ function MarketplacePage({
                               <Chip
                                 key={index}
                                 className={`text-light-text dark:text-dark-text ${
-                                  value === "1" ? "bg-green-500" : "bg-red-500"
+                                  isThumbUp(Number(value))
+                                    ? "bg-green-500"
+                                    : "bg-red-500"
                                 }`}
                               >
                                 {`${ratingLabel(category)}: ${
-                                  value === "1" ? "👍" : "👎"
+                                  isThumbUp(Number(value)) ? "👍" : "👎"
                                 }`}
                               </Chip>
                             );

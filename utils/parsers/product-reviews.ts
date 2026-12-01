@@ -50,6 +50,10 @@ export const ratingLabel = (category: string): string =>
 
 export type ThumbChoice = "up" | "down";
 
+// Which thumb a stored rating (0 to 1) is shown as. Shopstr's own form only
+// publishes 0 or 1, but other clients may send values in between.
+export const isThumbUp = (rating: number): boolean => rating >= 0.5;
+
 export type ProductAddress = {
   kind: string;
   merchantPubkey: string;

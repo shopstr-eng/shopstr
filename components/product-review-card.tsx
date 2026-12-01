@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Chip } from "@heroui/react";
 import { ChatBubbleLeftIcon } from "@heroicons/react/24/outline";
 import { ProfileWithDropdown } from "@/components/utility-components/profile/profile-dropdown";
-import { ProductReview, ratingLabel } from "@/utils/parsers/product-reviews";
+import {
+  isThumbUp,
+  ProductReview,
+  ratingLabel,
+} from "@/utils/parsers/product-reviews";
 import type { ReviewReply as ReviewReplyData } from "@/utils/parsers/review-replies";
 import type { NostrEvent } from "@/utils/types/types";
 import VerifiedPurchaseBadge from "./verified-purchase-badge";
@@ -91,11 +95,11 @@ export default function ProductReviewCard({
                 key={category}
                 size="sm"
                 variant="flat"
-                color={value === 1 ? "success" : "danger"}
+                color={isThumbUp(value) ? "success" : "danger"}
                 className="h-auto max-w-full"
                 classNames={{ content: "break-words whitespace-normal" }}
               >
-                {`${ratingLabel(category)} ${value === 1 ? "👍" : "👎"}`}
+                {`${ratingLabel(category)} ${isThumbUp(value) ? "👍" : "👎"}`}
               </Chip>
             ))}
           </div>
