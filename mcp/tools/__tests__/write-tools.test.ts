@@ -23,6 +23,7 @@ import {
   payInvoiceFromAgentWallet,
   receiveAgentCashuToken,
 } from "@/utils/mcp/agent-cashu-wallet";
+import { queueFailedRelayPublish } from "@/utils/mcp/nostr-signing";
 import { registerWriteTools } from "@/mcp/tools/write-tools";
 import { fetchProductByIdFromDb } from "@/utils/db/db-service";
 
@@ -39,6 +40,7 @@ const mockRelayManagerMethods = {
 jest.mock("@/utils/mcp/nostr-signing", () => ({
   signAndPublishEvent: jest.fn(),
   McpRelayManager: jest.fn().mockImplementation(() => mockRelayManagerMethods),
+  queueFailedRelayPublish: jest.fn(),
 }));
 
 jest.mock("@/utils/db/db-service", () => ({
@@ -1541,6 +1543,25 @@ describe("registerWriteTools — (community & messaging)", () => {
         expect.objectContaining({ signer: mockSigner })
       );
       expect(mockRelayManagerMethods.publish).toHaveBeenCalledTimes(2);
+    });
+
+    it("queues each wrap under the sender when no relay accepts it", async () => {
+      mockRelayManagerMethods.publish
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(0);
+      const tool = getCallback();
+
+      const result = await tool({
+        recipientPubkey: "recipient-pubkey",
+        message: "Hi",
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(queueFailedRelayPublish).toHaveBeenCalledTimes(2);
+      for (const [, ownerPubkey] of (queueFailedRelayPublish as jest.Mock).mock
+        .calls) {
+        expect(ownerPubkey).toBe(mockSigner.getPubKey());
+      }
     });
 
     it("closes the relay manager in finally even when publish rejects, and surfaces an error response", async () => {

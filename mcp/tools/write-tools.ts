@@ -3,9 +3,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   McpNostrSigner,
   McpRelayManager,
+  queueFailedRelayPublish,
   signAndPublishEvent,
 } from "@/utils/mcp/nostr-signing";
 import { ApiKeyRecord, getAgentSigner } from "@/utils/mcp/auth";
+import { NostrEvent } from "@/utils/types/types";
 import { EventTemplate, getEventHash } from "nostr-tools";
 import {
   cacheEvent,
@@ -131,6 +133,21 @@ async function getSigner(apiKey: ApiKeyRecord): Promise<McpNostrSigner | null> {
   const result = await getAgentSigner(apiKey);
   if (!result) return null;
   return result.signer as McpNostrSigner;
+}
+
+// Publishes an event and queues it for the owner when no relay accepts it.
+async function publishOrQueue(
+  relayManager: McpRelayManager,
+  event: NostrEvent,
+  ownerPubkey: string
+): Promise<void> {
+  if ((await relayManager.publish(event)) === 0) {
+    await queueFailedRelayPublish(
+      event,
+      ownerPubkey,
+      relayManager.getRelayUrls()
+    );
+  }
 }
 
 export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
@@ -1505,8 +1522,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         try {
           await cacheEvent(recipientWrap as any);
           await cacheEvent(senderWrap as any);
-          await relayManager.publish(recipientWrap as any);
-          await relayManager.publish(senderWrap as any);
+          await publishOrQueue(relayManager, recipientWrap, senderPubkey);
+          await publishOrQueue(relayManager, senderWrap, senderPubkey);
         } finally {
           relayManager.close();
         }
@@ -1606,7 +1623,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         try {
           await cacheEvent(sellerWrap as any);
-          await relayManager.publish(sellerWrap as any);
+          await publishOrQueue(relayManager, sellerWrap, senderPubkey);
         } finally {
           relayManager.close();
         }
@@ -1745,7 +1762,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         try {
           await cacheEvent(buyerWrap as any);
-          await relayManager.publish(buyerWrap as any);
+          await publishOrQueue(relayManager, buyerWrap, senderPubkey);
         } finally {
           relayManager.close();
         }
@@ -1966,7 +1983,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             const relayManager = new McpRelayManager(withBlastr(defaultRelays));
             try {
               await cacheEvent(wrapEvent as any);
-              await relayManager.publish(wrapEvent as any);
+              await publishOrQueue(relayManager, wrapEvent, senderPubkey);
               notificationSent = true;
             } finally {
               relayManager.close();
