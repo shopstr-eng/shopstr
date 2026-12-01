@@ -272,7 +272,8 @@ describe("MintButton Component", () => {
       () => {
         expect(screen.getByTestId("failure-modal")).toBeVisible();
       },
-      { timeout: 3000 }
+      // The two retries wait a random time of up to about 3s in total.
+      { timeout: 5000 }
     );
 
     expect(
