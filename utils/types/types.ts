@@ -225,6 +225,7 @@ export interface ProfileData {
   pubkey: string;
   content: {
     name?: string;
+    display_name?: string;
     picture?: string;
     about?: string;
     banner?: string;
@@ -240,9 +241,11 @@ export interface ProfileData {
       refundDelayDays?: number; // days; locktime unix set at checkout
       reclaimKeys?: string[]; // buyer reclaim after lock (optional)
     };
+    [key: string]: unknown;
   };
   created_at: number;
   badges?: Nip58ProfileBadge[];
+  nip05Verified?: boolean;
 }
 
 export const TRANSACTION_TYPES = {

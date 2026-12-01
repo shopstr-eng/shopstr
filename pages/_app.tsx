@@ -582,13 +582,14 @@ function Shopstr({ props }: { props: AppProps }) {
   };
 
   const editProfileContext = (
-    profileData: Map<string, any>,
+    profileData: Map<string, ProfileData | null>,
     isLoading: boolean
   ) => {
     setProfileContext((profileContext) => {
       const mergedProfileData = new Map(profileContext.profileData);
 
       profileData.forEach((incomingProfile, pubkey) => {
+        if (!incomingProfile) return;
         const existingProfile = mergedProfileData.get(pubkey);
         if (existingProfile && Array.isArray(incomingProfile?.badges)) {
           mergedProfileData.set(pubkey, {
