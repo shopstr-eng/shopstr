@@ -2359,7 +2359,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
     "Create a discount code for your shop. Codes are percentage-based and can have optional expiration dates.",
     {
       code: z.string().describe("Discount code string (e.g. 'SUMMER20')"),
-      discountPercentage: z.number().describe("Discount percentage (0-100)"),
+      discountPercentage: z
+        .number()
+        .gt(0)
+        .max(100)
+        .describe("Discount percentage, greater than 0 and at most 100"),
       expiration: z
         .number()
         .optional()
