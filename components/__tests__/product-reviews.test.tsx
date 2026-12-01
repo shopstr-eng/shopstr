@@ -187,6 +187,26 @@ describe("ProductReviews", () => {
     });
   });
 
+  // Other clients and the MCP publish_review tool can send values between
+  // 0 and 1, not only Shopstr's own 0 or 1.
+  it("shows a fractional rating on the side it leans to", () => {
+    renderReviews({
+      reviews: new Map([
+        [
+          "r1",
+          review({
+            thumb: "0.8",
+            traits: { quality: "0.5", value: "0.49" },
+          }),
+        ],
+      ]),
+    });
+
+    expect(screen.getByText("Overall 👍")).toBeInTheDocument();
+    expect(screen.getByText("Quality 👍")).toBeInTheDocument();
+    expect(screen.getByText("Value 👎")).toBeInTheDocument();
+  });
+
   it("shows the spinner while loading with no reviews yet", () => {
     renderReviews({ isLoading: true });
 
