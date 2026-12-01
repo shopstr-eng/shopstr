@@ -340,7 +340,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
                   quote: z.string(),
                   author: z.string(),
                   image: z.string().optional(),
-                  rating: z.number().optional(),
+                  rating: z
+                    .number()
+                    .int()
+                    .min(1)
+                    .max(5)
+                    .optional()
+                    .describe("Star rating from 1 to 5"),
                 })
               )
               .optional()
