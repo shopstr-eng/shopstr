@@ -5,7 +5,12 @@ import {
   makeProductData,
   renderWithCheckoutContext,
 } from "@/test-utils/checkout-test-helpers";
-import { PostListing } from "@/utils/nostr/nostr-helper-functions";
+import {
+  finalizeAndSendNostrEvent,
+  PostListing,
+} from "@/utils/nostr/nostr-helper-functions";
+import { parseTags } from "@/utils/parsers/product-parser-functions";
+import { requireAvailableListing } from "@/utils/payments/listing-pricing";
 import type { NostrEvent } from "@/utils/types/types";
 
 jest.mock("next/router", () => ({ useRouter: () => ({ push: jest.fn() }) }));
@@ -25,24 +30,54 @@ jest.mock("@heroui/react", () => {
     ),
     Input: ({
       label,
+      type,
       value,
       onChange,
       endContent,
+      errorMessage,
     }: ComponentProps<"input"> & {
       label: string;
       endContent?: ReactNode;
+      errorMessage?: string;
     }) => (
       <>
-        <input aria-label={label} value={value ?? ""} onChange={onChange} />
+        <input
+          aria-label={label}
+          type={type}
+          value={value ?? ""}
+          onChange={onChange}
+        />
         {endContent}
+        {errorMessage && <span role="alert">{errorMessage}</span>}
       </>
     ),
     Select: () => null,
     SelectSection: content,
     SelectItem: () => null,
-    Textarea: () => null,
+    Textarea: ({
+      label,
+      value,
+      onChange,
+    }: ComponentProps<"textarea"> & { label: string }) => (
+      <textarea aria-label={label} value={value ?? ""} onChange={onChange} />
+    ),
     Image: () => null,
-    Switch: () => null,
+    Switch: ({
+      "aria-label": label,
+      isSelected,
+      onValueChange,
+    }: {
+      "aria-label"?: string;
+      isSelected: boolean;
+      onValueChange: (selected: boolean) => void;
+    }) => (
+      <input
+        aria-label={label}
+        type="checkbox"
+        checked={isSelected}
+        onChange={(event) => onValueChange(event.target.checked)}
+      />
+    ),
   };
 });
 
@@ -63,6 +98,7 @@ jest.mock("../utility-components/file-uploader", () => ({
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   getStoredRelays: () => ["wss://relay.example"],
   PostListing: jest.fn(),
+  finalizeAndSendNostrEvent: jest.fn(),
 }));
 
 const previousEvent: NostrEvent = {
@@ -75,7 +111,7 @@ const previousEvent: NostrEvent = {
   sig: "sig",
 };
 
-async function saveEdit(event: NostrEvent, d?: string) {
+function renderEdit(event: NostrEvent, d?: string) {
   const handleDelete = jest.fn();
   const addNewlyCreatedProductEvent = jest.fn();
   const removeDeletedProductEvent = jest.fn();
@@ -90,6 +126,7 @@ async function saveEdit(event: NostrEvent, d?: string) {
         createdAt: event.created_at,
         categories: ["Art"],
         d,
+        quantity: parseTags(event)?.quantity,
         rawEvent: event,
       })}
       handleModalToggle={jest.fn()}
@@ -105,10 +142,35 @@ async function saveEdit(event: NostrEvent, d?: string) {
     }
   );
 
-  fireEvent.change(screen.getByRole("textbox", { name: "Price" }), {
+  return {
+    handleDelete,
+    removeDeletedProductEvent,
+    addNewlyCreatedProductEvent,
+    updatedEvent,
+  };
+}
+
+const submitEdit = () =>
+  fireEvent.click(screen.getByRole("button", { name: "Edit Product" }));
+
+const toggleAdditionalOptions = () =>
+  fireEvent.click(screen.getByRole("button", { name: /Additional options/ }));
+
+const quantityInput = () =>
+  screen.getByRole("spinbutton", { name: "Quantity" });
+
+async function saveEdit(event: NostrEvent, d?: string) {
+  const {
+    handleDelete,
+    removeDeletedProductEvent,
+    addNewlyCreatedProductEvent,
+    updatedEvent,
+  } = renderEdit(event, d);
+
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Price" }), {
     target: { value: "750" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Edit Product" }));
+  submitEdit();
 
   await waitFor(() =>
     expect(addNewlyCreatedProductEvent).toHaveBeenCalledWith(updatedEvent)
@@ -153,3 +215,95 @@ it.each([
     expect(jest.mocked(PostListing).mock.calls[0]?.[4]).toBeUndefined();
   }
 );
+
+it("keeps a listing sold out after a description edit", async () => {
+  renderEdit(
+    { ...previousEvent, tags: [...previousEvent.tags, ["quantity", "0"]] },
+    "my-listing"
+  );
+
+  fireEvent.change(screen.getByRole("textbox", { name: "Description" }), {
+    target: { value: "Updated description" },
+  });
+  submitEdit();
+
+  await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+  const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+  expect(tags).toEqual(
+    expect.arrayContaining([
+      ["d", "my-listing"],
+      ["summary", "Updated description"],
+      ["quantity", "0"],
+    ])
+  );
+  expect(() =>
+    requireAvailableListing(parseTags({ ...previousEvent, tags })!)
+  ).toThrow("Listing is sold out");
+});
+
+it.each([
+  { previous: undefined, entered: "0", expected: "0" },
+  { previous: "0", entered: "5", expected: "5" },
+  { previous: "5", entered: "", expected: undefined },
+])(
+  "saves the stock value $entered over $previous",
+  async ({ previous, entered, expected }) => {
+    renderEdit(
+      {
+        ...previousEvent,
+        tags:
+          previous === undefined
+            ? previousEvent.tags
+            : [...previousEvent.tags, ["quantity", previous]],
+      },
+      "my-listing"
+    );
+    toggleAdditionalOptions();
+
+    expect(quantityInput()).toHaveDisplayValue(previous ?? "");
+    fireEvent.change(quantityInput(), { target: { value: entered } });
+    toggleAdditionalOptions();
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+    expect(tags.find(([name]) => name === "quantity")).toEqual(
+      expected === undefined ? undefined : ["quantity", expected]
+    );
+  }
+);
+
+it.each(["-1", "1.5"])("rejects a quantity of %s", async (entered) => {
+  renderEdit(previousEvent, "my-listing");
+  toggleAdditionalOptions();
+  fireEvent.change(quantityInput(), { target: { value: entered } });
+  toggleAdditionalOptions();
+  submitEdit();
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Enter a whole number of 0 or more."
+  );
+  expect(PostListing).not.toHaveBeenCalled();
+});
+
+it("blocks flash sale publication while stock is zero", async () => {
+  renderEdit(
+    { ...previousEvent, tags: [...previousEvent.tags, ["quantity", "0"]] },
+    "my-listing"
+  );
+  const flashSale = screen.getByRole("checkbox", {
+    name: "Post as Flash Sale",
+  });
+  fireEvent.click(flashSale);
+  submitEdit();
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Turn off Flash Sale to save a listing with zero stock."
+  );
+  expect(PostListing).not.toHaveBeenCalled();
+  expect(finalizeAndSendNostrEvent).not.toHaveBeenCalled();
+
+  fireEvent.click(flashSale);
+  submitEdit();
+  await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+});
