@@ -1,4 +1,5 @@
 import { useEffect, useState, useContext } from "react";
+import Link from "next/link";
 import { useRouter } from "next/router";
 import {
   Button,
@@ -39,6 +40,10 @@ import {
   ProductPricingResult,
 } from "@/utils/cart-totals";
 import { normalizeStoredProductImages } from "@/utils/images";
+import {
+  refreshCartListings,
+  type CartListingUpdate,
+} from "@/utils/payments/cart-listing-updates";
 
 const CART_PRICE_CONVERSION_CONCURRENCY = 6;
 
@@ -133,6 +138,12 @@ export default function Component() {
     [key: string]: boolean;
   }>(Object.fromEntries(products.map((product) => [product.id, false])));
   const [isBeingPaid, setIsBeingPaid] = useState(false);
+  const [listingUpdates, setListingUpdates] = useState<CartListingUpdate[]>([]);
+  const [listingReview, setListingReview] = useState<
+    ReturnType<typeof refreshCartListings>["needsReview"]
+  >(new Map());
+  const [cartUpdateMessage, setCartUpdateMessage] = useState("");
+  const [isRepricingCart, setIsRepricingCart] = useState(false);
   const [sfSellerPubkey, setSfSellerPubkey] = useState("");
   const [sfShopSlug, setSfShopSlug] = useState("");
   const [excludedItemCount, setExcludedItemCount] = useState(0);
@@ -391,6 +402,7 @@ export default function Component() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchSatPrices = async () => {
       const prices: { [key: string]: number | null } = {};
       const shipping: { [key: string]: number } = {};
@@ -437,12 +449,18 @@ export default function Component() {
         }
       }
 
-      setSatPrices(prices);
-      setSubtotal(subtotalAmount);
-      setProductTotalsInSats(totals);
+      if (!cancelled) {
+        setSatPrices(prices);
+        setSubtotal(subtotalAmount);
+        setProductTotalsInSats(totals);
+        setIsRepricingCart(false);
+      }
     };
 
     fetchSatPrices();
+    return () => {
+      cancelled = true;
+    };
   }, [products, quantities, appliedDiscounts]);
 
   useEffect(() => {
@@ -457,6 +475,46 @@ export default function Component() {
 
   const toggleCheckout = () => {
     setIsBeingPaid(!isBeingPaid);
+  };
+
+  const saveCart = (fullCart: ProductData[]) => {
+    storage.setJson(STORAGE_KEYS.CART, fullCart);
+    const visibleCart = sfSellerPubkey
+      ? fullCart.filter((product) => product.pubkey === sfSellerPubkey)
+      : fullCart;
+    setProducts(visibleCart);
+    setExcludedItemCount(fullCart.length - visibleCart.length);
+  };
+
+  const handleListingsChanged = (updates: CartListingUpdate[]) => {
+    setListingUpdates(updates);
+    setCartUpdateMessage(
+      "A listing in your cart changed. Review the updates before paying."
+    );
+    setIsBeingPaid(false);
+  };
+
+  const handleReviewListingUpdates = () => {
+    try {
+      const storedCart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
+      const refreshed = refreshCartListings(
+        storedCart,
+        listingUpdates,
+        quantities
+      );
+      saveCart(refreshed.products);
+      setQuantities(refreshed.quantities);
+      setListingReview(refreshed.needsReview);
+      setListingUpdates([]);
+      setIsRepricingCart(true);
+      setCartUpdateMessage(
+        refreshed.needsReview.size
+          ? "Check the items marked below before continuing."
+          : "Cart updated. Review the new details before paying."
+      );
+    } catch {
+      setCartUpdateMessage("Could not update your cart. Please try again.");
+    }
   };
 
   const handleQuantityChange = (id: string, newQuantity: number) => {
@@ -479,12 +537,35 @@ export default function Component() {
   const handleRemoveFromCart = (productId: string) => {
     const cartContent = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
     if (cartContent.length > 0) {
-      const updatedCart = cartContent.filter(
-        (obj: ProductData) => obj.id !== productId
+      saveCart(cartContent.filter((product) => product.id !== productId));
+      const remainingUpdates = listingUpdates.filter(
+        (update) => update.productId !== productId
       );
-      setProducts(updatedCart);
-      storage.setJson(STORAGE_KEYS.CART, updatedCart);
+      if (remainingUpdates.length !== listingUpdates.length) {
+        setListingUpdates(remainingUpdates);
+        if (!remainingUpdates.length) setCartUpdateMessage("");
+      }
+      if (listingReview.has(productId)) {
+        const remainingReview = new Map(listingReview);
+        remainingReview.delete(productId);
+        setListingReview(remainingReview);
+        if (!remainingReview.size) setCartUpdateMessage("");
+      }
     }
+  };
+
+  const renderListingReview = (productId: string) => {
+    const review = listingReview.get(productId);
+    return (
+      review && (
+        <p className="mt-2 text-sm">
+          {review.message}{" "}
+          <Link href={review.href} className="underline">
+            View updated listing
+          </Link>
+        </p>
+      )
+    );
   };
 
   const handleApplyDiscount = async (pubkey: string) => {
@@ -680,6 +761,16 @@ export default function Component() {
                   Shopping Cart
                 </h1>
               </div>
+              {cartUpdateMessage && (
+                <div className="mb-6 space-y-2 rounded-lg border border-yellow-500 p-4">
+                  <p role="status">{cartUpdateMessage}</p>
+                  {listingUpdates.length > 0 && (
+                    <Button onClick={handleReviewListingUpdates}>
+                      Review listing updates
+                    </Button>
+                  )}
+                </div>
+              )}
               {products.length > 0 ? (
                 <>
                   <div className="space-y-6">
@@ -775,6 +866,7 @@ export default function Component() {
                                     </div>
                                   )}
                                   {renderP2pkCartBadge(product.pubkey)}
+                                  {renderListingReview(product.id)}
                                 </div>
                               </div>
                               <div className="mt-4 flex md:mt-0 md:items-center">
@@ -938,6 +1030,11 @@ export default function Component() {
                     <Button
                       className={SHOPSTRBUTTONCLASSNAMES}
                       onClick={toggleCheckout}
+                      isDisabled={
+                        isRepricingCart ||
+                        listingUpdates.length > 0 ||
+                        listingReview.size > 0
+                      }
                       size="lg"
                     >
                       Proceed To Checkout
@@ -985,6 +1082,7 @@ export default function Component() {
                   shopProfiles={shopContext.shopData}
                   freeShippingThresholdsInSats={freeShippingThresholdsInSats}
                   onBackToCart={toggleCheckout}
+                  onListingsChanged={handleListingsChanged}
                   setInvoiceIsPaid={setInvoiceIsPaid}
                   setInvoiceGenerationFailed={setInvoiceGenerationFailed}
                   setCashuPaymentSent={setCashuPaymentSent}

@@ -138,6 +138,10 @@ import {
 } from "@/utils/cart-totals";
 import { mapWithConcurrency } from "@/utils/concurrency";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import {
+  CART_LISTINGS_CHANGED,
+  type CartListingUpdate,
+} from "@/utils/payments/cart-listing-updates";
 
 const CART_SHIPPING_CONVERSION_CONCURRENCY = 6;
 
@@ -152,6 +156,7 @@ export default function CartInvoiceCard({
   shopProfiles,
   freeShippingThresholdsInSats,
   onBackToCart,
+  onListingsChanged,
   setInvoiceIsPaid,
   setInvoiceGenerationFailed,
   setCashuPaymentSent,
@@ -167,6 +172,7 @@ export default function CartInvoiceCard({
   shopProfiles?: Map<string, ShopProfile>;
   freeShippingThresholdsInSats?: Record<string, number>;
   onBackToCart?: () => void;
+  onListingsChanged?: (updates: CartListingUpdate[]) => void;
   setInvoiceIsPaid: (invoiceIsPaid: boolean) => void;
   setInvoiceGenerationFailed: (invoiceGenerationFailed: boolean) => void;
   setCashuPaymentSent: (cashuPaymentSent: boolean) => void;
@@ -811,7 +817,7 @@ export default function CartInvoiceCard({
    */
   const requestCartQuote = async (
     priceOnly: boolean
-  ): Promise<CartMintQuoteResponse> => {
+  ): Promise<CartMintQuoteResponse | null> => {
     const response = await fetch("/api/cart/mint-quote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -836,6 +842,16 @@ export default function CartInvoiceCard({
 
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
+      if (
+        onListingsChanged &&
+        response.status === 409 &&
+        payload.code === CART_LISTINGS_CHANGED &&
+        Array.isArray(payload.updates) &&
+        payload.updates.length > 0
+      ) {
+        onListingsChanged(payload.updates);
+        return null;
+      }
       throw new Error(
         typeof payload.error === "string"
           ? payload.error
@@ -1161,6 +1177,7 @@ export default function CartInvoiceCard({
       validatePaymentData(invoiceAmount, data);
 
       const cartQuote = await requestCartQuote(false);
+      if (!cartQuote) return;
       const serverAmount = toCashuMintAmountSats(cartQuote.amount);
       // NWC pays automatically without showing the buyer an invoice, so a
       // silent server-side repricing above the displayed total must abort
@@ -1210,6 +1227,10 @@ export default function CartInvoiceCard({
 
       setShowInvoiceCard(true);
       const cartQuote = await requestCartQuote(false);
+      if (!cartQuote) {
+        setShowInvoiceCard(false);
+        return;
+      }
       const serverAmount = toCashuMintAmountSats(cartQuote.amount);
       applyServerPricing(cartQuote);
 
@@ -2114,6 +2135,7 @@ export default function CartInvoiceCard({
       // reprice the cart server-side first and refuse to spend materially
       // more than the buyer was shown.
       const cartQuote = await requestCartQuote(true);
+      if (!cartQuote) return;
       const serverAmount = toCashuMintAmountSats(cartQuote.amount);
       assertServerAmountWithinTolerance(serverAmount);
       applyServerPricing(cartQuote);

@@ -2,6 +2,7 @@ import { screen, fireEvent, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 import CartInvoiceCard from "../cart-invoice-card";
+import CartPage from "@/pages/cart";
 import {
   makeProductData,
   renderWithCheckoutContext,
@@ -28,9 +29,19 @@ import { getPendingSellerLightningPayouts } from "@/utils/payments/pending-light
 import { NostrWebLNProvider } from "@getalby/sdk";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
 import type { ProductTotalsInSats } from "@/utils/cart-totals";
-import type { ShopProfile } from "@/utils/types/types";
+import type { NostrEvent, ShopProfile } from "@/utils/types/types";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
+
+jest.mock("next/router", () => ({ useRouter: () => ({ push: jest.fn() }) }));
+jest.mock("@/components/storefront/storefront-theme-wrapper", () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+}));
+jest.mock("@/components/utility-components/protected-route", () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+}));
 
 jest.mock("nostr-tools", () => ({
   nip19: {
@@ -142,7 +153,12 @@ jest.mock("@heroicons/react/24/outline", () => ({
   BoltIcon: () => null,
   CheckIcon: () => null,
   ClipboardIcon: () => null,
+  MinusIcon: () => null,
+  PlusIcon: () => null,
+  ShoppingBagIcon: () => null,
+  TruckIcon: () => null,
   WalletIcon: () => null,
+  XCircleIcon: () => null,
 }));
 
 jest.mock("@getalby/lightning-tools", () =>
@@ -280,6 +296,9 @@ interface RenderCartOptions {
   appliedDiscounts?: Record<string, number>;
   discountCodes?: Record<string, string>;
   onBackToCart?: () => void;
+  onListingsChanged?: React.ComponentProps<
+    typeof CartInvoiceCard
+  >["onListingsChanged"];
   shopProfiles?: Map<string, ShopProfile>;
 }
 
@@ -317,6 +336,7 @@ function renderCartInvoiceCard(
       appliedDiscounts={options.appliedDiscounts}
       discountCodes={options.discountCodes}
       onBackToCart={onBackToCart}
+      onListingsChanged={options.onListingsChanged}
       shopProfiles={options.shopProfiles}
       setInvoiceIsPaid={setInvoiceIsPaid}
       setInvoiceGenerationFailed={setInvoiceGenerationFailed}
@@ -814,6 +834,212 @@ describe("requestCartQuote / applyServerPricing", () => {
     fireEvent.click(screen.getByRole("button", { name: /Pay with MyWallet/ }));
 
     expect(await screen.findByText(/verified cart total/)).toBeInTheDocument();
+  });
+});
+
+describe("reviewing edited cart listings", () => {
+  const updatedListing: NostrEvent = {
+    id: "prod-a-v2",
+    pubkey: "seller_a",
+    kind: 30402,
+    created_at: 2,
+    content: "New description",
+    sig: "signature",
+    tags: [
+      ["d", "d-a"],
+      ["title", "Updated mug"],
+      ["price", "1100", "sats"],
+      ["shipping", "Added Cost", "10", "sats"],
+      ["quantity", "4"],
+      ["size", "M", "3"],
+      ["volume", "500ml", "1200"],
+    ],
+  };
+  const updates = [{ productId: "prod-a", event: updatedListing }];
+
+  function mockChangedListing() {
+    mockFetchJsonOnce(
+      { code: "cart_listings_changed", updates },
+      { ok: false, status: 409 }
+    );
+  }
+
+  it.each(["Lightning", "Cashu", "MyWallet"])(
+    "stops %s checkout before opening a wallet",
+    async (method) => {
+      mockGetLocalStorageData.mockReturnValue({
+        ...DEFAULT_LOCAL_STORAGE_DATA,
+        tokens: [{ id: "ks1", amount: 1500, secret: "s1" }],
+      });
+      const onListingsChanged = jest.fn();
+      const { setInvoiceGenerationFailed, setCashuPaymentFailed } =
+        renderCartInvoiceCard(
+          makeDigitalCart(),
+          { onListingsChanged },
+          { nwc: connectedNWCContextValue() }
+        );
+      const sendPayment = jest.fn();
+      Object.defineProperty(window, "webln", {
+        configurable: true,
+        value: {
+          enable: jest.fn().mockResolvedValue(undefined),
+          isEnabled: jest.fn().mockResolvedValue(true),
+          sendPayment,
+        },
+      });
+      try {
+        mockChangedListing();
+        fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: new RegExp(`^Pay with ${method}`),
+          })
+        );
+
+        await waitFor(() =>
+          expect(onListingsChanged).toHaveBeenCalledWith(updates)
+        );
+        expect(mockCashuWalletCtor).not.toHaveBeenCalled();
+        expect(mockNostrWebLNProvider).not.toHaveBeenCalled();
+        expect(mockSafeSwap).not.toHaveBeenCalled();
+        expect(sendPayment).not.toHaveBeenCalled();
+        expect(setInvoiceGenerationFailed).not.toHaveBeenCalled();
+        expect(setCashuPaymentFailed).not.toHaveBeenCalled();
+      } finally {
+        Reflect.deleteProperty(window, "webln");
+      }
+    }
+  );
+
+  async function enterCartCheckout(products: ProductData[]) {
+    localStorage.setItem("cart", JSON.stringify(products));
+    renderWithCheckoutContext(<CartPage />);
+    await screen.findByText(/Subtotal \(2 items\): 2500 sats/);
+    fireEvent.click(
+      screen.getByRole("button", { name: /proceed to checkout/i })
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+    mockChangedListing();
+    fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
+    return screen.findByRole("button", { name: /Review listing updates/i });
+  }
+
+  it("refreshes the edited line, preserves the cart, and requests a new quote on retry", async () => {
+    const untouched = makeCartProduct({
+      id: "prod-b",
+      pubkey: "seller_b",
+      price: 500,
+      title: "Another item",
+      images: ["/no-image-placeholder.png"],
+    });
+    const review = await enterCartCheckout([
+      makeCartProduct({
+        id: "prod-a",
+        pubkey: "seller_a",
+        d: "d-a",
+        selectedQuantity: 2,
+        selectedSize: "M",
+        selectedVolume: "500ml",
+        volumePrice: 1000,
+        title: "Original mug",
+      }),
+      untouched,
+    ]);
+    expect(
+      screen.getByRole("button", { name: /proceed to checkout/i })
+    ).toBeDisabled();
+    expect(JSON.parse(localStorage.getItem("cart")!)[0].id).toBe("prod-a");
+
+    fireEvent.click(review);
+    expect(await screen.findByText("Updated mug")).toBeInTheDocument();
+    expect(screen.getByText("Another item")).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Subtotal \(2 items\): 2900 sats/)
+    ).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("cart")!)).toMatchObject([
+      {
+        id: "prod-a-v2",
+        selectedQuantity: 2,
+        selectedSize: "M",
+        selectedVolume: "500ml",
+        price: 1100,
+        volumePrice: 1200,
+        shippingType: "Added Cost",
+        shippingCost: 10,
+      },
+      untouched,
+    ]);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(mockCashuWalletCtor).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /proceed to checkout/i })
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Mixed delivery/i }));
+    expect(screen.getByText("Shipping Information")).toBeInTheDocument();
+    fillShippingForm({
+      Name: "Grace Hopper",
+      Address: "456 Oak Ave",
+      City: "Arlington",
+      "Postal Code": "22201",
+      "State/Province": "VA",
+      Country: "USA",
+    });
+    mockFetchJsonOnce(
+      makeCartQuoteResponse([], {
+        breakdown: { "prod-a-v2": 2420, "prod-b": 500 },
+      })
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
+    await waitFor(() => expect(mockCashuWalletCtor).toHaveBeenCalledTimes(1));
+    const [, request] = (global.fetch as jest.Mock).mock.calls[1];
+    expect(JSON.parse(request.body)).toMatchObject({
+      formType: "combined",
+      items: [
+        {
+          productId: "prod-a-v2",
+          quantity: 2,
+          selectedSize: "M",
+          selectedVolume: "500ml",
+        },
+        { productId: "prod-b", quantity: 1 },
+      ],
+    });
+    expect(await screen.findByText("Lightning Invoice")).toBeInTheDocument();
+  });
+
+  it("keeps a removed variant visible and blocks checkout until the buyer removes it", async () => {
+    const review = await enterCartCheckout([
+      makeCartProduct({
+        id: "prod-a",
+        pubkey: "seller_a",
+        d: "d-a",
+        selectedQuantity: 2,
+        selectedSize: "L",
+        selectedVolume: "500ml",
+        title: "Original mug",
+      }),
+      makeCartProduct({ id: "prod-b", pubkey: "seller_b", price: 500 }),
+    ]);
+
+    fireEvent.click(review);
+    expect(
+      screen.getByRole("link", { name: "View updated listing" })
+    ).toHaveAttribute("href", "/listing/prod-a-v2");
+    expect(screen.getByText(/Invalid size selection/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /proceed to checkout/i })
+    ).toBeDisabled();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove" })[0]!);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /proceed to checkout/i })
+      ).toBeEnabled()
+    );
+    expect(JSON.parse(localStorage.getItem("cart")!)).toMatchObject([
+      { id: "prod-b" },
+    ]);
   });
 });
 
