@@ -350,13 +350,31 @@ describe("CommunityFeed", () => {
       });
     });
 
-    it("allows a moderator to retract their own approval", async () => {
-      mockedCommunityModule.retractApproval.mockResolvedValue(undefined as any);
+    it("refreshes approved and pending posts when a moderator retracts an approval", async () => {
+      const retraction: NostrEvent = {
+        id: "retraction-event",
+        kind: 5,
+        pubkey: moderatorPubkey,
+        created_at: 1700000010,
+        tags: [
+          ["e", "approval_event_1"],
+          ["k", "4550"],
+        ],
+        content: "",
+        sig: "",
+      };
+      mockedCommunityModule.retractApproval.mockResolvedValue(retraction);
       renderComponent(moderatorPubkey);
 
       const retractButtons = await screen.findAllByRole("button", {
         name: /Retract Approval/i,
       });
+      mockedFetchService.fetchCommunityPosts.mockResolvedValueOnce([
+        mockApprovedByOtherMod,
+      ]);
+      mockedFetchService.fetchPendingPosts.mockResolvedValueOnce([
+        { ...mockApprovedPost, approved: false } as CommunityPost,
+      ]);
       fireEvent.click(retractButtons[0]!);
 
       await waitFor(() => {
@@ -364,14 +382,28 @@ describe("CommunityFeed", () => {
           expect.anything(),
           expect.anything(),
           mockApprovedPost.approvalEventId,
-          expect.any(String)
+          expect.any(String),
+          []
         );
       });
-      await waitFor(() => {
-        expect(
-          screen.queryByText(/This is an approved post/i)
-        ).not.toBeInTheDocument();
-      });
+      const post = await screen.findByText(/This is an approved post/i);
+      expect(
+        within(post.closest('[tabindex="-1"]') as HTMLElement).getByText(
+          "Pending Approval"
+        )
+      ).toBeInTheDocument();
+      expect(mockedFetchService.fetchCommunityPosts).toHaveBeenLastCalledWith(
+        expect.anything(),
+        mockCommunity,
+        50,
+        retraction
+      );
+      expect(mockedFetchService.fetchPendingPosts).toHaveBeenLastCalledWith(
+        expect.anything(),
+        mockCommunity,
+        50,
+        retraction
+      );
     });
 
     it("does not show retract button for approvals by other moderators", async () => {

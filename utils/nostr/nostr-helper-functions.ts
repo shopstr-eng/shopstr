@@ -573,6 +573,7 @@ export async function publishSpendingHistoryEvent(
 type FinalizeAndSendOptions = {
   waitForRelayPublish?: boolean;
   requireDurableCache?: boolean;
+  additionalRelays?: string[];
 };
 
 async function publishEventWithRetryTracking(
@@ -632,7 +633,13 @@ export async function finalizeAndSendNostrEvent(
       await cacheEventToDatabase(signedEvent);
     }
 
-    const allWriteRelays = withBlastr([...writeRelays, ...relays]);
+    const allWriteRelays = withBlastr([
+      ...new Set([
+        ...writeRelays,
+        ...relays,
+        ...(options.additionalRelays ?? []),
+      ]),
+    ]);
 
     if (options.waitForRelayPublish === false) {
       void publishEventWithRetryTracking(

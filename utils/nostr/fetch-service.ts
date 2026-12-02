@@ -88,7 +88,9 @@ const PRODUCT_SEARCH_LIMIT = 100;
 export const NIP50_SEARCH_TIMEOUT_MS = 10_000;
 const NIP11_RELAY_INFO_TIMEOUT_MS = 3_000;
 const NIP11_RELAY_INFO_CACHE_TTL_MS = 5 * 60_000;
+const COMMUNITY_POST_BATCH_SIZE = 50;
 const COMMUNITY_POST_BATCH_CONCURRENCY = 4;
+const COMMUNITY_RETRACTION_TIMEOUT_MS = 5_000;
 export const NIP58_BADGE_HYDRATION_RETRY_MS = 5_000;
 
 export interface Nip58BadgeHydrationOutcome {
@@ -2698,11 +2700,59 @@ export const fetchAllCommunities = async (
   });
 };
 
+async function fetchRetractedApprovalIds(
+  nostr: NostrManager,
+  approvals: NostrEvent[],
+  relays: string[],
+  localRetraction?: NostrEvent
+): Promise<Set<string>> {
+  const authorsById = new Map(
+    approvals.map((approval) => [approval.id, approval.pubkey])
+  );
+  const approvalIds = [...authorsById.keys()];
+  const batches: string[][] = [];
+  for (let i = 0; i < approvalIds.length; i += COMMUNITY_POST_BATCH_SIZE) {
+    batches.push(approvalIds.slice(i, i + COMMUNITY_POST_BATCH_SIZE));
+  }
+  const relayResults = await mapWithConcurrency(
+    batches,
+    COMMUNITY_POST_BATCH_CONCURRENCY,
+    async (ids) => {
+      try {
+        // Older Shopstr retractions don't have a k tag.
+        return await nostr.fetch(
+          [{ kinds: [5], "#e": ids }],
+          {},
+          relays,
+          COMMUNITY_RETRACTION_TIMEOUT_MS
+        );
+      } catch (error) {
+        console.warn("Failed to fetch community approval retractions:", error);
+        return [];
+      }
+    }
+  );
+
+  const retractions = relayResults.flat();
+  if (localRetraction) retractions.push(localRetraction);
+  const retractedIds = new Set<string>();
+  for (const event of retractions) {
+    if (event.kind !== 5) continue;
+    for (const [name, id] of event.tags) {
+      if (name === "e" && id && authorsById.get(id) === event.pubkey) {
+        retractedIds.add(id);
+      }
+    }
+  }
+  return retractedIds;
+}
+
 // returns CommunityPost[] (posts augmented with approval metadata)
 export const fetchCommunityPosts = async (
   nostr: NostrManager,
   community: Community,
-  limit: number = 20
+  limit: number = 20,
+  localRetraction?: NostrEvent
 ): Promise<NostrEvent[]> => {
   return new Promise(async (resolve, reject) => {
     if (!community) {
@@ -2745,14 +2795,21 @@ export const fetchCommunityPosts = async (
       const validApprovals = approvalEvents.filter((ap) =>
         community.moderators.includes(ap.pubkey)
       );
+      const retractedIds = await fetchRetractedApprovalIds(
+        nostr,
+        validApprovals,
+        [...new Set([...approvalRelays, ...combinedRelays])],
+        localRetraction
+      );
 
-      // map post id -> single approval (take latest per approver)
+      // Use the latest remaining approval for each post.
       const approvalByPostId: Map<
         string,
         { approvalId: string; approver: string; created_at: number }
       > = new Map();
 
       for (const ap of validApprovals) {
+        if (retractedIds.has(ap.id)) continue;
         const eTags = ap.tags
           .filter((t) => t[0] === "e")
           .map((t) => t[1])
@@ -2779,12 +2836,14 @@ export const fetchCommunityPosts = async (
       const requestRelays = community.relays.requests.length
         ? community.relays.requests
         : combinedRelays;
-      const batchSize = 50;
       const postEvents: NostrEvent[] = [];
       const batches: string[][] = [];
-      for (let i = 0; i < approvedEventIds.length; i += batchSize) {
-        const batchIds = approvedEventIds.slice(i, i + batchSize);
-        if (batchIds.length > 0) batches.push(batchIds);
+      for (
+        let i = 0;
+        i < approvedEventIds.length;
+        i += COMMUNITY_POST_BATCH_SIZE
+      ) {
+        batches.push(approvedEventIds.slice(i, i + COMMUNITY_POST_BATCH_SIZE));
       }
       const batchResults = await mapWithConcurrency(
         batches,
@@ -2828,7 +2887,8 @@ export const fetchCommunityPosts = async (
 export const fetchPendingPosts = async (
   nostr: NostrManager,
   community: Community,
-  limit: number = 20
+  limit: number = 20,
+  localRetraction?: NostrEvent
 ): Promise<NostrEvent[]> => {
   return new Promise(async (resolve, reject) => {
     try {
@@ -2837,7 +2897,8 @@ export const fetchPendingPosts = async (
       const approvedPostEvents = await fetchCommunityPosts(
         nostr,
         community,
-        limit * 2
+        limit * 2,
+        localRetraction
       );
       const approvedPostIds = new Set(approvedPostEvents.map((p) => p.id));
 
