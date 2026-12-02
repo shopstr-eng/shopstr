@@ -206,6 +206,47 @@ describe("PayButton Component", () => {
     expect(mockCreateMeltQuote).toHaveBeenCalledWith(mockInvoice);
   });
 
+  test("accepts an uppercase invoice and quotes it in lowercase", async () => {
+    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 5 });
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, {
+      target: { value: "LNBC100N1MOCKINVOICE" },
+    });
+
+    expect(await screen.findByText("Fee Reserve: 5 sats")).toBeVisible();
+    expect(mockCreateMeltQuote).toHaveBeenCalledWith("lnbc100n1mockinvoice");
+  });
+
+  test("pays an invoice pasted with a lightning: prefix", async () => {
+    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 2 });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, {
+      target: { value: " lightning:LNBC100N1MOCKINVOICE " },
+    });
+
+    const modal = screen.getByRole("dialog");
+    fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+    await waitFor(() => {
+      expect(mockGetKeySets).toHaveBeenCalled();
+    });
+    expect(mockCreateMeltQuote).toHaveBeenLastCalledWith(
+      "lnbc100n1mockinvoice"
+    );
+    expect(
+      screen.queryByText("The lightning invoice must start with 'lnbc'.")
+    ).not.toBeInTheDocument();
+  });
+
   test("handles fee calculation error gracefully", async () => {
     const mockInvoice = "lnbc100n...";
     mockCreateMeltQuote.mockRejectedValue(new Error("Fee calculation failed"));
