@@ -291,6 +291,17 @@ export function buildCustomDomainDeleteProof(
   };
 }
 
+export function buildCustomDomainVerifyProof(
+  pubkey: string
+): SignedHttpRequestProof {
+  return {
+    action: "verify_storefront_custom_domain",
+    method: "POST",
+    path: "/api/storefront/verify-domain",
+    pubkey,
+  };
+}
+
 export function buildTrackFailedRelayPublishProof({
   pubkey,
   eventId,
