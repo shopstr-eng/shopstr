@@ -41,6 +41,14 @@ import {
 import { NostrNIP46Signer } from "@/utils/nostr/signers/nostr-nip46-signer";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 
+// Invoices are case-insensitive and are often shown in uppercase or with a
+// "lightning:" prefix, for example when copied from a QR code.
+const normalizeInvoice = (invoice: string) =>
+  invoice
+    .trim()
+    .replace(/^lightning:/i, "")
+    .toLowerCase();
+
 const PayButton = () => {
   const [showPayModal, setShowPayModal] = useState(false);
   const [isPaid, setIsPaid] = useState(false);
@@ -73,12 +81,13 @@ const PayButton = () => {
   };
 
   const onPaySubmit = async (data: { [x: string]: string }) => {
-    const invoiceString = data["invoice"];
-    await handlePay(invoiceString!);
+    const invoiceString = normalizeInvoice(data["invoice"]!);
+    await handlePay(invoiceString);
   };
 
-  const calculateFee = async (invoice: string) => {
+  const calculateFee = async (input: string) => {
     setFeeReserveAmount("");
+    const invoice = normalizeInvoice(input);
     if (invoice && /^lnbc/.test(invoice)) {
       const mint = new CashuMint(mints[0]!);
       const wallet = new CashuWallet(mint);
@@ -258,7 +267,7 @@ const PayButton = () => {
                   required: "A Lightning invoice is required.",
                   validate: (value) => {
                     return (
-                      /^lnbc/.test(value) ||
+                      /^lnbc/.test(normalizeInvoice(value)) ||
                       "The lightning invoice must start with 'lnbc'."
                     );
                   },
