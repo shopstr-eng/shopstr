@@ -364,7 +364,7 @@ function renderCartInvoiceCard(
   };
 }
 
-function makeDigitalCart() {
+function makeDigitalCart(): [ProductData, ProductData] {
   return [
     makeCartProduct({ id: "prod-a", pubkey: "seller_a", price: 1000 }),
     makeCartProduct({ id: "prod-b", pubkey: "seller_b", price: 500 }),
@@ -1637,70 +1637,179 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
   }, 12000);
 });
 
-describe("cart clearing on success (localStorage['cart'])", () => {
-  function renderDigitalReadyToPay() {
-    mockGetLocalStorageData.mockReturnValue({ ...DEFAULT_LOCAL_STORAGE_DATA });
-    const rendered = renderCartInvoiceCard(makeDigitalCart());
+describe("cart cleanup after payment", () => {
+  const proofs = [{ id: "ks1", amount: 1500, secret: "s1" }];
+
+  function openPaymentForm() {
     fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
-    return rendered;
   }
 
-  it("clears the cart in localStorage after a successful Lightning payment", async () => {
-    const setItemSpy = jest.spyOn(Storage.prototype, "setItem");
-    const { products, setInvoiceIsPaid } = renderDigitalReadyToPay();
-    mockFetchJsonOnce(makeCartQuoteResponse(products));
+  function mockInvoice(
+    state: "PAID" | "ISSUED" = "PAID",
+    mintProofsBolt11 = jest.fn().mockResolvedValue(proofs)
+  ) {
     mockCashuWalletCtor.mockImplementation(() => ({
       loadMint: jest.fn().mockResolvedValue(undefined),
-      checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state: "PAID" }),
-      mintProofsBolt11: jest
-        .fn()
-        .mockResolvedValue([{ id: "ks1", amount: 1500, secret: "s1" }]),
+      checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state }),
+      mintProofsBolt11,
       keyChain: { getKeysets: jest.fn().mockResolvedValue([]) },
     }));
+  }
+
+  it("empties the cart when the order includes every saved item", async () => {
+    const products = makeDigitalCart();
+    localStorage.setItem("cart", JSON.stringify(products));
+    const { setInvoiceIsPaid } = renderCartInvoiceCard(products);
+    openPaymentForm();
+    mockFetchJsonOnce(makeCartQuoteResponse(products));
+    mockInvoice();
 
     fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
 
     await waitFor(() => expect(setInvoiceIsPaid).toHaveBeenCalledWith(true), {
       timeout: 8000,
     });
-    expect(setItemSpy).toHaveBeenCalledWith("cart", "[]");
-  }, 10000);
+    expect(localStorage.getItem("cart")).toBe("[]");
+  });
 
-  it("clears the cart in localStorage after a successful Cashu payment", async () => {
-    const setItemSpy = jest.spyOn(Storage.prototype, "setItem");
+  it.each([
+    ["Lightning", "Lightning"],
+    ["Cashu", "Cashu"],
+    ["Wallet Connect", "MyWallet"],
+  ])("keeps other sellers' items after %s checkout", async (_, button) => {
+    const [purchased, otherSellerItem] = makeDigitalCart();
+    const products = [purchased];
+    localStorage.setItem("cart", JSON.stringify([purchased, otherSellerItem]));
     mockGetLocalStorageData.mockReturnValue({
       ...DEFAULT_LOCAL_STORAGE_DATA,
-      tokens: [{ id: "ks1", amount: 1500, secret: "s1" }],
+      tokens: proofs,
     });
-    const products = makeDigitalCart();
-    const { setCashuPaymentSent } = renderCartInvoiceCard(products);
-    fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
-    mockFetchJsonOnce(makeCartQuoteResponse(products));
-
-    fireEvent.click(screen.getByRole("button", { name: /Pay with Cashu/ }));
-
-    await waitFor(
-      () => expect(setCashuPaymentSent).toHaveBeenCalledWith(true),
-      { timeout: 9000 }
+    const checkout = renderCartInvoiceCard(
+      products,
+      {},
+      { nwc: connectedNWCContextValue() }
     );
-    expect(setItemSpy).toHaveBeenCalledWith("cart", "[]");
-  }, 10000);
+    openPaymentForm();
+    mockFetchJsonOnce(makeCartQuoteResponse(products));
+    mockInvoice();
 
-  it("does NOT clear the cart when onFormSubmit's catch fires (payment failed)", async () => {
-    const setItemSpy = jest.spyOn(Storage.prototype, "setItem");
+    fireEvent.click(
+      screen.getByRole("button", { name: new RegExp(`^Pay with ${button}`) })
+    );
+
+    const onPaid =
+      button === "Cashu"
+        ? checkout.setCashuPaymentSent
+        : checkout.setInvoiceIsPaid;
+    await waitFor(() => expect(onPaid).toHaveBeenCalledWith(true), {
+      timeout: 8000,
+    });
+    expect(JSON.parse(localStorage.getItem("cart")!)).toEqual([
+      otherSellerItem,
+    ]);
+  });
+
+  it("keeps items added while a storefront invoice is pending", async () => {
+    const [purchased, otherSellerItem] = makeDigitalCart();
+    const addedItem = makeCartProduct({
+      id: "prod-a-new",
+      pubkey: purchased.pubkey,
+    });
+    localStorage.setItem("cart", JSON.stringify([purchased, otherSellerItem]));
+    sessionStorage.setItem("sf_seller_pubkey", purchased.pubkey);
+    renderWithCheckoutContext(<CartPage />);
+    await screen.findByText(/Subtotal \(1 item\): 1000 sats/);
+    fireEvent.click(
+      screen.getByRole("button", { name: /Proceed To Checkout/i })
+    );
+    openPaymentForm();
+    mockFetchJsonOnce(makeCartQuoteResponse([purchased]));
+    const mint = Promise.withResolvers<typeof proofs>();
+    const mintProofs = jest.fn().mockReturnValue(mint.promise);
+    mockInvoice("PAID", mintProofs);
+
+    fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
+    await waitFor(() => expect(mintProofs).toHaveBeenCalled());
+    localStorage.setItem(
+      "cart",
+      JSON.stringify([purchased, otherSellerItem, addedItem])
+    );
+    mint.resolve(proofs);
+
+    await screen.findByText("Payment confirmed!", {}, { timeout: 8000 });
+    expect(JSON.parse(localStorage.getItem("cart")!)).toEqual([
+      otherSellerItem,
+      addedItem,
+    ]);
+  });
+
+  it.each(["ISSUED", "PAID"] as const)(
+    "keeps unrelated items when an invoice is already issued (%s quote)",
+    async (state) => {
+      const [purchased, otherSellerItem] = makeDigitalCart();
+      const products = [purchased];
+      localStorage.setItem(
+        "cart",
+        JSON.stringify([purchased, otherSellerItem])
+      );
+      const { setInvoiceIsPaid } = renderCartInvoiceCard(products);
+      openPaymentForm();
+      mockFetchJsonOnce(makeCartQuoteResponse(products));
+      mockInvoice(
+        state,
+        jest.fn().mockRejectedValue(new Error("Already issued"))
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /Pay with Lightning/ })
+      );
+
+      await screen.findByText("Payment confirmed!");
+      expect(setInvoiceIsPaid).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem("cart")!)).toEqual([
+        otherSellerItem,
+      ]);
+    }
+  );
+
+  it("keeps the cart when a buyer backs out during invoice payment", async () => {
+    const products = makeDigitalCart();
+    const savedCart = JSON.stringify(products);
+    localStorage.setItem("cart", savedCart);
+    const { onBackToCart, setInvoiceIsPaid } = renderCartInvoiceCard(products);
+    openPaymentForm();
+    mockFetchJsonOnce(makeCartQuoteResponse(products));
+    const mint = Promise.withResolvers<typeof proofs>();
+    const mintProofs = jest.fn().mockReturnValue(mint.promise);
+    mockInvoice("PAID", mintProofs);
+
+    fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
+    await waitFor(() => expect(mintProofs).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: /Back to cart/i }));
+    mint.resolve(proofs);
+
+    await screen.findByText(/credited to your wallet.*no order was sent/);
+    expect(onBackToCart).toHaveBeenCalled();
+    expect(setInvoiceIsPaid).not.toHaveBeenCalled();
+    expect(localStorage.getItem("cart")).toBe(savedCart);
+  });
+
+  it("keeps the cart when payment fails", async () => {
     const zeroPriceProduct = makeCartProduct({
       id: "prod-free",
       pubkey: "seller_free",
       price: 0,
       totalCost: 0,
     });
+    const savedCart = JSON.stringify([zeroPriceProduct]);
+    localStorage.setItem("cart", savedCart);
     renderCartInvoiceCard([zeroPriceProduct]);
-    fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+    openPaymentForm();
 
     fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
 
     await screen.findByText("Payment failed. Please try again.");
-    expect(setItemSpy).not.toHaveBeenCalledWith("cart", expect.anything());
+    expect(localStorage.getItem("cart")).toBe(savedCart);
   });
 });
 
