@@ -101,6 +101,7 @@ interface OrderData {
   buyerPubkey: string;
   productAddress: string;
   amount: number;
+  hasSellerPayout?: boolean;
   timestamp: number;
   status: string;
   // Whether `status` came from a message whose sender may set it for the
@@ -446,8 +447,7 @@ const OrdersDashboard = ({
             const productAddress =
               tagsMap.get("a") || (itemTag ? itemTag[1] : "") || "";
             const quantity = itemTag && itemTag[2] ? parseInt(itemTag[2]) : 1;
-            const amountStr = tagsMap.get("amount") || "0";
-            const amount = parseFloat(amountStr);
+            const amountTag = tagsMap.get("amount") ?? "";
             // Status, buyer and seller come from the server's trusted
             // participant record, never from tags the sender wrote. Without
             // one, the message is shown but does not change the status.
@@ -552,7 +552,26 @@ const OrdersDashboard = ({
                 productPrice = productData?.price || 0;
               }
             }
-            const finalAmount = amount > 0 ? amount : productPrice * quantity;
+            // Seller payment messages carry sats. Other order messages can
+            // carry an amount in the listing's currency.
+            const isSellerPayment =
+              isSale &&
+              subject === "order-payment" &&
+              (paymentType === "ecash" || paymentType === "lightning") &&
+              Boolean(paymentReference) &&
+              messageEvent.tags.find((tag) => tag[0] === "p")?.[1] ===
+                merchantPubkey;
+            const amount = isSellerPayment
+              ? Number(amountTag)
+              : parseFloat(amountTag);
+            const hasSellerPayout =
+              isSellerPayment &&
+              /^[0-9]+$/.test(amountTag) &&
+              Number.isSafeInteger(amount) &&
+              amount > 0;
+            const hasAmount = isSellerPayment
+              ? hasSellerPayout
+              : Number.isFinite(amount) && amount > 0;
 
             const paymentMethod = resolveExplicitPaymentMethod(paymentType);
 
@@ -563,7 +582,8 @@ const OrdersDashboard = ({
               statusLookupKeys,
               buyerPubkey,
               productAddress,
-              amount: finalAmount,
+              amount: hasAmount ? amount : productPrice * quantity,
+              hasSellerPayout,
               timestamp: messageEvent.created_at,
               status,
               statusTrusted: trustedStatus !== null,
@@ -583,7 +603,7 @@ const OrdersDashboard = ({
               paymentProof,
               subject,
               isSale,
-              currency: productCurrency,
+              currency: hasSellerPayout ? "sats" : productCurrency,
               donationAmount,
               donationPercentage,
               sellerPubkey: merchantPubkey || undefined,
@@ -654,6 +674,11 @@ const OrdersDashboard = ({
           const mergedStatusLookupKeys = Array.from(
             new Set([...existing.statusLookupKeys, ...order.statusLookupKeys])
           );
+          const amountSource =
+            order.hasSellerPayout ||
+            (!existing.hasSellerPayout && order.amount > 0)
+              ? order
+              : existing;
 
           consolidatedOrdersMap.set(consolidationKey, {
             ...existing,
@@ -681,7 +706,9 @@ const OrdersDashboard = ({
                 : existing.productTitle,
             productAddress: order.productAddress || existing.productAddress,
             quantity: order.quantity || existing.quantity,
-            amount: order.amount || existing.amount,
+            amount: amountSource.amount,
+            currency: amountSource.currency,
+            hasSellerPayout: amountSource.hasSellerPayout,
             timestamp: Math.max(order.timestamp, existing.timestamp),
             subject:
               order.subject === "order-receipt"
@@ -694,7 +721,6 @@ const OrdersDashboard = ({
                 ? order.messageEvent
                 : existing.messageEvent,
             isSale: order.isSale ?? existing.isSale,
-            currency: order.currency || existing.currency,
             donationAmount: order.donationAmount ?? existing.donationAmount,
             donationPercentage:
               order.donationPercentage ?? existing.donationPercentage,
@@ -1955,7 +1981,7 @@ const OrdersDashboard = ({
                             ? displayCurrency === "sats"
                               ? `${getConvertedAmount(
                                   order.donationAmount,
-                                  order.currency || "sats"
+                                  "sats"
                                 ).toLocaleString()} sats${
                                   order.donationPercentage !== undefined
                                     ? ` (${order.donationPercentage}%)`
@@ -1963,7 +1989,7 @@ const OrdersDashboard = ({
                                 }`
                               : `$${getConvertedAmount(
                                   order.donationAmount,
-                                  order.currency || "sats"
+                                  "sats"
                                 ).toLocaleString(undefined, {
                                   minimumFractionDigits: 2,
                                   maximumFractionDigits: 2,

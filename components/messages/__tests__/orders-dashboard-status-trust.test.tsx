@@ -1,6 +1,8 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
+import { getSatoshiValue } from "@getalby/lightning-tools";
+import { Line } from "react-chartjs-2";
 import OrdersDashboard from "../orders-dashboard";
 import {
   ChatsContext,
@@ -11,7 +13,8 @@ import {
   NostrContext,
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
-import type { NostrMessageEvent } from "@/utils/types/types";
+import type { NostrEvent, NostrMessageEvent } from "@/utils/types/types";
+import type { StoredHodlOrder } from "@/utils/db/hodl-order-store";
 import {
   MAX_ORDER_IDS_PER_REQUEST,
   parseOrderIdList,
@@ -47,7 +50,7 @@ jest.mock("@getalby/lightning-tools", () => ({
   getSatoshiValue: jest.fn(async () => 0),
 }));
 
-jest.mock("react-chartjs-2", () => ({ Line: () => null }));
+jest.mock("react-chartjs-2", () => ({ Line: jest.fn(() => null) }));
 
 jest.mock("@/components/utility-components/profile/profile-dropdown", () => ({
   ProfileWithDropdown: ({ pubkey }: { pubkey: string }) => (
@@ -119,10 +122,15 @@ function updateStatusCalls() {
 function renderDashboard(
   viewer: string,
   messages: NostrMessageEvent[],
-  productReviewsData: Map<
-    string,
-    Map<string, Map<string, string[][]>>
-  > = new Map()
+  {
+    productReviewsData = new Map(),
+    productEvents = [],
+    sellerOnly = false,
+  }: {
+    productReviewsData?: Map<string, Map<string, Map<string, string[][]>>>;
+    productEvents?: NostrEvent[];
+    sellerOnly?: boolean;
+  } = {}
 ) {
   const chatsMap = new Map<string, NostrMessageEvent[]>([["chat", messages]]);
   return render(
@@ -147,7 +155,7 @@ function renderDashboard(
             } as any
           }
         >
-          <ProductContext.Provider value={{ productEvents: [] } as any}>
+          <ProductContext.Provider value={{ productEvents } as any}>
             <ChatsContext.Provider
               value={
                 {
@@ -158,7 +166,7 @@ function renderDashboard(
                 } as any
               }
             >
-              <OrdersDashboard />
+              <OrdersDashboard sellerOnly={sellerOnly} />
             </ChatsContext.Provider>
           </ProductContext.Provider>
         </ReviewsContext.Provider>
@@ -401,6 +409,134 @@ describe("OrdersDashboard status trust", () => {
   });
 });
 
+describe("OrdersDashboard seller payouts", () => {
+  const listing: NostrEvent = {
+    id: "d".repeat(64),
+    pubkey: BOB,
+    created_at: 1_700_000_000,
+    kind: 30402,
+    tags: [
+      ["d", "listing-1"],
+      ["title", "Coffee"],
+      ["price", "25", "USD"],
+    ],
+    content: "",
+    sig: "",
+  };
+  const sellerView = { productEvents: [listing], sellerOnly: true };
+
+  function payout(method: string, amount?: string) {
+    const message = orderMessage(ALICE, { subject: "order-payment" });
+    message.tags.push(
+      ["type", "2"],
+      ["p", BOB, "wss://relay.example"],
+      ["payment", method, "payment-reference"],
+      ["donation_amount", "500", "2"]
+    );
+    if (amount !== undefined) message.tags.push(["amount", amount]);
+    return message;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(getSatoshiValue).mockResolvedValue(1000);
+    fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
+    fetchMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ orders: [], statuses: {} }),
+    }));
+    global.fetch = fetchMock as any;
+  });
+
+  afterEach(() => {
+    jest.mocked(getSatoshiValue).mockResolvedValue(0);
+  });
+
+  it("uses the recorded Cashu payout for the seller row, totals, and chart", async () => {
+    renderDashboard(BOB, [payout("ecash", "20000")], sellerView);
+
+    expect(
+      await screen.findByRole("cell", { name: "20,000 sats" })
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("20,000 sats")).toHaveLength(2);
+    expect(screen.getByText("20000 sats")).toBeInTheDocument();
+    expect(screen.getByText("500 sats (2%)")).toBeInTheDocument();
+    expect(jest.mocked(Line).mock.lastCall?.[0].data.datasets[0]?.data).toEqual(
+      [20000]
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "USD" }));
+    await waitFor(() => expect(screen.getAllByText("$20.00")).toHaveLength(3));
+    expect(screen.getByText("$0.50 (2%)")).toBeInTheDocument();
+    expect(jest.mocked(Line).mock.lastCall?.[0].data.datasets[0]?.data).toEqual(
+      [20]
+    );
+  });
+
+  it.each([false, true])(
+    "keeps the Lightning payout when order info is processed first: %s",
+    async (infoFirst) => {
+      const payment = payout("lightning", "20000");
+      const info = orderMessage(ALICE, { subject: "order-info" });
+      info.tags.push(["amount", "25"]);
+      const shipping = orderMessage(BOB, {
+        subject: "shipping-info",
+        status: "shipped",
+      });
+
+      renderDashboard(
+        BOB,
+        infoFirst ? [info, shipping, payment] : [payment, info, shipping],
+        sellerView
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("shipped")).toBeInTheDocument();
+        expect(
+          screen.getByRole("cell", { name: "20,000 sats" })
+        ).toBeInTheDocument();
+      });
+    }
+  );
+
+  it.each([undefined, "20000x", "20.5", "0"])(
+    "keeps the listing-currency estimate for a missing or invalid payout (%s)",
+    async (amount) => {
+      renderDashboard(BOB, [payout("ecash", amount)], sellerView);
+
+      expect(
+        await screen.findByRole("cell", { name: "25,000 sats" })
+      ).toBeInTheDocument();
+    }
+  );
+
+  it("still uses the amount saved with a Lightning escrow order", async () => {
+    const escrow: StoredHodlOrder = {
+      paymentHash: ORDER_ID.replaceAll("-", "").padStart(64, "0"),
+      buyerPubkey: ALICE,
+      sellerPubkey: BOB,
+      arbiterPubkey: MALLORY,
+      status: "settled",
+      payoutStatus: null,
+      amountSats: 21000,
+      createdAt: 1_700_000_000,
+      details: null,
+    };
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url === "/api/lightning/hodl-orders"
+          ? { orders: [escrow] }
+          : { statuses: {} },
+    }));
+    renderDashboard(BOB, [], sellerView);
+
+    expect(
+      await screen.findByRole("cell", { name: "21,000 sats" })
+    ).toBeInTheDocument();
+  });
+});
+
 describe("OrdersDashboard own review", () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -451,7 +587,7 @@ describe("OrdersDashboard own review", () => {
         ]),
       ],
     ]);
-    renderDashboard(ALICE, shippedOrder(), reviews);
+    renderDashboard(ALICE, shippedOrder(), { productReviewsData: reviews });
 
     // 0.5 + 0.5 * 0.5 = 0.75 → 3.8 stars.
     expect(
