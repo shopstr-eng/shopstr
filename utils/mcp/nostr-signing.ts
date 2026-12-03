@@ -189,7 +189,12 @@ export async function queueFailedRelayPublish(
   }
 }
 
-export async function signAndPublishEvent(
+/**
+ * Signs and caches an event, then publishes it. Besides the event it returns
+ * what happened on the relay side, so a caller can tell an agent whether the
+ * event reached a relay or is only waiting in the retry queue.
+ */
+export async function signAndPublishEventWithDelivery(
   signer: McpNostrSigner,
   eventTemplate: EventTemplate,
   relayManager?: McpRelayManager,
@@ -197,7 +202,7 @@ export async function signAndPublishEvent(
     waitForRelayPublish?: boolean;
     requireDurableCache?: boolean;
   } = {}
-): Promise<NostrEvent> {
+): Promise<{ event: NostrEvent; delivery: RelayDelivery }> {
   const signedEvent = signer.sign(eventTemplate);
 
   if (options.requireDurableCache) {
@@ -207,6 +212,10 @@ export async function signAndPublishEvent(
   }
 
   const manager = relayManager || new McpRelayManager();
+  const delivery: RelayDelivery = {
+    relayDelivered: false,
+    queuedForRetry: false,
+  };
   const publish = async () => {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -221,12 +230,13 @@ export async function signAndPublishEvent(
       if (accepted === 0) {
         throw new Error("No relay accepted the event");
       }
+      delivery.relayDelivered = true;
     } catch (error) {
       console.warn(
         "MCP relay publish timed out or failed, but event is saved to database:",
         error
       );
-      await queueFailedRelayPublish(
+      delivery.queuedForRetry = await queueFailedRelayPublish(
         signedEvent,
         signedEvent.pubkey,
         manager.getRelayUrls()
@@ -241,7 +251,7 @@ export async function signAndPublishEvent(
 
   if (options.waitForRelayPublish === false) {
     void publish();
-    return signedEvent;
+    return { event: signedEvent, delivery };
   }
 
   try {
@@ -250,5 +260,23 @@ export async function signAndPublishEvent(
     // publish() handles all relay failures.
   }
 
-  return signedEvent;
+  return { event: signedEvent, delivery: { ...delivery } };
+}
+
+export async function signAndPublishEvent(
+  signer: McpNostrSigner,
+  eventTemplate: EventTemplate,
+  relayManager?: McpRelayManager,
+  options: {
+    waitForRelayPublish?: boolean;
+    requireDurableCache?: boolean;
+  } = {}
+): Promise<NostrEvent> {
+  const { event } = await signAndPublishEventWithDelivery(
+    signer,
+    eventTemplate,
+    relayManager,
+    options
+  );
+  return event;
 }

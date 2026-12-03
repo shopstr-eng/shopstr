@@ -6,6 +6,7 @@ import {
   queueFailedRelayPublish,
   RelayDelivery,
   signAndPublishEvent,
+  signAndPublishEventWithDelivery,
 } from "@/utils/mcp/nostr-signing";
 import { ApiKeyRecord, getAgentSigner } from "@/utils/mcp/auth";
 import { NostrEvent } from "@/utils/types/types";
@@ -219,10 +220,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags: [],
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             pubkey: signedEvent.pubkey,
             profile: content,
           },
@@ -553,12 +556,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags: [["d", pubkey]],
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             pubkey: signedEvent.pubkey,
             shopProfile: content,
           },
@@ -922,7 +927,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: params.description,
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
 
         const handlerDTag = uuidv4();
         const origin =
@@ -956,6 +962,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             pubkey: signedEvent.pubkey,
             dTag,
             listing: {
@@ -1165,11 +1172,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: params.description || "",
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             pubkey: signedEvent.pubkey,
             dTag: params.dTag,
             updated: true,
@@ -1226,16 +1235,18 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         // The durable cache write drops the listing and tombstones it so it
         // cannot be searched, ordered, or re-cached from relays.
-        const signedEvent = await signAndPublishEvent(
-          signer,
-          eventTemplate,
-          undefined,
-          { requireDurableCache: true }
-        );
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(
+            signer,
+            eventTemplate,
+            undefined,
+            { requireDurableCache: true }
+          );
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             deletedEventIds: params.eventIds,
           },
           startTime
@@ -1319,12 +1330,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags,
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             pubkey: signedEvent.pubkey,
             review: {
               content: params.content,
@@ -1399,12 +1412,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: params.content,
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             pubkey: signedEvent.pubkey,
             communityId: params.communityId,
             isReply: !!params.parentEventId,
@@ -2247,12 +2262,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: "",
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             relayCount: params.relays.length,
             relays: params.relays,
           },
@@ -2293,12 +2310,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: "",
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             serverCount: params.servers.length,
             servers: params.servers,
           },
@@ -2664,11 +2683,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: encryptedContent,
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...delivery,
             mints: params.mints,
             mintCount: params.mints.length,
           },

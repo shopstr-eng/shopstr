@@ -1,4 +1,7 @@
-import { signAndPublishEvent } from "@/utils/mcp/nostr-signing";
+import {
+  signAndPublishEvent,
+  signAndPublishEventWithDelivery,
+} from "@/utils/mcp/nostr-signing";
 
 const publishMock = jest.fn();
 const trackMock = jest.fn();
@@ -69,5 +72,44 @@ describe("signAndPublishEvent relay delivery", () => {
     await expect(signAndPublishEvent(signer as never, template)).resolves.toBe(
       signedEvent
     );
+  });
+
+  it("reports a delivered event", async () => {
+    publishMock.mockReturnValue([unreachable(), Promise.resolve("")]);
+
+    const result = await signAndPublishEventWithDelivery(
+      signer as never,
+      template
+    );
+
+    expect(result.event).toBe(signedEvent);
+    expect(result.delivery).toEqual({
+      relayDelivered: true,
+      queuedForRetry: false,
+    });
+  });
+
+  it("reports an event that was queued because no relay accepted it", async () => {
+    publishMock.mockReturnValue([unreachable(), refused()]);
+    trackMock.mockResolvedValue(true);
+
+    const { delivery } = await signAndPublishEventWithDelivery(
+      signer as never,
+      template
+    );
+
+    expect(delivery).toEqual({ relayDelivered: false, queuedForRetry: true });
+  });
+
+  it("reports an event that is neither delivered nor queued", async () => {
+    publishMock.mockReturnValue([refused()]);
+    trackMock.mockResolvedValue(false);
+
+    const { delivery } = await signAndPublishEventWithDelivery(
+      signer as never,
+      template
+    );
+
+    expect(delivery).toEqual({ relayDelivered: false, queuedForRetry: false });
   });
 });
