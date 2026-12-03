@@ -1,4 +1,4 @@
-import { useEffect, useState, useContext } from "react";
+import { useEffect, useState, useContext, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import {
@@ -20,7 +20,10 @@ import {
   SHOPSTRBUTTONCLASSNAMES,
   ShippingOptionsType,
 } from "@/utils/STATIC-VARIABLES";
-import { ProductData } from "@/utils/parsers/product-parser-functions";
+import {
+  parseTags,
+  type ProductData,
+} from "@/utils/parsers/product-parser-functions";
 import CartInvoiceCard from "../../components/cart-invoice-card";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import currencySelection from "../../public/currencySelection.json";
@@ -47,50 +50,75 @@ import {
 
 const CART_PRICE_CONVERSION_CONCURRENCY = 6;
 
-interface QuantitySelectorProps {
-  value: number;
-  onDecrease: () => void;
-  onIncrease: () => void;
-  onChange: (newValue: number) => void;
-  min: number;
-  max: number;
+function getCartItemStock(product: ProductData): number | undefined {
+  if (
+    !product.selectedSize ||
+    (product.quantity !== undefined && product.quantity < 1)
+  ) {
+    return product.quantity;
+  }
+
+  if (product.sizeQuantities instanceof Map) {
+    return product.sizeQuantities.get(product.selectedSize);
+  }
+
+  // JSON storage drops the Map entries. The saved event still has the size tags.
+  return product.rawEvent
+    ? parseTags(product.rawEvent)?.sizeQuantities?.get(product.selectedSize)
+    : undefined;
 }
 
-function QuantitySelector({
-  value,
-  onDecrease,
-  onIncrease,
-  onChange,
-  min,
-  max,
-}: QuantitySelectorProps) {
+interface QuantitySelectorProps {
+  product: ProductData;
+  value: number;
+  onChange: (newValue: number) => void;
+}
+
+function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
+  const stock = useMemo(() => getCartItemStock(product), [product]);
+  if (stock === undefined) return null;
+
+  const max = Math.floor(stock);
+  if (max < 1) {
+    return <p className="mt-2 text-sm text-red-500">Out of stock</p>;
+  }
+
+  const changeQuantity = (next: number) =>
+    onChange(Math.min(Math.max(next, 1), max));
+
   return (
-    <div className="mt-2 flex items-center space-x-2 rounded-full px-2 py-1">
-      <button
-        onClick={onDecrease}
-        disabled={value <= min}
-        className="flex h-8 w-8 items-center justify-center rounded-full text-black disabled:opacity-50 dark:text-white"
-      >
-        <MinusIcon className="h-4 w-4" />
-      </button>
-      <input
-        type="number"
-        value={value}
-        onChange={(e) => {
-          const newVal = parseInt(e.target.value) || min;
-          onChange(Math.min(Math.max(newVal, min), max));
-        }}
-        min={min}
-        max={max}
-        className="w-12 rounded-md bg-white text-center text-gray-900 outline-none dark:bg-gray-800 dark:text-gray-100 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-      />
-      <button
-        onClick={onIncrease}
-        disabled={value >= max}
-        className="flex h-8 w-8 items-center justify-center rounded-full text-black disabled:opacity-50 dark:text-white"
-      >
-        <PlusIcon className="h-4 w-4" />
-      </button>
+    <div className="mt-2">
+      <p className="mb-2 text-sm text-green-600">{max} in stock</p>
+      <div className="mt-2 flex items-center space-x-2 rounded-full px-2 py-1">
+        <button
+          aria-label="Decrease quantity"
+          onClick={() => changeQuantity(value - 1)}
+          disabled={value <= 1}
+          className="flex h-8 w-8 items-center justify-center rounded-full text-black disabled:opacity-50 dark:text-white"
+        >
+          <MinusIcon className="h-4 w-4" />
+        </button>
+        <input
+          aria-label="Quantity"
+          type="number"
+          value={value}
+          onChange={(e) => changeQuantity(parseInt(e.target.value, 10) || 1)}
+          min={1}
+          max={max}
+          className="w-12 rounded-md bg-white text-center text-gray-900 outline-none dark:bg-gray-800 dark:text-gray-100 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        />
+        <button
+          aria-label="Increase quantity"
+          onClick={() => changeQuantity(value + 1)}
+          disabled={value >= max}
+          className="flex h-8 w-8 items-center justify-center rounded-full text-black disabled:opacity-50 dark:text-white"
+        >
+          <PlusIcon className="h-4 w-4" />
+        </button>
+      </div>
+      {value === max && max > 1 && (
+        <p className="mt-1 text-xs text-red-500">Maximum quantity reached</p>
+      )}
     </div>
   );
 }
@@ -134,9 +162,6 @@ export default function Component() {
   const [quantities, setQuantities] = useState<{ [key: string]: number }>(() =>
     initializeQuantities(products)
   );
-  const [hasReachedMax, setHasReachedMax] = useState<{
-    [key: string]: boolean;
-  }>(Object.fromEntries(products.map((product) => [product.id, false])));
   const [isBeingPaid, setIsBeingPaid] = useState(false);
   const [listingUpdates, setListingUpdates] = useState<CartListingUpdate[]>([]);
   const [listingReview, setListingReview] = useState<
@@ -517,23 +542,6 @@ export default function Component() {
     }
   };
 
-  const handleQuantityChange = (id: string, newQuantity: number) => {
-    setQuantities((prev) => {
-      const product = products.find((p) => p.id === id);
-      if (!product || !product.quantity) return prev;
-      const maxQuantity = parseInt(String(product.quantity));
-      const finalQuantity = Math.min(Math.max(newQuantity, 1), maxQuantity);
-      setHasReachedMax((prevState) => ({
-        ...prevState,
-        [id]: finalQuantity === maxQuantity && maxQuantity !== 1,
-      }));
-      return {
-        ...prev,
-        [id]: finalQuantity,
-      };
-    });
-  };
-
   const handleRemoveFromCart = (productId: string) => {
     const cartContent = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
     if (cartContent.length > 0) {
@@ -824,47 +832,21 @@ export default function Component() {
                                       Bundle: {product.selectedBulkOption} units
                                     </p>
                                   )}
-                                  {product.quantity !== undefined &&
-                                    product.quantity <= 0 && (
-                                      <p className="mt-2 text-sm text-red-500">
-                                        Out of stock
-                                      </p>
-                                    )}
-                                  {(product.quantity ?? 0) > 0 && (
-                                    <div className="mt-2">
-                                      <p className="mb-2 text-sm text-green-600">
-                                        {product.quantity} in stock
-                                      </p>
-                                      <QuantitySelector
-                                        value={quantities[product.id] || 1}
-                                        onDecrease={() =>
-                                          handleQuantityChange(
-                                            product.id,
-                                            (quantities[product.id] || 1) - 1
-                                          )
-                                        }
-                                        onIncrease={() =>
-                                          handleQuantityChange(
-                                            product.id,
-                                            (quantities[product.id] || 1) + 1
-                                          )
-                                        }
-                                        onChange={(newVal) =>
-                                          handleQuantityChange(
-                                            product.id,
-                                            newVal
-                                          )
-                                        }
-                                        min={1}
-                                        max={parseInt(String(product.quantity))}
-                                      />
-                                      {hasReachedMax[product.id] && (
-                                        <p className="mt-1 text-xs text-red-500">
-                                          Maximum quantity reached
-                                        </p>
-                                      )}
-                                    </div>
+                                  {product.selectedSize && (
+                                    <p className="text-sm">
+                                      Size {product.selectedSize}
+                                    </p>
                                   )}
+                                  <QuantitySelector
+                                    product={product}
+                                    value={quantities[product.id] || 1}
+                                    onChange={(quantity) =>
+                                      setQuantities((previous) => ({
+                                        ...previous,
+                                        [product.id]: quantity,
+                                      }))
+                                    }
+                                  />
                                   {renderP2pkCartBadge(product.pubkey)}
                                   {renderListingReview(product.id)}
                                 </div>
