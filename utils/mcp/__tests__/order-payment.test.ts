@@ -141,6 +141,7 @@ describe("sendOrderPaymentDm", () => {
 
     const call = sendServerGiftWrappedDmMock.mock.calls[0]![0];
     expect(call.recipientPubkey).toBe(SELLER);
+    expect(call.retryOwnerPubkey).toBe(BUYER);
     expect(call.tags).toEqual([
       ["subject", "order-payment"],
       ["order", "mcp_1"],

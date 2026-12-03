@@ -175,5 +175,7 @@ export async function sendOrderPaymentDm(params: OrderPaymentDm) {
       token: params.token,
     }),
     tags,
+    // The buyer's web session republishes it if no relay takes it now.
+    retryOwnerPubkey: params.buyerPubkey,
   });
 }

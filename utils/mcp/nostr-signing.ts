@@ -16,6 +16,7 @@ import {
 import { NostrEvent } from "@/utils/types/types";
 import { cacheEvent, cacheEventStrict } from "@/utils/db/db-service";
 import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
+import { countAcceptingRelays } from "@/utils/nostr/relay-results";
 
 const ALGORITHM = "aes-256-gcm";
 
@@ -141,12 +142,50 @@ export class McpRelayManager {
     return [...this.relayUrls];
   }
 
-  async publish(event: NostrEvent): Promise<void> {
-    await Promise.allSettled(this.pool.publish(this.relayUrls, event as any));
+  /**
+   * Resolves with the number of relays that accepted the event. It does not
+   * reject when every relay fails, so callers have to check the count.
+   */
+  async publish(event: NostrEvent): Promise<number> {
+    const results = await Promise.allSettled(
+      this.pool.publish(this.relayUrls, event as any)
+    );
+    return countAcceptingRelays(results);
   }
 
   close(): void {
     this.pool.close(this.relayUrls);
+  }
+}
+
+/** What happened to an event on the relay side. */
+export type RelayDelivery = {
+  relayDelivered: boolean;
+  queuedForRetry: boolean;
+};
+
+/**
+ * Adds an event to its owner's retry queue, which the web app republishes from.
+ * Returns whether it was queued. Never throws: the event is already saved in
+ * the database.
+ */
+export async function queueFailedRelayPublish(
+  event: NostrEvent,
+  ownerPubkey: string,
+  relays: string[]
+): Promise<boolean> {
+  try {
+    const { trackFailedRelayPublishRecord } =
+      await import("@/utils/db/db-service");
+    return await trackFailedRelayPublishRecord({
+      eventId: event.id,
+      ownerPubkey,
+      event,
+      relays,
+    });
+  } catch (error) {
+    console.error("Failed to track failed relay publish:", error);
+    return false;
   }
 }
 
@@ -172,30 +211,26 @@ export async function signAndPublishEvent(
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
       const publishPromise = manager.publish(signedEvent);
-      const timeoutPromise = new Promise<void>((_, reject) => {
+      const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(
           () => reject(new Error("Relay publish timeout")),
           21000
         );
       });
-      await Promise.race([publishPromise, timeoutPromise]);
+      const accepted = await Promise.race([publishPromise, timeoutPromise]);
+      if (accepted === 0) {
+        throw new Error("No relay accepted the event");
+      }
     } catch (error) {
       console.warn(
         "MCP relay publish timed out or failed, but event is saved to database:",
         error
       );
-      try {
-        const { trackFailedRelayPublishRecord } =
-          await import("@/utils/db/db-service");
-        await trackFailedRelayPublishRecord({
-          eventId: signedEvent.id,
-          ownerPubkey: signedEvent.pubkey,
-          event: signedEvent,
-          relays: manager.getRelayUrls(),
-        });
-      } catch (trackError) {
-        console.error("Failed to track failed relay publish:", trackError);
-      }
+      await queueFailedRelayPublish(
+        signedEvent,
+        signedEvent.pubkey,
+        manager.getRelayUrls()
+      );
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
       if (!relayManager) {

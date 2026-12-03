@@ -3,9 +3,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   McpNostrSigner,
   McpRelayManager,
+  queueFailedRelayPublish,
+  RelayDelivery,
   signAndPublishEvent,
 } from "@/utils/mcp/nostr-signing";
 import { ApiKeyRecord, getAgentSigner } from "@/utils/mcp/auth";
+import { NostrEvent } from "@/utils/types/types";
 import { EventTemplate, getEventHash } from "nostr-tools";
 import {
   cacheEvent,
@@ -131,6 +134,23 @@ async function getSigner(apiKey: ApiKeyRecord): Promise<McpNostrSigner | null> {
   const result = await getAgentSigner(apiKey);
   if (!result) return null;
   return result.signer as McpNostrSigner;
+}
+
+// Publishes an event and queues it for the owner when no relay accepts it.
+async function publishOrQueue(
+  relayManager: McpRelayManager,
+  event: NostrEvent,
+  ownerPubkey: string
+): Promise<RelayDelivery> {
+  const relayDelivered = (await relayManager.publish(event)) > 0;
+  const queuedForRetry =
+    !relayDelivered &&
+    (await queueFailedRelayPublish(
+      event,
+      ownerPubkey,
+      relayManager.getRelayUrls()
+    ));
+  return { relayDelivered, queuedForRetry };
 }
 
 export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
@@ -1508,11 +1528,16 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const relayManager = new McpRelayManager(withBlastr(defaultRelays));
 
+        let delivery: RelayDelivery;
         try {
           await cacheEvent(recipientWrap as any);
           await cacheEvent(senderWrap as any);
-          await relayManager.publish(recipientWrap as any);
-          await relayManager.publish(senderWrap as any);
+          delivery = await publishOrQueue(
+            relayManager,
+            recipientWrap,
+            senderPubkey
+          );
+          await publishOrQueue(relayManager, senderWrap, senderPubkey);
         } finally {
           relayManager.close();
         }
@@ -1523,6 +1548,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             recipientPubkey: params.recipientPubkey,
             subject: params.subject || "general",
             isOrder: params.isOrder || false,
+            ...delivery,
           },
           startTime
         );
@@ -1610,9 +1636,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const relayManager = new McpRelayManager(withBlastr(defaultRelays));
 
+        let delivery: RelayDelivery;
         try {
           await cacheEvent(sellerWrap as any);
-          await relayManager.publish(sellerWrap as any);
+          delivery = await publishOrQueue(
+            relayManager,
+            sellerWrap,
+            senderPubkey
+          );
         } finally {
           relayManager.close();
         }
@@ -1621,7 +1652,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           {
             orderId: params.orderId,
             newAddress: params.newAddress,
-            addressChangeMessageSent: true,
+            addressChangeMessageSent: delivery.relayDelivered,
+            ...delivery,
             sellerPubkey: params.sellerPubkey,
             orderUpdated: true,
           },
@@ -1749,9 +1781,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const relayManager = new McpRelayManager(withBlastr(defaultRelays));
 
+        let delivery: RelayDelivery;
         try {
           await cacheEvent(buyerWrap as any);
-          await relayManager.publish(buyerWrap as any);
+          delivery = await publishOrQueue(
+            relayManager,
+            buyerWrap,
+            senderPubkey
+          );
         } finally {
           relayManager.close();
         }
@@ -1779,7 +1816,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             estimatedDelivery: humanReadableDate,
             etaTimestamp,
             status: "shipped",
-            messageSent: true,
+            messageSent: delivery.relayDelivered,
+            ...delivery,
           },
           startTime
         );
@@ -1873,6 +1911,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         let notificationSent = false;
         let notificationWarning: string | undefined;
+        let delivery: RelayDelivery | undefined;
 
         const isBuyerCancellation = params.status === "cancelled";
         const recipientPubkey = isBuyerCancellation
@@ -1972,8 +2011,21 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             const relayManager = new McpRelayManager(withBlastr(defaultRelays));
             try {
               await cacheEvent(wrapEvent as any);
-              await relayManager.publish(wrapEvent as any);
-              notificationSent = true;
+              delivery = await publishOrQueue(
+                relayManager,
+                wrapEvent,
+                senderPubkey
+              );
+              notificationSent = delivery.relayDelivered;
+              if (!delivery.relayDelivered) {
+                const update = isBuyerCancellation
+                  ? "Order was cancelled"
+                  : "Order status was updated";
+                const retry = delivery.queuedForRetry
+                  ? "It is queued for retry."
+                  : "It could not be queued for retry.";
+                notificationWarning = `${update} in the database, but no relay accepted the notification DM. ${retry}`;
+              }
             } finally {
               relayManager.close();
             }
@@ -1991,6 +2043,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             status: params.status,
             orderUpdated: true,
             notificationSent,
+            ...delivery,
             ...(notificationWarning ? { warning: notificationWarning } : {}),
           },
           startTime
