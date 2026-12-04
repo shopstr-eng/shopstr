@@ -9,6 +9,7 @@ import {
   fetchOrderParticipants,
   registerOrderParticipantsOnServer,
 } from "../order-participants-client";
+import { parseOrderIdList } from "@/utils/orders/order-id-list";
 
 const SELLER = "2".repeat(64);
 const ORDER_ID = "7f0c1a52-3d4e-4b6f-8a9b-0c1d2e3f4a5b";
@@ -171,6 +172,44 @@ describe("fetchOrderParticipants", () => {
     await fetchOrderParticipants(signer, orderIds);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  // Order tags come from received messages, so they can hold anything.
+  it.each([
+    ["longer than the server accepts", "x".repeat(129)],
+    ["holding a NUL character", "bad\0id"],
+  ])("still resolves the other orders with an id %s", async (_, badId) => {
+    const trusted = {
+      buyerPubkey: "1".repeat(64),
+      sellerPubkey: SELLER,
+      source: "order_participants",
+    };
+    // Answers like the endpoint: the real id validation, and no NUL
+    // characters, which the database rejects.
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      const parsed = parseOrderIdList(JSON.parse(String(init.body)).orderIds);
+      if (!parsed.ok || parsed.orderIds.some((id) => id.includes("\0"))) {
+        const status = parsed.ok ? 500 : parsed.status;
+        return { ok: false, status, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        json: async () => ({ participants: { [ORDER_ID]: trusted } }),
+      };
+    });
+
+    await expect(
+      fetchOrderParticipants(signer, [badId, ORDER_ID])
+    ).resolves.toEqual({ [ORDER_ID]: trusted });
+  });
+
+  it("sends nothing when no id can be looked up", async () => {
+    await expect(
+      fetchOrderParticipants(signer, ["x".repeat(129)])
+    ).resolves.toEqual({});
+
+    expect(createNip98AuthorizationHeaderMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("treats failed batches as unresolved instead of throwing", async () => {
