@@ -63,6 +63,35 @@ function hasBrowserCors(response: Response, requestOrigin: string): boolean {
   return normalized === "*" || normalized === requestOrigin;
 }
 
+// Reads a body only up to the limit; null when it is larger.
+async function readLimitedText(
+  response: Response,
+  maxBytes: number
+): Promise<string | null> {
+  if (Number(response.headers.get("content-length")) > maxBytes) {
+    await response.body?.cancel();
+    return null;
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytesRead = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+
+    bytesRead += value.byteLength;
+    if (bytesRead > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 type MintFetchResult =
   { ok: true; json: unknown } | { ok: false; reason: "cors" | "request" };
 
@@ -89,8 +118,8 @@ async function fetchJson(
       return { ok: false, reason: "cors" };
     }
 
-    const body = await response.text();
-    if (body.length > MAX_JSON_BYTES) return { ok: false, reason: "request" };
+    const body = await readLimitedText(response, MAX_JSON_BYTES);
+    if (body === null) return { ok: false, reason: "request" };
 
     return { ok: true, json: JSON.parse(body) as unknown };
   } catch {
