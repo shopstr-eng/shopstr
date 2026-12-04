@@ -19,6 +19,7 @@ import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
 import { countAcceptingRelays } from "@/utils/nostr/relay-results";
 
 const ALGORITHM = "aes-256-gcm";
+const AUTH_TAG_BYTES = 16;
 
 export const MCP_RELAY_ALLOWLIST = new Set([
   "wss://relay.damus.io",
@@ -67,10 +68,12 @@ export function decryptNsec(encryptedData: string): string {
   if (!ivHex || !authTagHex || !encrypted) {
     throw new Error("Invalid encrypted nsec format");
   }
+  // Without the expected length, a shortened tag would be accepted.
   const decipher = createDecipheriv(
     ALGORITHM,
     key,
-    Uint8Array.from(Buffer.from(ivHex, "hex"))
+    Uint8Array.from(Buffer.from(ivHex, "hex")),
+    { authTagLength: AUTH_TAG_BYTES }
   );
   decipher.setAuthTag(Uint8Array.from(Buffer.from(authTagHex, "hex")));
   let decrypted = decipher.update(encrypted, "hex", "utf8");
