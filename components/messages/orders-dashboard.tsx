@@ -21,9 +21,8 @@ import {
   ProductContext,
   ReviewsContext,
 } from "../../utils/context/context";
-import { NostrMessageEvent } from "../../utils/types/types";
+import type { NostrEvent, NostrMessageEvent } from "../../utils/types/types";
 import ShopstrSpinner from "../utility-components/shopstr-spinner";
-import FailureModal from "../utility-components/failure-modal";
 import { ProfileWithDropdown } from "@/components/utility-components/profile/profile-dropdown";
 import ClaimButton from "@/components/utility-components/claim-button";
 import HodlOrderActions from "@/components/hodl/hodl-order-actions";
@@ -37,14 +36,20 @@ import {
   buildOrderGroupingKey,
   getOrderConsolidationKey,
   getOrderStatusLookupKeys,
+  readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
+  RETURN_REQUEST_LABELS,
+  RETURN_REQUEST_SUBJECT,
+  type OrderReturnRequest,
+  type ReturnRequestType,
 } from "@/utils/messages/order-message-utils";
 import { generateKeys } from "@/utils/nostr/key-utilities";
 import {
   constructGiftWrappedEvent,
   constructMessageSeal,
   constructMessageGiftWrap,
+  createGiftWrapEvent,
   sendGiftWrappedMessageEvent,
 } from "@/utils/nostr/gift-wrap";
 import {
@@ -135,9 +140,8 @@ interface OrderData {
   isSubscription?: boolean;
   subscriptionFrequency?: string;
   subscriptionId?: string;
-  returnRequestSent?: boolean;
-  hasReturnRequest?: boolean;
-  returnRequestType?: string;
+  hasVerifiedParticipants?: boolean;
+  returnRequest?: OrderReturnRequest;
 }
 
 const OrdersDashboard = ({
@@ -191,14 +195,18 @@ const OrdersDashboard = ({
   const [showReturnRequestModal, setShowReturnRequestModal] = useState(false);
   const [returnRequestOrder, setReturnRequestOrder] =
     useState<OrderData | null>(null);
-  const [returnRequestType, setReturnRequestType] = useState<
-    "return" | "refund" | "exchange"
-  >("return");
+  const [returnRequestType, setReturnRequestType] =
+    useState<ReturnRequestType>("return");
   const [returnRequestMessage, setReturnRequestMessage] = useState("");
+  const [returnRequestError, setReturnRequestError] = useState("");
   const [isSendingReturnRequest, setIsSendingReturnRequest] = useState(false);
-
-  const [showFailureModal, setShowFailureModal] = useState(false);
-  const [failureText, setFailureText] = useState("");
+  const [returnRequestSentToSeller, setReturnRequestSentToSeller] =
+    useState(false);
+  const returnRequestDeliveryRef = useRef<{
+    rumor: NostrMessageEvent;
+    sellerWrap: NostrEvent;
+    buyerWrap: NostrEvent;
+  } | null>(null);
 
   const {
     signer,
@@ -391,6 +399,14 @@ const OrdersDashboard = ({
       for (const entry of chatsContext.chatsMap) {
         const chat = entry[1] as NostrMessageEvent[];
         for (const messageEvent of chat) {
+          if (
+            messageEvent.tags.some(
+              ([key, value]) =>
+                key === "subject" && value === RETURN_REQUEST_SUBJECT
+            )
+          ) {
+            continue;
+          }
           const orderTag = messageEvent.tags.find(
             (tag) => tag[0] === "order"
           )?.[1];
@@ -587,6 +603,7 @@ const OrdersDashboard = ({
               timestamp: messageEvent.created_at,
               status,
               statusTrusted: trustedStatus !== null,
+              hasVerifiedParticipants: participants !== undefined,
               messageEvent,
               address,
               pickupLocation,
@@ -767,6 +784,7 @@ const OrdersDashboard = ({
           // HODL status comes from the server-side escrow record, not a
           // relay message, so it is never re-persisted from this dashboard.
           statusTrusted: false,
+          hasVerifiedParticipants: true,
           tracking: saved.fulfillmentUpdates?.tracking,
           carrier: saved.fulfillmentUpdates?.carrier,
           eta: saved.fulfillmentUpdates?.eta,
@@ -802,34 +820,30 @@ const OrdersDashboard = ({
       }
       consolidatedOrders.sort((a, b) => b.timestamp - a.timestamp);
 
-      const returnRequestOrderIds = new Set<string>();
-      const returnRequestTypes = new Map<string, string>();
+      const ordersById = new Map(
+        consolidatedOrders.map((order) => [order.orderId, order])
+      );
       for (const entry of chatsContext?.chatsMap ?? []) {
         const chat = entry[1] as NostrMessageEvent[];
         for (const messageEvent of chat) {
-          const tagsMap = new Map(
-            messageEvent.tags
-              .filter((tag): tag is [string, string] => tag.length === 2)
-              .map(([k, v]) => [k, v])
-          );
-          const subject = tagsMap.get("subject");
-          if (subject === "return-request") {
-            const orderId = tagsMap.get("order") || "";
-            if (orderId) {
-              returnRequestOrderIds.add(orderId);
-              const reqType = tagsMap.get("status") || "return";
-              returnRequestTypes.set(orderId, reqType);
-            }
+          const request = readReturnRequest(messageEvent);
+          if (!request) continue;
+          const order = ordersById.get(request.orderId);
+          if (
+            !order?.hasVerifiedParticipants ||
+            request.event.pubkey !== order.buyerPubkey ||
+            request.sellerPubkey !== order.sellerPubkey
+          ) {
+            continue;
           }
-        }
-      }
-      for (const order of consolidatedOrders) {
-        if (returnRequestOrderIds.has(order.orderId)) {
-          order.hasReturnRequest = true;
-          order.returnRequestType =
-            returnRequestTypes.get(order.orderId) || "return";
-          if (!order.isSale) {
-            order.returnRequestSent = true;
+          const current = order.returnRequest?.event;
+          if (
+            !current ||
+            request.event.created_at > current.created_at ||
+            (request.event.created_at === current.created_at &&
+              request.event.id < current.id)
+          ) {
+            order.returnRequest = request;
           }
         }
       }
@@ -1283,12 +1297,15 @@ const OrdersDashboard = ({
   };
 
   const canShowReturnButton = (order: OrderData) => {
-    if (order.isSale) return false;
-    if (order.returnRequestSent) return false;
-    if (!order.productAddress || !order.productAddress.includes(":"))
+    if (
+      order.isSale ||
+      !order.hasVerifiedParticipants ||
+      order.buyerPubkey !== userPubkey ||
+      order.returnRequest ||
+      !order.productAddress.includes(":")
+    ) {
       return false;
-    const merchantPubkey = order.productAddress.split(":")[1];
-    if (merchantPubkey && merchantPubkey === userPubkey) return false;
+    }
     return (
       order.status === "completed" ||
       order.status === "shipped" ||
@@ -1299,7 +1316,7 @@ const OrdersDashboard = ({
   };
 
   const getDefaultReturnMessage = (
-    type: "return" | "refund" | "exchange",
+    type: ReturnRequestType,
     productTitle?: string
   ) => {
     const product = productTitle || "the product";
@@ -1325,113 +1342,84 @@ const OrdersDashboard = ({
   const handleCloseReturnRequestModal = () => {
     setShowReturnRequestModal(false);
     setReturnRequestOrder(null);
-    setReturnRequestType("return");
-    setReturnRequestMessage("");
+    setReturnRequestError("");
+    setReturnRequestSentToSeller(false);
+    returnRequestDeliveryRef.current = null;
   };
 
-  const handleReturnRequestTypeChange = (
-    type: "return" | "refund" | "exchange"
-  ) => {
+  const handleReturnRequestTypeChange = (type: ReturnRequestType) => {
     setReturnRequestType(type);
     setReturnRequestMessage(
       getDefaultReturnMessage(type, returnRequestOrder?.productTitle)
     );
+    returnRequestDeliveryRef.current = null;
   };
 
   const handleSubmitReturnRequest = async () => {
+    const message = returnRequestMessage.trim();
+    const sellerPubkey = returnRequestOrder?.sellerPubkey;
     if (
-      !returnRequestOrder ||
+      !returnRequestOrder?.hasVerifiedParticipants ||
+      !userPubkey ||
+      returnRequestOrder.buyerPubkey !== userPubkey ||
+      !sellerPubkey ||
       !signer ||
       !nostr ||
-      !returnRequestMessage.trim()
+      !message ||
+      isSendingReturnRequest
     )
       return;
 
     setIsSendingReturnRequest(true);
+    setReturnRequestError("");
+    let sentToSeller = returnRequestSentToSeller;
 
     try {
-      const decodedRandomPubkeyForSender = nip19.decode(
-        randomNpubForSenderRef.current
-      );
-      const decodedRandomPrivkeyForSender = nip19.decode(
-        randomNsecForSenderRef.current
-      );
-      const decodedRandomPubkeyForReceiver = nip19.decode(
-        randomNpubForReceiverRef.current
-      );
-      const decodedRandomPrivkeyForReceiver = nip19.decode(
-        randomNsecForReceiverRef.current
-      );
-
-      const sellerPubkey =
-        returnRequestOrder.sellerPubkey ||
-        returnRequestOrder.productAddress.split(":")[1];
-
-      if (!sellerPubkey) {
-        setFailureText("Could not determine seller for this order.");
-        setShowFailureModal(true);
-        return;
+      if (!returnRequestDeliveryRef.current) {
+        const rumor = await constructGiftWrappedEvent(
+          userPubkey,
+          sellerPubkey,
+          message,
+          RETURN_REQUEST_SUBJECT,
+          {
+            isOrder: true,
+            orderId: returnRequestOrder.orderId,
+            status: returnRequestType,
+          }
+        );
+        const payload = JSON.stringify(rumor);
+        const sellerWrap = await createGiftWrapEvent(payload, sellerPubkey, {
+          signer,
+        });
+        const buyerWrap = await createGiftWrapEvent(payload, userPubkey, {
+          signer,
+        });
+        returnRequestDeliveryRef.current = {
+          rumor: { ...rumor, sig: "", read: true },
+          sellerWrap,
+          buyerWrap,
+        };
       }
-
-      const typeLabel =
-        returnRequestType === "return"
-          ? "Return"
-          : returnRequestType === "refund"
-            ? "Refund"
-            : "Exchange";
-
-      const message = `${typeLabel} Request for order #${returnRequestOrder.orderId.slice(
-        0,
-        8
-      )}\nProduct: ${
-        returnRequestOrder.productTitle || "Unknown Product"
-      }\n\n${returnRequestMessage}`;
-
-      const giftWrappedMessageEvent = await constructGiftWrappedEvent(
-        decodedRandomPubkeyForSender.data as string,
-        sellerPubkey,
-        message,
-        "return-request",
-        {
-          productAddress: returnRequestOrder.productAddress,
-          type: 4,
-          isOrder: true,
-          orderId: returnRequestOrder.orderId,
-          buyerPubkey: userPubkey,
-          status: returnRequestType,
-        }
-      );
-
-      const sealedEvent = await constructMessageSeal(
-        signer,
-        giftWrappedMessageEvent,
-        decodedRandomPubkeyForSender.data as string,
-        sellerPubkey,
-        decodedRandomPrivkeyForSender.data as Uint8Array
-      );
-
-      const giftWrappedEvent = await constructMessageGiftWrap(
-        sealedEvent,
-        decodedRandomPubkeyForReceiver.data as string,
-        decodedRandomPrivkeyForReceiver.data as Uint8Array,
-        sellerPubkey
-      );
-
-      await sendGiftWrappedMessageEvent(nostr, giftWrappedEvent, signer);
-
-      setOrders((prevOrders) =>
-        prevOrders.map((order) =>
-          order.orderId === returnRequestOrder.orderId
-            ? { ...order, returnRequestSent: true, returnRequestType }
-            : order
-        )
-      );
-
+      const { rumor, sellerWrap, buyerWrap } = returnRequestDeliveryRef.current;
+      if (!sentToSeller) {
+        await sendGiftWrappedMessageEvent(nostr, sellerWrap, signer, {
+          requireRelayDelivery: true,
+        });
+        sentToSeller = true;
+        setReturnRequestSentToSeller(true);
+        chatsContext?.addNewlyCreatedMessageEvent(rumor, true);
+      }
+      await sendGiftWrappedMessageEvent(nostr, buyerWrap, signer, {
+        requireRelayDelivery: true,
+      });
       handleCloseReturnRequestModal();
     } catch (error) {
       console.error("Error sending return request:", error);
-      setFailureText("Failed to send return request. Please try again.");
-      setShowFailureModal(true);
+      setReturnRequestError(
+        sentToSeller
+          ? "Request sent. Your copy could not be saved. Please retry."
+          : "Delivery could not be confirmed. Please retry."
+      );
     } finally {
       setIsSendingReturnRequest(false);
     }
@@ -1770,9 +1758,14 @@ const OrdersDashboard = ({
                                 Leave Review
                               </button>
                             ) : null}
-                            {order.returnRequestSent && !order.isSale ? (
+                            {order.returnRequest && !order.isSale ? (
                               <span className="text-xs text-orange-500">
-                                Return Requested
+                                {
+                                  RETURN_REQUEST_LABELS[
+                                    order.returnRequest.type
+                                  ]
+                                }{" "}
+                                Requested
                               </span>
                             ) : canShowReturnButton(order) ? (
                               <button
@@ -1860,16 +1853,20 @@ const OrdersDashboard = ({
                                   Send Shipping Update
                                 </button>
                               )}
-                            {order.hasReturnRequest && order.isSale && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700 dark:bg-orange-900 dark:text-orange-300">
-                                {(order.returnRequestType || "return")
-                                  .charAt(0)
-                                  .toUpperCase() +
-                                  (order.returnRequestType || "return").slice(
-                                    1
-                                  )}{" "}
-                                Request
-                              </span>
+                            {order.returnRequest && order.isSale && (
+                              <details>
+                                <summary className="cursor-pointer rounded bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700 dark:bg-orange-900 dark:text-orange-300">
+                                  {
+                                    RETURN_REQUEST_LABELS[
+                                      order.returnRequest.type
+                                    ]
+                                  }{" "}
+                                  Request
+                                </summary>
+                                <p className="mt-1 max-w-sm text-xs wrap-break-word whitespace-pre-wrap">
+                                  {order.returnRequest.event.content}
+                                </p>
+                              </details>
                             )}
                           </div>
                         </td>
@@ -2173,6 +2170,9 @@ const OrdersDashboard = ({
         backdrop="blur"
         isOpen={showReturnRequestModal}
         onClose={handleCloseReturnRequestModal}
+        hideCloseButton={isSendingReturnRequest}
+        isDismissable={!isSendingReturnRequest}
+        isKeyboardDismissDisabled={isSendingReturnRequest}
         classNames={{
           body: "py-6",
           backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
@@ -2189,6 +2189,7 @@ const OrdersDashboard = ({
           </ModalHeader>
           <ModalBody>
             <div className="flex flex-col gap-4">
+              {returnRequestError && <p role="alert">{returnRequestError}</p>}
               <div>
                 <p className="text-light-text dark:text-dark-text mb-1 text-sm font-semibold">
                   Order: {returnRequestOrder?.orderId?.substring(0, 8)}...
@@ -2206,24 +2207,35 @@ const OrdersDashboard = ({
                     <button
                       key={type}
                       onClick={() => handleReturnRequestTypeChange(type)}
+                      disabled={
+                        isSendingReturnRequest || returnRequestSentToSeller
+                      }
                       className={`rounded-lg border px-3 py-1.5 text-sm font-semibold transition-colors ${
                         returnRequestType === type
                           ? "border-shopstr-purple bg-shopstr-purple/10 text-shopstr-purple dark:border-shopstr-yellow dark:bg-shopstr-yellow/10 dark:text-shopstr-yellow"
                           : "hover:border-shopstr-purple border-gray-300 bg-transparent text-gray-600 dark:border-gray-600 dark:text-gray-400"
                       }`}
                     >
-                      {type.charAt(0).toUpperCase() + type.slice(1)}
+                      {RETURN_REQUEST_LABELS[type]}
                     </button>
                   ))}
                 </div>
               </div>
               <div>
-                <label className="text-light-text dark:text-dark-text mb-2 block text-sm font-semibold">
+                <label
+                  htmlFor="return-request-message"
+                  className="text-light-text dark:text-dark-text mb-2 block text-sm font-semibold"
+                >
                   Message to Seller
                 </label>
                 <textarea
+                  id="return-request-message"
                   value={returnRequestMessage}
-                  onChange={(e) => setReturnRequestMessage(e.target.value)}
+                  onChange={(e) => {
+                    setReturnRequestMessage(e.target.value);
+                    returnRequestDeliveryRef.current = null;
+                  }}
+                  disabled={isSendingReturnRequest || returnRequestSentToSeller}
                   rows={5}
                   className="bg-light-bg text-light-text focus:border-shopstr-purple dark:bg-dark-bg dark:text-dark-text dark:focus:border-shopstr-yellow w-full rounded-md border border-gray-300 p-3 text-sm focus:outline-none dark:border-gray-600"
                   placeholder="Describe the reason for your request..."
@@ -2235,9 +2247,10 @@ const OrdersDashboard = ({
             <Button
               color="danger"
               variant="light"
+              isDisabled={isSendingReturnRequest}
               onClick={handleCloseReturnRequestModal}
             >
-              Cancel
+              {returnRequestSentToSeller ? "Close" : "Cancel"}
             </Button>
             <Button
               className={SHOPSTRBUTTONCLASSNAMES}
@@ -2247,7 +2260,7 @@ const OrdersDashboard = ({
                 isSendingReturnRequest || !returnRequestMessage.trim()
               }
             >
-              Submit Request
+              {returnRequestSentToSeller ? "Save My Copy" : "Submit Request"}
             </Button>
           </ModalFooter>
         </ModalContent>
@@ -2261,14 +2274,6 @@ const OrdersDashboard = ({
         productTitle={addressChangeOrder?.productTitle}
         currentAddress={addressChangeOrder?.address}
         error={fulfillmentError}
-      />
-      <FailureModal
-        bodyText={failureText}
-        isOpen={showFailureModal}
-        onClose={() => {
-          setShowFailureModal(false);
-          setFailureText("");
-        }}
       />
     </div>
   );
