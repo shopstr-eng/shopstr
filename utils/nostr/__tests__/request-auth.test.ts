@@ -15,6 +15,7 @@ import {
   buildClearFailedRelayPublishProof,
   buildCustomDomainCreateProof,
   buildCustomDomainDeleteProof,
+  buildCustomDomainVerifyProof,
   buildDeleteCachedEventsProof,
   buildDiscountCodeCreateProof,
   buildDiscountCodeDeleteProof,
@@ -256,6 +257,13 @@ describe("verifySignedHttpRequestProof", () => {
       action: "delete_storefront_custom_domain",
       method: "DELETE",
       path: "/api/storefront/custom-domain",
+      pubkey: "f".repeat(64),
+    });
+
+    expect(buildCustomDomainVerifyProof("f".repeat(64))).toEqual({
+      action: "verify_storefront_custom_domain",
+      method: "POST",
+      path: "/api/storefront/verify-domain",
       pubkey: "f".repeat(64),
     });
 
