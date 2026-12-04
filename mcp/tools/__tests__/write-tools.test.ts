@@ -4335,6 +4335,25 @@ describe("registerWriteTools — relay delivery in responses", () => {
   // Tools that publish one event and answer with its id.
   const PUBLISHING_CALLS: [string, Record<string, unknown>][] = [
     ["set_user_profile", { name: "Alice" }],
+    ["set_shop_profile", { name: "Shop" }],
+    [
+      "create_product_listing",
+      {
+        title: "Raw Milk",
+        description: "Fresh from the farm",
+        price: "10",
+        currency: "USD",
+      },
+    ],
+    ["update_product_listing", { dTag: "existing-tag" }],
+    [
+      "create_community_post",
+      {
+        content: "Hello community",
+        communityId: "34550:community-owner-pubkey:my-community",
+        communityPubkey: "community-owner-pubkey",
+      },
+    ],
     ["set_relay_list", { relays: [{ url: "wss://relay.example" }] }],
     ["set_blossom_servers", { servers: ["https://cdn.example"] }],
     ["set_cashu_mints", { mints: ["https://mint.example"] }],
@@ -4342,10 +4361,20 @@ describe("registerWriteTools — relay delivery in responses", () => {
     ["delete_listing", { eventIds: ["id1"] }],
   ];
 
+  // Each test sets up what it needs, so the describe also runs on its own
+  // (`-t "relay delivery in responses"`).
+  beforeEach(() => {
+    jest
+      .mocked(getDefaultRelays)
+      .mockReturnValue(["wss://relay.damus.io", "wss://nos.lol"]);
+    jest.mocked(withBlastr).mockImplementation((relays: string[]) => relays);
+    jest.mocked(signAndPublishEventWithDelivery).mockReset();
+  });
+
   function setDelivery(relayDelivered: boolean, queuedForRetry: boolean) {
     jest
       .mocked(signAndPublishEventWithDelivery)
-      .mockImplementationOnce(async (_signer: any, template: any) => ({
+      .mockImplementation(async (_signer: any, template: any) => ({
         event: {
           ...template,
           id: "signed-id",
@@ -4367,6 +4396,7 @@ describe("registerWriteTools — relay delivery in responses", () => {
       expect(payload.success).toBe(true);
       expect(payload.relayDelivered).toBe(true);
       expect(payload.queuedForRetry).toBe(false);
+      expect(payload).not.toHaveProperty("deliveryWarning");
     }
   );
 
@@ -4381,6 +4411,46 @@ describe("registerWriteTools — relay delivery in responses", () => {
       expect(payload.success).toBe(true);
       expect(payload.relayDelivered).toBe(false);
       expect(payload.queuedForRetry).toBe(true);
+    }
+  );
+
+  it.each(PUBLISHING_CALLS)(
+    "%s warns that the event is queued and only retried when the owner signs in",
+    async (toolName, args) => {
+      setDelivery(false, true);
+      const tool = getTool(registerToolsForTest(fullAccessApiKey), toolName);
+
+      const payload = textPayload(await tool(args));
+
+      expect(payload.deliveryWarning).toEqual(
+        expect.stringContaining("queued for retry")
+      );
+      expect(payload.deliveryWarning).toEqual(
+        expect.stringContaining("signs in on the web app")
+      );
+      expect(payload.deliveryWarning).not.toEqual(
+        expect.stringContaining("only in Shopstr's database")
+      );
+    }
+  );
+
+  it.each(PUBLISHING_CALLS)(
+    "%s warns that the event exists only in the database when it could not be queued",
+    async (toolName, args) => {
+      setDelivery(false, false);
+      const tool = getTool(registerToolsForTest(fullAccessApiKey), toolName);
+
+      const payload = textPayload(await tool(args));
+
+      expect(payload.success).toBe(true);
+      expect(payload.relayDelivered).toBe(false);
+      expect(payload.queuedForRetry).toBe(false);
+      expect(payload.deliveryWarning).toEqual(
+        expect.stringContaining("could not be queued for retry")
+      );
+      expect(payload.deliveryWarning).toEqual(
+        expect.stringContaining("only in Shopstr's database")
+      );
     }
   );
 });
