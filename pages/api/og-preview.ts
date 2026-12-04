@@ -6,6 +6,7 @@ import { applyRateLimit } from "@/utils/rate-limit";
 // Each call performs an outbound HTTPS fetch + HTML parse; tight per-IP
 // cap to prevent us from being used as an SSRF amplifier.
 const RATE_LIMIT = { limit: 60, windowMs: 60 * 1000 };
+const MAX_HTML_BYTES = 256 * 1024;
 
 // Server-controlled allowlist to prevent attacker-chosen outbound targets.
 // Replace entries with the domains your application is intended to preview.
@@ -74,11 +75,41 @@ function isPrivateIPv4(ip: string): boolean {
 }
 
 function isPrivateIPv6(ip: string): boolean {
-  const normalized = ip.toLowerCase();
-  if (normalized === "::1") return true;
-  if (normalized.startsWith("fe80:")) return true;
+  const normalized = (ip.toLowerCase().split("%")[0] ?? "").trim();
+  if (normalized === "::1" || normalized === "::") return true;
+  if (/^fe[89ab][0-9a-f]:/.test(normalized)) return true;
   if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
-  if (normalized === "::") return true;
+  if (normalized.startsWith("ff")) return true;
+
+  const mappedPrefix = "::ffff:";
+  if (normalized.startsWith(mappedPrefix)) {
+    const mapped = normalized.slice(mappedPrefix.length);
+    if (net.isIP(mapped) === 4) {
+      return isPrivateIPv4(mapped);
+    }
+    const hexParts = mapped.split(":");
+    const hiHex = hexParts[0];
+    const loHex = hexParts[1];
+    if (
+      hexParts.length === 2 &&
+      hiHex !== undefined &&
+      loHex !== undefined &&
+      /^[0-9a-f]{1,4}$/.test(hiHex) &&
+      /^[0-9a-f]{1,4}$/.test(loHex)
+    ) {
+      const hi = Number.parseInt(hiHex, 16);
+      const lo = Number.parseInt(loHex, 16);
+      const ipv4 = [
+        (hi >> 8) & 0xff,
+        hi & 0xff,
+        (lo >> 8) & 0xff,
+        lo & 0xff,
+      ].join(".");
+      return isPrivateIPv4(ipv4);
+    }
+    return true;
+  }
+
   return false;
 }
 
@@ -171,10 +202,50 @@ function normalizeHttpUrl(value: string | undefined, baseUrl: string): string {
   return resolveHttpUrl(value, baseUrl) ?? baseUrl;
 }
 
+async function readHtmlPrefix(response: Response): Promise<string> {
+  const reader = response.body?.getReader?.();
+  if (!reader) {
+    return (await response.text()).slice(0, MAX_HTML_BYTES);
+  }
+
+  const chunks: Uint8Array[] = [];
+  let bytesRead = 0;
+  let reachedEof = false;
+
+  try {
+    while (bytesRead < MAX_HTML_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) {
+        reachedEof = true;
+        break;
+      }
+      if (!value || value.byteLength === 0) continue;
+
+      const remaining = MAX_HTML_BYTES - bytesRead;
+      const chunk =
+        value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      chunks.push(chunk);
+      bytesRead += chunk.byteLength;
+    }
+    if (!reachedEof) {
+      await reader.cancel().catch(() => {});
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return Buffer.concat(chunks, bytesRead).toString("utf8");
+}
+
 export default async function handler(
   req: NextApiRequest,
   res: NextApiResponse
 ) {
+  if (req.method !== "GET") {
+    res.setHeader("Allow", "GET");
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+
   if (!applyRateLimit(req, res, "og-preview", RATE_LIMIT)) return;
 
   const { url } = req.query;
@@ -217,9 +288,9 @@ export default async function handler(
     return res.status(200).json(cached.data);
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
     const response = await fetch(normalizedUrl, {
       signal: controller.signal,
       redirect: "manual",
@@ -229,24 +300,34 @@ export default async function handler(
         Accept: "text/html,application/xhtml+xml",
       },
     });
-    clearTimeout(timeout);
 
     if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
       return res.status(200).json({});
     }
 
-    const contentType = response.headers.get("content-type") || "";
-    if (!contentType.includes("text/html")) {
+    const contentType = (
+      response.headers.get("content-type") || ""
+    ).toLowerCase();
+    if (
+      !contentType.includes("text/html") &&
+      !contentType.includes("application/xhtml+xml")
+    ) {
+      await response.body?.cancel?.().catch(() => {});
       return res.status(200).json({});
     }
 
-    const html = await response.text();
+    const html = await readHtmlPrefix(response);
     const ogData: OGData = {};
 
+    const rawTitleTag = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
+    const fallbackTitle = rawTitleTag
+      ? decodeHTMLEntities(rawTitleTag) || undefined
+      : undefined;
     ogData.title =
       extractMeta(html, "og:title") ??
       extractMeta(html, "twitter:title") ??
-      html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim();
+      fallbackTitle;
 
     ogData.description =
       extractMeta(html, "og:description") ??
@@ -278,5 +359,7 @@ export default async function handler(
     return res.status(200).json(ogData);
   } catch {
     return res.status(200).json({});
+  } finally {
+    clearTimeout(timeout);
   }
 }
