@@ -59,6 +59,29 @@ describe("product-filter-helpers", () => {
       ).toBe(false);
     });
 
+    it.each([
+      ["Art", "Smart Home"],
+      ["Art", "Party"],
+      ["Home", "Homemade"],
+      ["Pets", "Carpets"],
+    ])("should not match %s inside the category %s", (selected, category) => {
+      expect(
+        productSatisfiesCategoryFilter(
+          { ...mockProduct, categories: [category] },
+          new Set([selected])
+        )
+      ).toBe(false);
+    });
+
+    it("should ignore spaces around a category", () => {
+      expect(
+        productSatisfiesCategoryFilter(
+          { ...mockProduct, categories: [" Art "] },
+          new Set(["art"])
+        )
+      ).toBe(true);
+    });
+
     it("should handle special regex characters in category names correctly", () => {
       const productWithSpecialCategory = {
         ...mockProduct,
