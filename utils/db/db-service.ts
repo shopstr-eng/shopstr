@@ -194,6 +194,16 @@ export async function incrementFailedRelayPublishRetryForOwner(
   }
 }
 
+// Neon's pooled host is the direct one with "-pooler" after the endpoint id.
+// URLs that are already pooled, and other providers' hosts, are used as given.
+function toPooledDatabaseUrl(databaseUrl: string): string {
+  return databaseUrl.replace(
+    /@([^@./:?]+)(\.us-east-2\.aws\.neon\.tech)(?=[:/?]|$)/,
+    (host, endpoint: string, domain: string) =>
+      endpoint.endsWith("-pooler") ? host : `@${endpoint}-pooler${domain}`
+  );
+}
+
 // Initialize the database connection pool
 export function getDbPool(): Pool {
   if (!pool) {
@@ -203,7 +213,7 @@ export function getDbPool(): Pool {
     }
 
     // Use pooled connection for better performance
-    const poolUrl = databaseUrl.replace(".us-east-2", "-pooler.us-east-2");
+    const poolUrl = toPooledDatabaseUrl(databaseUrl);
     pool = new Pool({
       connectionString: poolUrl,
       max: 10, // Increased pool size
