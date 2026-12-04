@@ -126,24 +126,29 @@ const CommunityFeed: React.FC<CommunityFeedProps> = ({ community }) => {
 
   const isModerator = pubkey ? community.moderators.includes(pubkey) : false;
 
-  const loadPosts = useCallback(async () => {
-    if (nostr) {
+  const loadPosts = useCallback(
+    async (localRetraction?: NostrEvent) => {
+      if (!nostr) return;
       setIsLoading(true);
-      // fetch approved posts (annotated with approval metadata)
-      const approved = (await fetchCommunityPosts(
-        nostr,
-        community,
-        50
-      )) as CommunityPost[];
-      setApprovedPosts(approved);
-
-      if (isModerator) {
-        const pending = await fetchPendingPosts(nostr, community, 50);
-        setPendingPosts(pending);
+      try {
+        await Promise.all([
+          fetchCommunityPosts(nostr, community, 50, localRetraction).then(
+            (posts) => setApprovedPosts(posts as CommunityPost[])
+          ),
+          isModerator
+            ? fetchPendingPosts(nostr, community, 50, localRetraction).then(
+                setPendingPosts
+              )
+            : setPendingPosts([]),
+        ]);
+      } catch (error) {
+        console.error("Failed to load community posts", error);
+      } finally {
+        setIsLoading(false);
       }
-      setIsLoading(false);
-    }
-  }, [community, nostr, isModerator]);
+    },
+    [community, nostr, isModerator]
+  );
 
   useEffect(() => {
     loadPosts();
@@ -226,19 +231,16 @@ const CommunityFeed: React.FC<CommunityFeedProps> = ({ community }) => {
   const handleRetractApproval = async (approvalEventId?: string) => {
     if (!signer || !nostr || !approvalEventId) return;
     try {
-      await retractApproval(
+      const retraction = await retractApproval(
         signer,
         nostr,
         approvalEventId,
-        "Retracted by moderator"
+        "Retracted by moderator",
+        community.relays.approvals.length
+          ? community.relays.approvals
+          : community.relays.all
       );
-      // optimistic: move that post from approved back to pending
-      setApprovedPosts((prev) =>
-        prev.filter((p) => p.approvalEventId !== approvalEventId)
-      );
-      // reload pending posts shortly
-      const pending = await fetchPendingPosts(nostr, community, 50);
-      setPendingPosts(pending);
+      await loadPosts(retraction);
     } catch (error) {
       console.error("Failed to retract approval", error);
       alert("Failed to retract approval.");

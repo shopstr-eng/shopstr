@@ -3456,18 +3456,31 @@ describe("retractApproval", () => {
 
   it("creates a kind-5 event with the provided reason as content", async () => {
     const signer = makeSigner();
-    const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
+    const nostr = {
+      publish: jest
+        .fn()
+        .mockResolvedValue([{ status: "fulfilled", value: "" }]),
+    };
 
     const result = await retractApproval(
       signer as any,
       nostr as any,
       "approval-event-id",
-      "Violated community rules"
+      "Violated community rules",
+      ["wss://approvals.example", "wss://relay.example"]
     );
 
     expect(result.kind).toBe(5);
     expect(result.content).toBe("Violated community rules");
-    expect(result.tags).toContainEqual(["e", "approval-event-id"]);
+    expect(result.tags).toEqual([
+      ["e", "approval-event-id"],
+      ["k", "4550"],
+    ]);
+    expect(nostr.publish).toHaveBeenCalledWith(result, [
+      "wss://relay.example",
+      "wss://approvals.example",
+      "wss://sendit.nosflare.com",
+    ]);
   });
 
   it("uses a default reason string when reason is absent", async () => {

@@ -1,4 +1,5 @@
 import { NostrEvent, NostrManager } from "../nostr-manager";
+import { finalizeEvent, generateSecretKey, matchFilters } from "nostr-tools";
 import {
   buildNip50ProductSearchFilters,
   DEFAULT_NIP50_SEARCH_RELAYS,
@@ -9082,6 +9083,7 @@ describe("fetchPendingPosts", () => {
       fetch: jest
         .fn()
         .mockResolvedValueOnce([approvalEvent]) // fetchCommunityPosts: approval fetch
+        .mockResolvedValueOnce([]) // fetchCommunityPosts: no retractions
         .mockResolvedValueOnce([postApproved]) // fetchCommunityPosts: post fetch by ids
         .mockResolvedValueOnce([postApproved, postPending]), // fetchPendingPosts: request fetch
     } as any;
@@ -11046,6 +11048,220 @@ describe("fetchCommunityPosts", () => {
     jest.clearAllMocks();
   });
 
+  it("returns a post to pending when another relay still has its retracted approval", async () => {
+    const approvalRelay = "wss://approvals.example";
+    const fallbackRelay = "wss://fallback.example";
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: () => ({ relays: [fallbackRelay] }),
+    }));
+
+    const { fetchCommunityPosts, fetchPendingPosts } =
+      await import("../fetch-service");
+
+    const moderatorKey = generateSecretKey();
+    const communityAddress = "34550:moderator-pk:test-community";
+    const post = finalizeEvent(
+      {
+        kind: 1111,
+        created_at: 100,
+        tags: [["a", communityAddress]],
+        content: "A community post",
+      },
+      generateSecretKey()
+    );
+    const approval = finalizeEvent(
+      {
+        kind: 4550,
+        created_at: 200,
+        tags: [
+          ["a", communityAddress],
+          ["e", post.id],
+        ],
+        content: JSON.stringify(post),
+      },
+      moderatorKey
+    );
+    const retraction = finalizeEvent(
+      { kind: 5, created_at: 300, tags: [["e", approval.id]], content: "" },
+      moderatorKey
+    );
+    const community = makeCommunity({
+      moderators: [approval.pubkey],
+      relays: {
+        approvals: [approvalRelay],
+        requests: [],
+        metadata: [],
+        all: [approvalRelay],
+      },
+    });
+    const relayEvents = new Map([
+      [approvalRelay, [post, approval]],
+      [fallbackRelay, [retraction]],
+    ]);
+    const fetch = jest.fn(async (filters, _params, relays: string[]) =>
+      relays
+        .flatMap((relay) => relayEvents.get(relay) ?? [])
+        .filter((event) => matchFilters(filters, event))
+    );
+    const nostr = { fetch } as unknown as NostrManager;
+
+    await expect(fetchCommunityPosts(nostr, community)).resolves.toEqual([]);
+    await expect(fetchPendingPosts(nostr, community)).resolves.toEqual([post]);
+  });
+
+  it.each([
+    {
+      scenario: "another moderator's approval",
+      signer: "moderator-pk",
+      survivingId: "other-approval",
+    },
+    {
+      scenario: "a later approval by the same moderator",
+      signer: "moderator-pk",
+      survivingId: "new-approval",
+    },
+    {
+      scenario: "a retraction signed by someone else",
+      signer: "other-moderator",
+      survivingId: "first-approval",
+    },
+  ])("keeps a post public with $scenario", async ({ signer, survivingId }) => {
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: () => ({ relays: [] }),
+    }));
+    const { fetchCommunityPosts } = await import("../fetch-service");
+    const post = makeBaseEvent({ id: "post", kind: 1111 });
+    const firstApproval = makeApprovalEvent({
+      id: "first-approval",
+      created_at: 200,
+      tags: [["e", post.id]],
+    });
+    const approvals = [firstApproval];
+    if (survivingId !== firstApproval.id) {
+      approvals.push(
+        makeApprovalEvent({
+          id: survivingId,
+          pubkey:
+            survivingId === "other-approval"
+              ? "other-moderator"
+              : firstApproval.pubkey,
+          created_at: survivingId === "other-approval" ? 100 : 400,
+          tags: [["e", post.id]],
+        })
+      );
+    }
+    const retraction = makeBaseEvent({
+      kind: 5,
+      pubkey: signer,
+      created_at: 300,
+      tags: [
+        ["e", firstApproval.id],
+        ["k", "4550"],
+      ],
+    });
+    const nostr = {
+      fetch: jest
+        .fn()
+        .mockResolvedValueOnce(approvals)
+        .mockResolvedValueOnce([retraction])
+        .mockResolvedValueOnce([post]),
+    } as unknown as NostrManager;
+
+    await expect(
+      fetchCommunityPosts(
+        nostr,
+        makeCommunity({
+          moderators: [firstApproval.pubkey, "other-moderator"],
+        })
+      )
+    ).resolves.toEqual([
+      expect.objectContaining({ id: post.id, approvalEventId: survivingId }),
+    ]);
+  });
+
+  it("uses a local retraction while the relays still serve the old approval", async () => {
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: () => ({ relays: [] }),
+    }));
+    const { fetchCommunityPosts } = await import("../fetch-service");
+    const approval = makeApprovalEvent({ tags: [["e", "post"]] });
+    const retraction = makeBaseEvent({
+      kind: 5,
+      pubkey: approval.pubkey,
+      tags: [
+        ["e", approval.id],
+        ["k", "4550"],
+      ],
+    });
+    const fetch = jest
+      .fn()
+      .mockResolvedValueOnce([approval])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([makeBaseEvent({ id: "post", kind: 1111 })]);
+    const nostr = { fetch } as unknown as NostrManager;
+
+    await expect(
+      fetchCommunityPosts(nostr, makeCommunity(), 20, retraction)
+    ).resolves.toEqual([]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds retraction lookup and keeps other posts when a batch fails", async () => {
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: () => ({ relays: [] }),
+    }));
+    const { fetchCommunityPosts } = await import("../fetch-service");
+    const post = makeBaseEvent({ id: "post", kind: 1111 });
+    const approvals = Array.from({ length: 51 }, (_, index) =>
+      makeApprovalEvent({ id: `approval-${index}`, tags: [["e", post.id]] })
+    );
+    const firstBatchRetraction = makeBaseEvent({
+      kind: 5,
+      pubkey: approvals[0]!.pubkey,
+      tags: approvals.slice(0, 50).map((approval) => ["e", approval.id]),
+    });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const fetch = jest
+      .fn()
+      .mockResolvedValueOnce(approvals)
+      .mockResolvedValueOnce([firstBatchRetraction])
+      .mockRejectedValueOnce(new Error("Relay unavailable"))
+      .mockResolvedValueOnce([post]);
+    const nostr = { fetch } as unknown as NostrManager;
+
+    try {
+      await expect(
+        fetchCommunityPosts(nostr, makeCommunity())
+      ).resolves.toEqual([
+        expect.objectContaining({
+          id: post.id,
+          approvalEventId: "approval-50",
+        }),
+      ]);
+      expect(fetch).toHaveBeenNthCalledWith(
+        2,
+        [
+          {
+            kinds: [5],
+            "#e": approvals.slice(0, 50).map((approval) => approval.id),
+          },
+        ],
+        {},
+        ["wss://community-relay.example"],
+        5_000
+      );
+      expect(fetch).toHaveBeenNthCalledWith(
+        3,
+        [{ kinds: [5], "#e": ["approval-50"] }],
+        {},
+        ["wss://community-relay.example"],
+        5_000
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("returns empty array without fetching when community is null or falsy", async () => {
     jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
       getLocalStorageData: jest.fn().mockReturnValue({ relays: [] }),
@@ -11152,6 +11368,7 @@ describe("fetchCommunityPosts", () => {
       fetch: jest
         .fn()
         .mockResolvedValueOnce([earlierApproval, laterApproval])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([post]),
     } as any;
 
@@ -11219,11 +11436,12 @@ describe("fetchCommunityPosts", () => {
 
     await fetchCommunityPosts(nostr, makeCommunity() as any);
 
-    expect(nostr.fetch).toHaveBeenCalledTimes(3);
-    const secondCallIds = nostr.fetch.mock.calls[1][0][0].ids as string[];
-    const thirdCallIds = nostr.fetch.mock.calls[2][0][0].ids as string[];
-    expect(secondCallIds).toHaveLength(50);
-    expect(thirdCallIds).toHaveLength(5);
+    const postFilters = nostr.fetch.mock.calls
+      .map(([filters]: [{ kinds: number[]; ids?: string[] }[]]) => filters[0])
+      .filter((filter: { kinds: number[] }) => filter.kinds.includes(1111));
+    expect(postFilters.map(({ ids }: { ids: string[] }) => ids.length)).toEqual(
+      [50, 5]
+    );
   });
 
   it("annotates approved posts with approval metadata and sets approved: false for unapproved posts", async () => {
@@ -11260,6 +11478,7 @@ describe("fetchCommunityPosts", () => {
       fetch: jest
         .fn()
         .mockResolvedValueOnce([approval])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([approvedPost, unapprovedPost]),
     } as any;
 
@@ -11329,6 +11548,7 @@ describe("fetchCommunityPosts", () => {
       fetch: jest
         .fn()
         .mockResolvedValueOnce([approval])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([postX, postY, postZ]),
     } as any;
 
