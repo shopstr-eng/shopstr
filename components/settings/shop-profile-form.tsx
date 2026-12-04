@@ -299,6 +299,10 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       .then((data) => {
         if (contextLoadedRef.current) return; // relay beat us to it
         if (data?.shopConfig) applyShopConfig(data.shopConfig);
+        if (typeof data?.slug === "string" && data.slug) {
+          setShopSlug(data.slug);
+          setSlugInput(data.slug);
+        }
       })
       .catch((error) => {
         console.error("Failed to fetch storefront lookup data:", error);
