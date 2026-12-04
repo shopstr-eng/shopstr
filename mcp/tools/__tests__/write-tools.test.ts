@@ -23,7 +23,10 @@ import {
   payInvoiceFromAgentWallet,
   receiveAgentCashuToken,
 } from "@/utils/mcp/agent-cashu-wallet";
-import { queueFailedRelayPublish } from "@/utils/mcp/nostr-signing";
+import {
+  queueFailedRelayPublish,
+  signAndPublishEventWithDelivery,
+} from "@/utils/mcp/nostr-signing";
 import { registerWriteTools } from "@/mcp/tools/write-tools";
 import { fetchProductByIdFromDb } from "@/utils/db/db-service";
 
@@ -39,6 +42,7 @@ const mockRelayManagerMethods = {
 
 jest.mock("@/utils/mcp/nostr-signing", () => ({
   signAndPublishEvent: jest.fn(),
+  signAndPublishEventWithDelivery: jest.fn(),
   McpRelayManager: jest.fn().mockImplementation(() => mockRelayManagerMethods),
   queueFailedRelayPublish: jest.fn(),
 }));
@@ -275,6 +279,14 @@ beforeEach(() => {
         sig: "mock-sig",
       };
     });
+  // The tools publish through the delivery variant; most tests only care about
+  // the signed event, so it delegates to the signAndPublishEvent mock.
+  jest
+    .mocked(signAndPublishEventWithDelivery)
+    .mockImplementation(async (...args: any[]) => ({
+      event: await (signAndPublishEvent as any)(...args),
+      delivery: { relayDelivered: true, queuedForRetry: false },
+    }));
   jest.mocked(cacheEvent).mockResolvedValue(undefined);
   jest.mocked(fetchCachedEvents).mockResolvedValue([]);
   global.fetch = jest.fn() as any;
@@ -4317,4 +4329,128 @@ describe("registerWriteTools — (custom domain)", () => {
       expect(shopSlugDesc).not.toContain("milk.market");
     });
   });
+});
+
+describe("registerWriteTools — relay delivery in responses", () => {
+  // Tools that publish one event and answer with its id.
+  const PUBLISHING_CALLS: [string, Record<string, unknown>][] = [
+    ["set_user_profile", { name: "Alice" }],
+    ["set_shop_profile", { name: "Shop" }],
+    [
+      "create_product_listing",
+      {
+        title: "Raw Milk",
+        description: "Fresh from the farm",
+        price: "10",
+        currency: "USD",
+      },
+    ],
+    ["update_product_listing", { dTag: "existing-tag" }],
+    [
+      "create_community_post",
+      {
+        content: "Hello community",
+        communityId: "34550:community-owner-pubkey:my-community",
+        communityPubkey: "community-owner-pubkey",
+      },
+    ],
+    ["set_relay_list", { relays: [{ url: "wss://relay.example" }] }],
+    ["set_blossom_servers", { servers: ["https://cdn.example"] }],
+    ["set_cashu_mints", { mints: ["https://mint.example"] }],
+    ["publish_review", { content: "great!", productId: "prod-1" }],
+    ["delete_listing", { eventIds: ["id1"] }],
+  ];
+
+  // Each test sets up what it needs, so the describe also runs on its own
+  // (`-t "relay delivery in responses"`).
+  beforeEach(() => {
+    jest
+      .mocked(getDefaultRelays)
+      .mockReturnValue(["wss://relay.damus.io", "wss://nos.lol"]);
+    jest.mocked(withBlastr).mockImplementation((relays: string[]) => relays);
+    jest.mocked(signAndPublishEventWithDelivery).mockReset();
+  });
+
+  function setDelivery(relayDelivered: boolean, queuedForRetry: boolean) {
+    jest
+      .mocked(signAndPublishEventWithDelivery)
+      .mockImplementation(async (_signer: any, template: any) => ({
+        event: {
+          ...template,
+          id: "signed-id",
+          pubkey: TEST_PUBKEY,
+          sig: "mock-sig",
+        },
+        delivery: { relayDelivered, queuedForRetry },
+      }));
+  }
+
+  it.each(PUBLISHING_CALLS)(
+    "%s reports that a relay accepted the event",
+    async (toolName, args) => {
+      setDelivery(true, false);
+      const tool = getTool(registerToolsForTest(fullAccessApiKey), toolName);
+
+      const payload = textPayload(await tool(args));
+
+      expect(payload.success).toBe(true);
+      expect(payload.relayDelivered).toBe(true);
+      expect(payload.queuedForRetry).toBe(false);
+      expect(payload).not.toHaveProperty("deliveryWarning");
+    }
+  );
+
+  it.each(PUBLISHING_CALLS)(
+    "%s reports that the event is only queued when no relay accepted it",
+    async (toolName, args) => {
+      setDelivery(false, true);
+      const tool = getTool(registerToolsForTest(fullAccessApiKey), toolName);
+
+      const payload = textPayload(await tool(args));
+
+      expect(payload.success).toBe(true);
+      expect(payload.relayDelivered).toBe(false);
+      expect(payload.queuedForRetry).toBe(true);
+    }
+  );
+
+  it.each(PUBLISHING_CALLS)(
+    "%s warns that the event is queued and only retried when the owner signs in",
+    async (toolName, args) => {
+      setDelivery(false, true);
+      const tool = getTool(registerToolsForTest(fullAccessApiKey), toolName);
+
+      const payload = textPayload(await tool(args));
+
+      expect(payload.deliveryWarning).toEqual(
+        expect.stringContaining("queued for retry")
+      );
+      expect(payload.deliveryWarning).toEqual(
+        expect.stringContaining("signs in on the web app")
+      );
+      expect(payload.deliveryWarning).not.toEqual(
+        expect.stringContaining("only in Shopstr's database")
+      );
+    }
+  );
+
+  it.each(PUBLISHING_CALLS)(
+    "%s warns that the event exists only in the database when it could not be queued",
+    async (toolName, args) => {
+      setDelivery(false, false);
+      const tool = getTool(registerToolsForTest(fullAccessApiKey), toolName);
+
+      const payload = textPayload(await tool(args));
+
+      expect(payload.success).toBe(true);
+      expect(payload.relayDelivered).toBe(false);
+      expect(payload.queuedForRetry).toBe(false);
+      expect(payload.deliveryWarning).toEqual(
+        expect.stringContaining("could not be queued for retry")
+      );
+      expect(payload.deliveryWarning).toEqual(
+        expect.stringContaining("only in Shopstr's database")
+      );
+    }
+  );
 });
