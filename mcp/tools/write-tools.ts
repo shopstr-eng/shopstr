@@ -115,6 +115,20 @@ function errorResponse(message: string, details: string, startTime: number) {
   };
 }
 
+// An unparseable date would be published as `valid_until: "NaN"`, which readers drop, so the
+// listing would never expire. Returns the error to answer with, or null when the date is usable.
+function invalidExpirationResponse(
+  expiration: string | undefined,
+  startTime: number
+) {
+  if (!expiration || !Number.isNaN(Date.parse(expiration))) return null;
+  return errorResponse(
+    "Invalid expiration date",
+    `Could not read "${expiration}" as a date. Use ISO 8601, for example 2030-12-31T23:59:59Z.`,
+    startTime
+  );
+}
+
 function walletErrorResponse(
   fallbackMessage: string,
   error: unknown,
@@ -794,6 +808,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (apiKey.permissions !== "full_access") return permissionError();
       const signer = await getSigner(apiKey);
       if (!signer) return noSignerError();
+      const badExpiration = invalidExpirationResponse(
+        params.expiration,
+        startTime
+      );
+      if (badExpiration) return badExpiration;
 
       try {
         const pubkey = signer.getPubKey();
@@ -1047,6 +1066,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (apiKey.permissions !== "full_access") return permissionError();
       const signer = await getSigner(apiKey);
       if (!signer) return noSignerError();
+      const badExpiration = invalidExpirationResponse(
+        params.expiration,
+        startTime
+      );
+      if (badExpiration) return badExpiration;
 
       try {
         const tags: string[][] = [["d", params.dTag]];

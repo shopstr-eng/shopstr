@@ -725,6 +725,19 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(payload.dTag).toMatch(/^[0-9a-f]{16}$/);
     });
 
+    it.each(["next friday", "31/12/2026", "2026-13-01"])(
+      "refuses the expiration %p without publishing",
+      async (expiration) => {
+        const tool = getCallback();
+
+        const result = await tool({ ...baseParams, expiration });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toMatch(/Invalid expiration/i);
+        expect(signAndPublishEvent).not.toHaveBeenCalled();
+      }
+    );
+
     it("uses the provided dTag when given", async () => {
       const tool = getCallback();
       const result = await tool({ ...baseParams, dTag: "custom-tag" });
@@ -884,6 +897,19 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
         "update_product_listing"
       );
     }
+
+    it("refuses an unparseable expiration without publishing", async () => {
+      const tool = getCallback();
+
+      const result = await tool({
+        dTag: "existing-tag",
+        expiration: "next friday",
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toMatch(/Invalid expiration/i);
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
 
     it("always includes the d tag even when no other fields are provided", async () => {
       const tool = getCallback();
