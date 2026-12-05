@@ -40,6 +40,7 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { NostrNIP46Signer } from "@/utils/nostr/signers/nostr-nip46-signer";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { recordPendingWalletMelt } from "@/utils/payments/pending-wallet-melts";
 
 // Invoices are case-insensitive and are often shown in uppercase or with a
 // "lightning:" prefix, for example when copied from a QR code.
@@ -120,6 +121,7 @@ const PayButton = () => {
       const meltQuote = await wallet.createMeltQuoteBolt11(invoiceString);
       const meltQuoteTotal =
         meltQuote.amount.toNumber() + meltQuote.fee_reserve.toNumber();
+      const ownerPubkey = await signer!.getPubKey();
       const swapOutcome = await safeSwap(
         wallet,
         meltQuoteTotal,
@@ -133,6 +135,13 @@ const PayButton = () => {
         );
       }
       const { keep, send } = swapOutcome;
+      // Inputs for this mint are spent at the mint after a successful swap.
+      // Keep proofs for other mints/keysets; never leave the spent inputs in
+      // local storage after this point.
+      const proofsOutsideMint = tokens.filter(
+        (p: Proof) =>
+          !mintKeySetIds.some((keyset: MintKeyset) => keyset.id === p.id)
+      ) as Proof[];
       const deletedEventIds = [
         ...new Set([
           ...walletContext.proofEvents
@@ -162,8 +171,20 @@ const PayButton = () => {
       ];
       const meltOutcome = await safeMeltProofs(wallet, meltQuote, send);
       if (meltOutcome.status === "unpaid") {
-        // Mint never accepted the melt; original `send` proofs are unspent.
-        // Restore them to local storage and bail out.
+        // Mint never accepted the melt; swap outputs are still unspent.
+        // Persist keep+send over the spent inputs so a later prune cannot
+        // wipe the wallet down to empty (#700).
+        const restoredProofs = [...proofsOutsideMint, ...keep, ...send];
+        storage.setJson(STORAGE_KEYS.TOKENS, restoredProofs);
+        await publishProofEvent(
+          nostr!,
+          signer!,
+          mints[0]!,
+          [...keep, ...send],
+          "in",
+          sumProofAmounts([...keep, ...send]).toString(),
+          deletedEventIds
+        );
         throw new Error(
           meltOutcome.errorMessage ?? "Melt failed; payment not sent"
         );
@@ -172,16 +193,30 @@ const PayButton = () => {
         meltOutcome.status === "pending" ||
         meltOutcome.status === "unknown"
       ) {
-        // Mint may or may not pay. Quarantine the spent proofs locally
-        // (remove from balance) and surface an actionable error.
-        const remainingProofsAfterMelt = tokens.filter(
-          (p: Proof) =>
-            !mintKeySetIds?.some(
-              (keysetId: MintKeyset) => keysetId.id === p.id
-            ) || !send.some((s) => s.secret === p.secret)
-        ) as Proof[];
-        const quarantineProofArray = [...remainingProofsAfterMelt, ...keep];
-        storage.setJson(STORAGE_KEYS.TOKENS, quarantineProofArray);
+        // Keep change is spendable; quarantine `send` until the quote
+        // resolves. Do not leave the pre-swap spent inputs in the balance.
+        storage.setJson(STORAGE_KEYS.TOKENS, [...proofsOutsideMint, ...keep]);
+        recordPendingWalletMelt({
+          meltQuoteId: meltOutcome.meltQuote.quote,
+          mintUrl: mints[0]!,
+          invoice: invoiceString,
+          ownerPubkey,
+          status: meltOutcome.status,
+          recoverableProofs: keep,
+          quarantinedProofs: send,
+          errorMessage: meltOutcome.errorMessage ?? "Melt outcome ambiguous",
+        });
+        if (keep.length > 0) {
+          await publishProofEvent(
+            nostr!,
+            signer!,
+            mints[0]!,
+            keep,
+            "in",
+            sumProofAmounts(keep).toString(),
+            deletedEventIds
+          );
+        }
         throw new Error(meltOutcome.errorMessage ?? "Melt outcome ambiguous");
       }
       const changeProofs = [...keep, ...meltOutcome.changeProofs];
