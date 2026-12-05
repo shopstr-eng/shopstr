@@ -107,7 +107,9 @@ interface OrderData {
   productAddress: string;
   amount: number;
   hasSellerPayout?: boolean;
+  // Used to identify the latest message, including for orders with partial history.
   timestamp: number;
+  orderCreatedAt?: number;
   status: string;
   // Whether `status` came from a message whose sender may set it for the
   // order's trusted participants. Only trusted statuses are persisted.
@@ -143,6 +145,9 @@ interface OrderData {
   hasVerifiedParticipants?: boolean;
   returnRequest?: OrderReturnRequest;
 }
+
+const getOrderTimestamp = (order: OrderData) =>
+  order.orderCreatedAt ?? order.timestamp;
 
 const OrdersDashboard = ({
   sellerOnly = false,
@@ -604,6 +609,13 @@ const OrdersDashboard = ({
               status,
               statusTrusted: trustedStatus !== null,
               hasVerifiedParticipants: participants !== undefined,
+              orderCreatedAt:
+                subject === "order-payment" ||
+                subject === "order-info" ||
+                subject === "order-receipt" ||
+                subject === "zapsnag-order"
+                  ? messageEvent.created_at
+                  : undefined,
               messageEvent,
               address,
               pickupLocation,
@@ -737,6 +749,13 @@ const OrdersDashboard = ({
               order.timestamp > existing.timestamp
                 ? order.messageEvent
                 : existing.messageEvent,
+            orderCreatedAt:
+              order.orderCreatedAt === undefined
+                ? existing.orderCreatedAt
+                : Math.min(
+                    order.orderCreatedAt,
+                    existing.orderCreatedAt ?? order.orderCreatedAt
+                  ),
             isSale: order.isSale ?? existing.isSale,
             donationAmount: order.donationAmount ?? existing.donationAmount,
             donationPercentage:
@@ -818,7 +837,9 @@ const OrdersDashboard = ({
           }
         }
       }
-      consolidatedOrders.sort((a, b) => b.timestamp - a.timestamp);
+      consolidatedOrders.sort(
+        (a, b) => getOrderTimestamp(b) - getOrderTimestamp(a)
+      );
 
       const ordersById = new Map(
         consolidatedOrders.map((order) => [order.orderId, order])
@@ -1000,27 +1021,26 @@ const OrdersDashboard = ({
   };
 
   const getChartData = () => {
-    const valueByDate: { [key: string]: number } = {};
+    const valueByDate = new Map<number, number>();
 
     orders.forEach((order) => {
-      const date = new Date(order.timestamp * 1000).toLocaleDateString();
+      const date = new Date(getOrderTimestamp(order) * 1000);
+      const day = date.setHours(0, 0, 0, 0);
       const convertedAmount = getConvertedAmount(
         order.amount,
         order.currency || "sats"
       );
-      valueByDate[date] = (valueByDate[date] || 0) + convertedAmount;
+      valueByDate.set(day, (valueByDate.get(day) ?? 0) + convertedAmount);
     });
 
-    const sortedDates = Object.keys(valueByDate).sort(
-      (a, b) => new Date(a).getTime() - new Date(b).getTime()
-    );
+    const sortedDates = [...valueByDate.keys()].sort((a, b) => a - b);
 
     return {
-      labels: sortedDates,
+      labels: sortedDates.map((day) => new Date(day).toLocaleDateString()),
       datasets: [
         {
           label: displayCurrency === "sats" ? "Satoshi Value" : "USD Value",
-          data: sortedDates.map((date) => valueByDate[date]),
+          data: sortedDates.map((day) => valueByDate.get(day) ?? 0),
           borderColor: "rgb(147, 51, 234)",
           backgroundColor: "rgba(147, 51, 234, 0.5)",
           tension: 0.3,
@@ -1872,7 +1892,7 @@ const OrdersDashboard = ({
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {new Date(
-                            order.timestamp * 1000
+                            getOrderTimestamp(order) * 1000
                           ).toLocaleDateString()}
                         </td>
                         <td className="text-light-text dark:text-dark-text max-w-xs px-4 py-4 text-sm">
