@@ -576,6 +576,21 @@ describe("POST /api/mcp/verify-payment", () => {
           "failed"
         );
       });
+
+      it("fails the order when claim_age_seconds is NaN", async () => {
+        getMcpLightningPaymentMock.mockResolvedValueOnce(
+          makePayment({ claim_age_seconds: Number.NaN })
+        );
+
+        const res = await verify();
+
+        expect(res.statusCode).toBe(500);
+        expect(updateMcpOrderPaymentMock).toHaveBeenCalledWith(
+          "order-123",
+          "failed_order-123",
+          "failed"
+        );
+      });
     });
   });
 
