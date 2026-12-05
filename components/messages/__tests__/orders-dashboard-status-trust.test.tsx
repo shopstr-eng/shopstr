@@ -510,6 +510,36 @@ describe("OrdersDashboard seller payouts", () => {
     }
   );
 
+  it.each([false, true])(
+    "keeps the purchased quantity after fulfillment updates (reversed: %s)",
+    async (reversed) => {
+      const payment = payout("ecash", "20000");
+      payment.tags.find(([tag]) => tag === "item")?.push("3");
+      const legacyCopy = orderMessage(ALICE, { subject: "order-info" });
+      legacyCopy.tags.find(([tag]) => tag === "item")?.push("1");
+      const shipping = orderMessage(BOB, {
+        subject: "shipping-info",
+        status: "shipped",
+      });
+      shipping.tags.find(([tag]) => tag === "item")?.push("1");
+      const messages = [payment, legacyCopy, shipping];
+
+      renderDashboard(
+        BOB,
+        reversed ? messages.reverse() : messages,
+        sellerView
+      );
+
+      expect(await screen.findByText("shipped")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Coffee x 3" })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("cell", { name: "20,000 sats" })
+      ).toBeInTheDocument();
+    }
+  );
+
   it("still uses the amount saved with a Lightning escrow order", async () => {
     const escrow: StoredHodlOrder = {
       paymentHash: ORDER_ID.replaceAll("-", "").padStart(64, "0"),
