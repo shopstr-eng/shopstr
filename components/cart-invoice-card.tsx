@@ -575,6 +575,7 @@ export default function CartInvoiceCard({
       buyerPubkey = senderPubkey;
     }
 
+    const quantity = productQuantity || quantities[product.id] || 1;
     let messageSubject = "";
     let messageOptions: any = {};
     if (isPayment) {
@@ -583,7 +584,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
-        quantity: productQuantity ? productQuantity : 1,
+        quantity,
         paymentType,
         paymentReference,
         paymentProof,
@@ -606,6 +607,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
+        quantity,
         status: "confirmed",
         paymentType,
         paymentReference,
@@ -630,7 +632,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
-        quantity: productQuantity ? productQuantity : 1,
+        quantity,
         contact,
         address,
         buyerPubkey,

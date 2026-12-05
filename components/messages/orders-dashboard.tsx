@@ -462,7 +462,11 @@ const OrdersDashboard = ({
             const itemTag = messageEvent.tags.find((tag) => tag[0] === "item");
             const productAddress =
               tagsMap.get("a") || (itemTag ? itemTag[1] : "") || "";
-            const quantity = itemTag && itemTag[2] ? parseInt(itemTag[2]) : 1;
+            const itemQuantity = Number(itemTag?.[2]);
+            const quantity =
+              Number.isSafeInteger(itemQuantity) && itemQuantity > 0
+                ? itemQuantity
+                : undefined;
             const amountTag = tagsMap.get("amount") ?? "";
             // Status, buyer and seller come from the server's trusted
             // participant record, never from tags the sender wrote. Without
@@ -598,7 +602,7 @@ const OrdersDashboard = ({
               statusLookupKeys,
               buyerPubkey,
               productAddress,
-              amount: hasAmount ? amount : productPrice * quantity,
+              amount: hasAmount ? amount : productPrice * (quantity ?? 1),
               hasSellerPayout,
               timestamp: messageEvent.created_at,
               status,
@@ -615,7 +619,13 @@ const OrdersDashboard = ({
               hodlPaymentHash,
               paymentMethod,
               productTitle,
-              quantity,
+              quantity:
+                subject === "order-payment" ||
+                subject === "order-info" ||
+                subject === "order-receipt" ||
+                subject === "zapsnag-order"
+                  ? quantity
+                  : undefined,
               paymentTag,
               paymentProof,
               subject,
@@ -722,7 +732,8 @@ const OrdersDashboard = ({
                 ? order.productTitle
                 : existing.productTitle,
             productAddress: order.productAddress || existing.productAddress,
-            quantity: order.quantity || existing.quantity,
+            // Older checkout copies could default to one for a multi-unit order.
+            quantity: Math.max(order.quantity ?? 1, existing.quantity ?? 1),
             amount: amountSource.amount,
             currency: amountSource.currency,
             hasSellerPayout: amountSource.hasSellerPayout,
