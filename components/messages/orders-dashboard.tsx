@@ -598,6 +598,13 @@ const OrdersDashboard = ({
 
             ordersList.push({
               orderId,
+              orderCreatedAt:
+                subject === "order-payment" ||
+                subject === "order-info" ||
+                subject === "order-receipt" ||
+                subject === "zapsnag-order"
+                  ? messageEvent.created_at
+                  : undefined,
               orderTag: orderTag || undefined,
               orderGroupKey,
               statusLookupKeys,
@@ -609,13 +616,6 @@ const OrdersDashboard = ({
               status,
               statusTrusted: trustedStatus !== null,
               hasVerifiedParticipants: participants !== undefined,
-              orderCreatedAt:
-                subject === "order-payment" ||
-                subject === "order-info" ||
-                subject === "order-receipt" ||
-                subject === "zapsnag-order"
-                  ? messageEvent.created_at
-                  : undefined,
               messageEvent,
               address,
               pickupLocation,
