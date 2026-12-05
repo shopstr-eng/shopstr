@@ -197,6 +197,27 @@ export default function StorefrontLayout({
   const pictureUrl =
     shop?.content?.ui?.picture || profile?.content?.picture || "";
 
+  const [bannerError, setBannerError] = useState(false);
+  const [pictureError, setPictureError] = useState(false);
+
+  useEffect(() => {
+    setBannerError(false);
+  }, [bannerUrl]);
+
+  useEffect(() => {
+    setPictureError(false);
+  }, [pictureUrl]);
+
+  const safeBannerUrl = bannerUrl ? sanitizeUrl(bannerUrl) : "";
+  const showBanner = Boolean(
+    safeBannerUrl && safeBannerUrl !== "about:blank" && !bannerError
+  );
+  const safePictureUrl = pictureUrl ? sanitizeUrl(pictureUrl) : "";
+  const canShowPicture = Boolean(
+    safePictureUrl && safePictureUrl !== "about:blank" && !pictureError
+  );
+  const shopInitial = shopName.trim().charAt(0).toUpperCase();
+
   const fontHeading = storefront.fontHeading || "";
   const fontBody = storefront.fontBody || "";
   const googleFontsUrl = buildGoogleFontsUrl(fontHeading, fontBody);
@@ -398,11 +419,12 @@ export default function StorefrontLayout({
         >
           <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-2 md:px-6">
             <Link href={homeHref} className="flex items-center gap-2">
-              {pictureUrl && (
+              {canShowPicture && (
                 <img
-                  src={sanitizeUrl(pictureUrl)}
+                  src={safePictureUrl}
                   alt={shopName}
                   className="h-8 w-8 rounded-full object-cover"
+                  onError={() => setPictureError(true)}
                 />
               )}
               <span
@@ -700,12 +722,13 @@ export default function StorefrontLayout({
 
             {landingStyle === "classic" && (
               <div className="pt-14">
-                {bannerUrl && (
+                {showBanner && (
                   <div className="w-full">
                     <img
-                      src={sanitizeUrl(bannerUrl)}
+                      src={safeBannerUrl}
                       alt={`${shopName} Banner`}
                       className="h-[200px] w-full object-cover md:h-[280px]"
+                      onError={() => setBannerError(true)}
                     />
                   </div>
                 )}
@@ -714,13 +737,30 @@ export default function StorefrontLayout({
                   style={{ borderColor: colors.primary + "33" }}
                 >
                   <div className="mx-auto flex max-w-6xl items-center gap-6">
-                    {pictureUrl && (
+                    {canShowPicture ? (
                       <img
-                        src={sanitizeUrl(pictureUrl)}
+                        src={safePictureUrl}
                         alt={shopName}
                         className="h-20 w-20 rounded-full border-4 object-cover"
                         style={{ borderColor: colors.primary }}
+                        onError={() => setPictureError(true)}
                       />
+                    ) : (
+                      pictureUrl &&
+                      shopInitial && (
+                        <div
+                          role="img"
+                          aria-label={shopName}
+                          className="flex h-20 w-20 items-center justify-center rounded-full border-4 text-2xl font-bold"
+                          style={{
+                            borderColor: colors.primary,
+                            backgroundColor: colors.primary + "22",
+                            color: "var(--sf-text)",
+                          }}
+                        >
+                          {shopInitial}
+                        </div>
+                      )
                     )}
                     <div>
                       <h1
@@ -748,13 +788,30 @@ export default function StorefrontLayout({
               <div className="px-6 pt-20 pb-4">
                 <div className="mx-auto max-w-6xl">
                   <div className="flex items-center gap-4">
-                    {pictureUrl && (
+                    {canShowPicture ? (
                       <img
-                        src={sanitizeUrl(pictureUrl)}
+                        src={safePictureUrl}
                         alt={shopName}
                         className="h-12 w-12 rounded-full object-cover"
                         style={{ borderColor: colors.primary }}
+                        onError={() => setPictureError(true)}
                       />
+                    ) : (
+                      pictureUrl &&
+                      shopInitial && (
+                        <div
+                          role="img"
+                          aria-label={shopName}
+                          className="flex h-12 w-12 items-center justify-center rounded-full border-2 text-lg font-bold"
+                          style={{
+                            borderColor: colors.primary,
+                            backgroundColor: colors.primary + "22",
+                            color: "var(--sf-text)",
+                          }}
+                        >
+                          {shopInitial}
+                        </div>
+                      )
                     )}
                     <h1
                       className="font-heading text-2xl font-bold"
