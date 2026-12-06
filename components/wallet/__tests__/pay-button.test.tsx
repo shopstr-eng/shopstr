@@ -508,6 +508,41 @@ describe("PayButton Component", () => {
     );
   });
 
+  test("does not swap when signer returns no pubkey", async () => {
+    const mockInvoice = "lnbc100n...";
+    const emptySigner = {
+      getPubKey: jest.fn().mockResolvedValue(""),
+    };
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "empty-pubkey-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+
+    renderComponent(emptySigner);
+
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: mockInvoice } });
+
+    const modal = screen.getByRole("dialog");
+    const submitButton = within(modal).getByRole("button", { name: "Pay" });
+    fireEvent.click(submitButton);
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment failed!")).toBeVisible();
+    });
+
+    expect(emptySigner.getPubKey).toHaveBeenCalledTimes(1);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorageMock.getItem("tokens") || "[]")).toEqual(
+      initialTokens
+    );
+    expect(localStorageMock.getItem("shopstr.pendingWalletMelts")).toBeNull();
+  });
+
   test("closes payment failed modal", async () => {
     const mockInvoice = "lnbc100n...";
     mockCreateMeltQuote.mockResolvedValue({

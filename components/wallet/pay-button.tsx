@@ -112,6 +112,7 @@ const PayButton = () => {
       const meltQuoteTotal =
         meltQuote.amount.toNumber() + meltQuote.fee_reserve.toNumber();
       const ownerPubkey = await signer!.getPubKey();
+      if (!ownerPubkey) throw new Error("Signer returned no pubkey");
       const swapOutcome = await safeSwap(
         wallet,
         meltQuoteTotal,
