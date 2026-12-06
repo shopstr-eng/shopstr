@@ -105,6 +105,7 @@ import {
   toDisplayAmount,
   toDisplaySavings,
 } from "@/utils/payments/display-amounts";
+import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import SignInModal from "./sign-in/SignInModal";
 import currencySelection from "../public/currencySelection.json";
@@ -2298,11 +2299,8 @@ export default function ProductInvoiceCard({
     }
   };
 
-  // Calculate discounted price with proper rounding
-  const discountAmount =
-    appliedDiscount > 0
-      ? Math.ceil(((currentPrice * appliedDiscount) / 100) * 100) / 100
-      : 0;
+  // Same discount as the server charges (utils/payments/listing-pricing.ts).
+  const discountAmount = computeDiscountAmount(currentPrice, appliedDiscount);
 
   const discountedPrice =
     appliedDiscount > 0 ? currentPrice - discountAmount : currentPrice;
@@ -2692,18 +2690,6 @@ export default function ProductInvoiceCard({
                             )}
                           </span>
                         </div>
-                        {productData.shippingCost! > 0 &&
-                          formType === "shipping" && (
-                            <div className="flex justify-between text-sm">
-                              <span className="ml-2">Shipping cost:</span>
-                              <span>
-                                {formatWithCommas(
-                                  productData.shippingCost!,
-                                  productData.currency
-                                )}
-                              </span>
-                            </div>
-                          )}
                         <div className="flex justify-between text-sm text-green-600 dark:text-green-400">
                           <span className="ml-2">
                             {discountCode || "Discount"} ({appliedDiscount}%):

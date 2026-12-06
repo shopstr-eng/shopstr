@@ -950,6 +950,25 @@ describe("handleCreateOrder validation & pricing", () => {
       });
     });
 
+    it("charges the same whole-sat amount as the web checkout for a fractional discounted price", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "999", "sats"]]),
+      ]);
+      validateDiscountCodeMock.mockResolvedValue({
+        valid: true,
+        discount_percentage: 10,
+      });
+
+      const res = await createOrder({
+        productId: "product-1",
+        discountCode: "SAVE10",
+      });
+
+      // 10% off 999 is 899.1; the web checkout charges 900 for it.
+      expect(res.statusCode).toBe(402);
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledWith(900);
+    });
+
     it("leaves subtotal unchanged when validateDiscountCode resolves invalid", async () => {
       listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
@@ -1221,14 +1240,17 @@ describe("handleLightningPayment", () => {
     ]);
   }
 
-  it("rounds a fractional totalAmount to the nearest integer sats before requesting a mint quote", async () => {
-    withPricedProduct([["price", "1000.6", "sats"]]);
+  it.each(["1000.6", "1000.1"])(
+    "rounds a fractional total of %s sats up to a whole sat before requesting a mint quote, as the web checkout does",
+    async (price) => {
+      withPricedProduct([["price", price, "sats"]]);
 
-    const res = await createOrder({ productId: "product-1" });
+      const res = await createOrder({ productId: "product-1" });
 
-    expect(res.statusCode).toBe(402);
-    expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledWith(1001);
-  });
+      expect(res.statusCode).toBe(402);
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledWith(1001);
+    }
+  );
 
   it("creates the order with payment_ref 'ln_<quote>' using the buyer/seller/product/quantity/amount/currency/shippingAddress computed by handleCreateOrder", async () => {
     withPricedProduct();
@@ -1445,6 +1467,16 @@ describe("handleLightningPayment", () => {
       };
       expect(body.payment.amount).toBe(150_000);
       expect(body.payment.currency).toBe("sats");
+    });
+
+    it("rounds a fractional converted amount up to a whole sat, as the web checkout does", async () => {
+      withPricedProduct([["price", "100", "USD"]]);
+      getSatoshiValueMock.mockResolvedValue(150_000.2);
+
+      const res = await createOrder({ productId: "product-1" });
+
+      expect(res.statusCode).toBe(402);
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledWith(150_001);
     });
 
     it("returns 502 with a conversion error without creating an invoice or order when rate lookup rejects", async () => {

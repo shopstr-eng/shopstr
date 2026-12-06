@@ -40,6 +40,7 @@ import {
   PricingValidationError,
   requireAvailableListing,
 } from "@/utils/payments/listing-pricing";
+import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
 
@@ -319,7 +320,9 @@ async function handleCreateOrder(
       );
       if (discountResult.valid && discountResult.discount_percentage) {
         discountPercentage = discountResult.discount_percentage;
-        subtotal = subtotal * (1 - discountPercentage / 100);
+        // Same discount rounding as the web checkout.
+        subtotal =
+          subtotal - computeDiscountAmount(subtotal, discountPercentage);
       }
     }
 
@@ -414,7 +417,8 @@ async function convertOrderTotalToSats(
 ): Promise<number> {
   const normalizedCurrency = currency.toLowerCase();
   if (normalizedCurrency === "sats" || normalizedCurrency === "sat") {
-    return toCashuMintAmountSats(Math.round(total));
+    // Rounds up to a whole sat, as the web checkout does.
+    return toCashuMintAmountSats(total);
   }
 
   // The fiat conversion depends on an external price API; bound it so a
@@ -444,7 +448,7 @@ async function convertOrderTotalToSats(
     if (timeout !== undefined) clearTimeout(timeout);
   }
 
-  return toCashuMintAmountSats(Math.round(sats));
+  return toCashuMintAmountSats(sats);
 }
 
 // Escrow sellers need a locked token and an arbiter registration, which this
