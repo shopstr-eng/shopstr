@@ -1284,7 +1284,9 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       productId: z
         .string()
         .optional()
-        .describe("Product event ID being reviewed"),
+        .describe(
+          "Product event ID being reviewed. The review is addressed to that listing, so it shows on the listing page."
+        ),
       sellerPubkey: z
         .string()
         .optional()
@@ -1318,18 +1320,42 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           );
         }
 
-        const pubkey = signer.getPubKey();
-        const dTag = params.productId
-          ? `${pubkey}:${params.productId}`
-          : `${pubkey}:${params.sellerPubkey}`;
-
-        const tags: string[][] = [["d", dTag]];
+        let dTag: string;
+        const tags: string[][] = [];
 
         if (params.productId) {
-          tags.push(["e", params.productId]);
-        }
-        if (params.sellerPubkey) {
-          tags.push(["p", params.sellerPubkey]);
+          // Shopstr reads product reviews by the listing address, so the d
+          // tag must be "a:30402:<seller>:<listing d tag>" (NIP-85).
+          const product = await fetchProductByIdFromDb(params.productId, {
+            rethrow: true,
+          });
+          const productDTag =
+            product?.kind === 30402
+              ? product.tags.find((tag) => tag[0] === "d")?.[1]
+              : undefined;
+          if (!product || !productDTag) {
+            return errorResponse(
+              "Product not found",
+              `No cached listing has the event id ${params.productId}`,
+              startTime
+            );
+          }
+          if (params.sellerPubkey && params.sellerPubkey !== product.pubkey) {
+            return errorResponse(
+              "Seller mismatch",
+              "sellerPubkey is not the seller of productId",
+              startTime
+            );
+          }
+          dTag = `a:30402:${product.pubkey}:${productDTag}`;
+          tags.push(
+            ["d", dTag],
+            ["e", params.productId],
+            ["p", product.pubkey]
+          );
+        } else {
+          dTag = `${signer.getPubKey()}:${params.sellerPubkey}`;
+          tags.push(["d", dTag], ["p", params.sellerPubkey!]);
         }
 
         if (params.ratings) {

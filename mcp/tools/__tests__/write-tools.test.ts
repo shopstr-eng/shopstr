@@ -1135,6 +1135,25 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       return getTool(registerToolsForTest(fullAccessApiKey), "publish_review");
     }
 
+    const PRODUCT_SELLER = "seller-pubkey";
+
+    beforeEach(() => {
+      jest.mocked(fetchProductByIdFromDb).mockResolvedValue({
+        id: "prod-1",
+        pubkey: PRODUCT_SELLER,
+        created_at: 1_700_000_000,
+        kind: 30402,
+        tags: [["d", "listing-d"]],
+        content: "",
+        sig: "sig",
+      });
+    });
+
+    // clearAllMocks keeps implementations, so drop the default product here.
+    afterEach(() => {
+      jest.mocked(fetchProductByIdFromDb).mockReset();
+    });
+
     it("rejects when neither productId nor sellerPubkey is provided", async () => {
       const tool = getCallback();
       const result = await tool({ content: "great!" });
@@ -1144,18 +1163,77 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(signAndPublishEvent).not.toHaveBeenCalled();
     });
 
-    it("builds dTag as '<pubkey>:<productId>' and tags the product when productId is given", async () => {
+    it("addresses a product review to the listing, the way the Shopstr app reads it", async () => {
       const tool = getCallback();
-      await tool({ content: "great!", productId: "prod-1" });
+      const result = await tool({ content: "great!", productId: "prod-1" });
 
+      expect(fetchProductByIdFromDb).toHaveBeenCalledWith("prod-1", {
+        rethrow: true,
+      });
       const template = jest.mocked(signAndPublishEvent).mock
         .calls[0]![1] as any;
-      expect(template.tags).toEqual(
-        expect.arrayContaining([
-          ["d", `${TEST_PUBKEY}:prod-1`],
-          ["e", "prod-1"],
-        ])
+      expect(template.tags.slice(0, 3)).toEqual([
+        ["d", `a:30402:${PRODUCT_SELLER}:listing-d`],
+        ["e", "prod-1"],
+        ["p", PRODUCT_SELLER],
+      ]);
+      expect(textPayload(result).review.dTag).toBe(
+        `a:30402:${PRODUCT_SELLER}:listing-d`
       );
+    });
+
+    it("returns 'Product not found' without publishing when the product is not cached", async () => {
+      jest.mocked(fetchProductByIdFromDb).mockResolvedValueOnce(null);
+      const tool = getCallback();
+
+      const result = await tool({ content: "great!", productId: "missing" });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toBe("Product not found");
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
+    it("returns 'Product not found' when the event is not a kind 30402 listing with a d tag", async () => {
+      jest.mocked(fetchProductByIdFromDb).mockResolvedValueOnce({
+        id: "prod-1",
+        pubkey: PRODUCT_SELLER,
+        created_at: 1_700_000_000,
+        kind: 30402,
+        tags: [],
+        content: "",
+        sig: "sig",
+      });
+      const tool = getCallback();
+
+      const result = await tool({ content: "great!", productId: "prod-1" });
+
+      expect(textPayload(result).error).toBe("Product not found");
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
+    it("rejects a sellerPubkey that is not the seller of productId", async () => {
+      const tool = getCallback();
+
+      const result = await tool({
+        content: "great!",
+        productId: "prod-1",
+        sellerPubkey: "someone-else",
+      });
+
+      expect(textPayload(result).error).toBe("Seller mismatch");
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
+    it("returns errorResponse when the product lookup fails", async () => {
+      jest
+        .mocked(fetchProductByIdFromDb)
+        .mockRejectedValueOnce(new Error("Failed to fetch product by id"));
+      const tool = getCallback();
+
+      const result = await tool({ content: "great!", productId: "prod-1" });
+
+      expect(textPayload(result).error).toBe("Failed to publish review");
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
     });
 
     it("builds dTag as '<pubkey>:<sellerPubkey>' and tags the seller when only sellerPubkey is given", async () => {
