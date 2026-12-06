@@ -122,12 +122,52 @@ function invalidExpirationResponse(
   expiration: string | undefined,
   startTime: number
 ) {
-  if (!expiration || !Number.isNaN(Date.parse(expiration))) return null;
+  if (!expiration || isValidIso8601Date(expiration)) return null;
   return errorResponse(
     "Invalid expiration date",
     `Could not read "${expiration}" as a date. Use ISO 8601, for example 2030-12-31T23:59:59Z.`,
     startTime
   );
+}
+
+// Strict ISO 8601 (YYYY-MM-DD, optional time, optional timezone), checked before `Date.parse`.
+// `Date.parse` alone is too lenient: it accepts "1" (-> 2000-12-31), "0" (-> 1999-12-31),
+// non-ISO forms like "12/31/2026" (read in the server's local timezone), and silently rolls
+// impossible dates over ("2026-02-30" -> 2026-03-02), any of which would publish a wrong
+// `valid_until`. The timestamp writers use `new Date(...)`, which shares this parsing.
+const ISO_8601_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
+
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return DAYS_IN_MONTH[month - 1]!;
+}
+
+function isValidIso8601Date(value: string): boolean {
+  const match = ISO_8601_RE.exec(value);
+  if (!match) return false;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > daysInMonth(year, month)) return false;
+
+  // Reject an out-of-range time (incl. ISO 24:00 / leap-second 60) that `Date` would roll over.
+  if (match[4] !== undefined) {
+    if (Number(match[4]) > 23) return false;
+    if (Number(match[5]) > 59) return false;
+    if (match[6] !== undefined && Number(match[6]) > 59) return false;
+  }
+
+  // Final safety: `Date` must actually parse it to a finite timestamp.
+  return !Number.isNaN(Date.parse(value));
 }
 
 function walletErrorResponse(
