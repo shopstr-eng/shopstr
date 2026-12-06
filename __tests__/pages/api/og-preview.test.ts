@@ -226,4 +226,126 @@ describe("/api/og-preview", () => {
     await request(0);
     expect(global.fetch).toHaveBeenCalledTimes(502);
   });
+
+  it("rejects non-GET requests with 405 and Allow header", async () => {
+    const req = {
+      ...createRequest("https://shopstr.store/method-check"),
+      method: "POST",
+    } as unknown as NextApiRequest;
+    const res = createResponse();
+
+    await handler(req, res as unknown as NextApiResponse);
+
+    expect(res.statusCode).toBe(405);
+    expect(res.headers.Allow).toBe("GET");
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it("blocks IPv4-mapped IPv6 addresses pointing to private ranges", async () => {
+    for (const address of [
+      "::ffff:127.0.0.1",
+      "::ffff:7f00:1",
+      "::ffff:a9fe:a9fe",
+    ]) {
+      lookupMock.mockResolvedValueOnce([{ family: 6, address }]);
+      const res = createResponse();
+
+      await handler(
+        createRequest("https://shopstr.store/ipv6-private-check"),
+        res as unknown as NextApiResponse
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(global.fetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("stops reading oversized HTML responses past the size limit and still parses head metadata", async () => {
+    const headChunk = Buffer.from(
+      '<html><head><meta property="og:title" content="Large page"></head><body>'
+    );
+    const fillerChunk = Buffer.alloc(64 * 1024, "a");
+    let reads = 0;
+    const cancel = jest.fn().mockResolvedValue(undefined);
+    const releaseLock = jest.fn();
+
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === "content-type"
+            ? "text/html; charset=utf-8"
+            : null,
+      },
+      body: {
+        getReader: () => ({
+          read: jest.fn(async () => {
+            reads += 1;
+            if (reads === 1) return { done: false, value: headChunk };
+            if (reads <= 20) return { done: false, value: fillerChunk };
+            return { done: true, value: undefined };
+          }),
+          cancel,
+          releaseLock,
+        }),
+      },
+    });
+
+    const res = createResponse();
+    await handler(
+      createRequest("https://shopstr.store/oversized-page"),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonBody).toEqual({
+      title: "Large page",
+      url: "https://shopstr.store/oversized-page",
+    });
+    expect(reads).toBeLessThan(10);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it("decodes HTML entities in fallback title tags and accepts application/xhtml+xml", async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === "content-type"
+            ? "APPLICATION/XHTML+XML; charset=utf-8"
+            : null,
+      },
+      text: async () =>
+        "<html><head><title> Coffee &amp; Tea &#039;Special&#039; </title></head></html>",
+    });
+
+    const res = createResponse();
+    await handler(
+      createRequest("https://shopstr.store/xhtml-title"),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonBody).toEqual({
+      title: "Coffee & Tea 'Special'",
+      url: "https://shopstr.store/xhtml-title",
+    });
+  });
+
+  it("clears the abort timeout when fetch rejects", async () => {
+    const clearTimeoutSpy = jest.spyOn(global, "clearTimeout");
+    (global.fetch as jest.Mock).mockRejectedValue(new Error("network error"));
+
+    const res = createResponse();
+    await handler(
+      createRequest("https://shopstr.store/fetch-reject"),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonBody).toEqual({});
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
+  });
 });
