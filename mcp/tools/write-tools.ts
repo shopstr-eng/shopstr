@@ -1297,7 +1297,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
               .describe(
                 "Rating category. Shopstr uses 'thumb' (overall), 'quality', 'accuracy', 'value', 'delivery'"
               ),
-            value: z.number().describe("Rating value from 0 (bad) to 1 (good)"),
+            // The site clamps every rating into 0..1 when it reads a review
+            // (parseRatingValue), so a value outside it would show as a
+            // different score than the one sent: 2 on a 1-5 scale becomes 1.
+            value: z
+              .number()
+              .min(0)
+              .max(1)
+              .describe("Rating value from 0 (bad) to 1 (good)"),
           })
         )
         .optional()

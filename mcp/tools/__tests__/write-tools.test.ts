@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { z } from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ApiKeyRecord } from "@/utils/mcp/auth";
 import { getAgentSigner } from "@/utils/mcp/auth";
@@ -1178,8 +1179,8 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
         content: "great!",
         productId: "prod-1",
         ratings: [
-          { category: "quality", value: 5 },
-          { category: "shipping", value: 4 },
+          { category: "quality", value: 1 },
+          { category: "shipping", value: 0.5 },
         ],
       });
 
@@ -1187,12 +1188,28 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
         .calls[0]![1] as any;
       expect(template.tags).toEqual(
         expect.arrayContaining([
-          ["rating", "5", "quality"],
-          ["rating", "4", "shipping"],
+          ["rating", "1", "quality"],
+          ["rating", "0.5", "shipping"],
         ])
       );
       expect(template.kind).toBe(31555);
       expect(template.content).toBe("great!");
+    });
+
+    it("only accepts rating values from 0 to 1", () => {
+      getCallback();
+      const schema = z.object(
+        toolRegistry.get("publish_review")!.options.inputSchema
+      );
+      const parse = (value: number) =>
+        schema.safeParse({
+          content: "ok",
+          productId: "prod-1",
+          ratings: [{ category: "thumb", value }],
+        }).success;
+
+      expect([0, 0.5, 1].map(parse)).toEqual([true, true, true]);
+      expect([-1, 1.5, 2, 5].map(parse)).toEqual([false, false, false, false]);
     });
 
     it("calls cacheEvent in addition to signAndPublishEvent", async () => {
