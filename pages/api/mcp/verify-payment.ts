@@ -152,7 +152,12 @@ export default async function handler(
             orderId,
           });
         }
-        if (payment.claim_age_seconds < MINT_CLAIM_TIMEOUT_SECONDS) {
+        const hasActiveClaim =
+          typeof payment.claim_age_seconds === "number" &&
+          Number.isFinite(payment.claim_age_seconds) &&
+          payment.claim_age_seconds >= 0 &&
+          payment.claim_age_seconds < MINT_CLAIM_TIMEOUT_SECONDS;
+        if (hasActiveClaim) {
           return res.status(200).json({
             success: true,
             status: "processing",
