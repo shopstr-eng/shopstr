@@ -484,9 +484,16 @@ const DisplayProducts = ({
     }
   };
 
+  // Filters run in an effect, so for one render after the product list
+  // changes, filteredProducts still holds the previous result. The list
+  // changes often after the first load (database batches, relay results,
+  // follows), so only treat this as loading while nothing is on screen yet.
+  // Otherwise the spinner flashes above the grid on every refresh.
   const isFilteringPending = filteredFrom !== productEvents;
   const isLoadingProducts =
-    isProductsLoading || isNip50SearchLoading || isFilteringPending;
+    isProductsLoading ||
+    isNip50SearchLoading ||
+    (isFilteringPending && filteredProducts.length === 0);
 
   return (
     <>
