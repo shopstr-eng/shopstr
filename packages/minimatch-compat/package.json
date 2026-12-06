@@ -6,6 +6,6 @@
   "main": "index.cjs",
   "license": "GPL-3.0-only",
   "dependencies": {
-    "minimatch-patched": "npm:minimatch@11.0.4"
+    "minimatch-patched": "npm:minimatch@11.0.10"
   }
 }
