@@ -1,4 +1,4 @@
-import { Filter } from "nostr-tools";
+import { type Filter, verifyEvent } from "nostr-tools";
 import {
   NostrEvent,
   NostrMessageEvent,
@@ -1284,7 +1284,10 @@ export const fetchGiftWrappedChatsAndMessages = async (
       return;
     } else {
       // Load from database first
-      const chatMessagesFromCache = new Map<string, NostrMessageEvent>();
+      const chatMessagesFromCache = new Map<
+        string,
+        NostrEvent & { is_read: boolean }
+      >();
 
       if (!signer) {
         // The cached-messages endpoint requires a signed proof of pubkey
@@ -1310,14 +1313,15 @@ export const fetchGiftWrappedChatsAndMessages = async (
             }
           );
           if (response.ok) {
-            const messagesFromDb = await response.json();
+            const messagesFromDb: (NostrEvent & { is_read: boolean })[] =
+              await response.json();
             for (const event of messagesFromDb) {
-              if (!chatMessagesFromCache.has(event.id)) {
-                chatMessagesFromCache.set(event.id, {
-                  ...event,
-                  sig: event.sig || "",
-                  read: event.is_read === true,
-                } as NostrMessageEvent);
+              if (
+                event?.kind === 1059 &&
+                typeof event.id === "string" &&
+                !chatMessagesFromCache.has(event.id)
+              ) {
+                chatMessagesFromCache.set(event.id, event);
               }
             }
           } else {
@@ -1345,18 +1349,44 @@ export const fetchGiftWrappedChatsAndMessages = async (
           }
         };
 
-        const fetchedEvents = await nostr.fetch(
-          [
-            {
-              kinds: [1059],
-              "#p": [userPubkey],
-            },
-          ],
-          {},
-          relays
-        );
+        let relayFailure: { cause: unknown } | undefined;
+        const { events: fetchedEvents, complete } = await nostr
+          .fetchWithStatus([{ kinds: [1059], "#p": [userPubkey] }], {}, relays)
+          .catch((cause: unknown) => {
+            if (chatMessagesFromCache.size === 0) throw cause;
+            relayFailure = { cause };
+            return { events: [], complete: false };
+          });
 
-        for (const event of fetchedEvents) {
+        const eventsToUnwrap = new Map(
+          fetchedEvents.map((event) => [event.id, event])
+        );
+        if (!complete) {
+          const now = Math.floor(Date.now() / 1000);
+          for (const [id, event] of chatMessagesFromCache) {
+            if (
+              eventsToUnwrap.has(id) ||
+              !verifyEvent(event) ||
+              !event.tags.some(
+                ([name, value]) => name === "p" && value === userPubkey
+              )
+            ) {
+              continue;
+            }
+
+            const expirationTag = event.tags.find(
+              ([name]) => name === "expiration"
+            );
+            if (expirationTag) {
+              const expiration = Number(expirationTag[1]);
+              if (!Number.isSafeInteger(expiration) || expiration <= now)
+                continue;
+            }
+            eventsToUnwrap.set(id, event);
+          }
+        }
+
+        for (const event of eventsToUnwrap.values()) {
           // Anyone can send a gift wrap to this pubkey. Skip anything that
           // does not unwrap cleanly instead of failing the whole inbox.
           const rumor = await unwrapGiftWrap(event, signer!);
@@ -1391,29 +1421,20 @@ export const fetchGiftWrappedChatsAndMessages = async (
             );
             continue;
           }
-          const cachedMessage = chatMessagesFromCache.get(event.id);
-          let chatMessage: NostrMessageEvent;
-          if (cachedMessage) {
-            chatMessage = {
-              ...messageEvent,
-              sig: "",
-              read: cachedMessage.read,
-              wrappedEventId: event.id,
-            };
-          } else {
-            chatMessage = {
-              ...messageEvent,
-              sig: "",
-              read: false,
-              wrappedEventId: event.id,
-            };
-          }
+          const chatMessage: NostrMessageEvent = {
+            ...messageEvent,
+            sig: "",
+            read: chatMessagesFromCache.get(event.id)?.is_read === true,
+            wrappedEventId: event.id,
+          };
           if (senderPubkey === userPubkey) {
             addToChatsMap(recipientPubkey, chatMessage);
           } else {
             addToChatsMap(senderPubkey, chatMessage);
           }
         }
+
+        if (relayFailure && chatsMap.size === 0) throw relayFailure.cause;
 
         chatsMap.forEach((value) => {
           value.sort(

@@ -3420,7 +3420,7 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
-    test("fetchAllMessagesFromDb maps rows with read status", async () => {
+    test("fetchAllMessagesFromDb maps PostgreSQL timestamps and read status", async () => {
       const client: MockDbClient = {
         query: jest.fn(async (q: QueryInput) => {
           const text = typeof q === "string" ? q : q.text || "";
@@ -3430,7 +3430,7 @@ describe("db-service helpers", () => {
                 {
                   id: "message-1",
                   pubkey: "sender-1",
-                  created_at: 20,
+                  created_at: "20",
                   kind: 1059,
                   tags: [["p", "recipient-1"]],
                   content: "message content",
