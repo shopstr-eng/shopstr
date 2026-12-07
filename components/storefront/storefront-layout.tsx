@@ -17,6 +17,7 @@ import {
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import { ProfileWithDropdown } from "@/components/utility-components/profile/profile-dropdown";
 import SignInModal from "@/components/sign-in/SignInModal";
+import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import {
   ShopProfile,
   StorefrontConfig,
@@ -62,14 +63,37 @@ const DEFAULT_COLORS: StorefrontColorScheme = {
 interface StorefrontLayoutProps {
   shopPubkey: string;
   currentPage?: string;
+  customDomainPath?: string;
   initialSlug?: string;
   initialShopConfig?: Record<string, unknown> | null;
   initialCreatedAt?: number;
 }
 
+function getCustomDomainPage(path: string, shopSlug: string): string | null {
+  const pathname = path.replace(/\/$/, "");
+  const shopPath = `/shop/${shopSlug}`;
+  if (path === "/" || (shopSlug && pathname === shopPath)) return "";
+
+  // Existing storefront links include the shop prefix.
+  const subpath =
+    shopSlug && pathname.startsWith(`${shopPath}/`)
+      ? pathname.slice(shopPath.length)
+      : pathname;
+  const encodedPage = /^\/([^/]+)$/.exec(subpath)?.[1];
+  if (!encodedPage) return null;
+
+  try {
+    const page = decodeURIComponent(encodedPage);
+    return /[/\\]/.test(page) ? null : page;
+  } catch {
+    return null;
+  }
+}
+
 export default function StorefrontLayout({
   shopPubkey,
-  currentPage,
+  currentPage: shopRoutePage,
+  customDomainPath,
   initialSlug,
   initialShopConfig,
   initialCreatedAt = 0,
@@ -165,6 +189,17 @@ export default function StorefrontLayout({
   }, [colors]);
 
   const shopSlug = storefront.shopSlug || initialSlug || "";
+  const isCustomDomain = customDomainPath !== undefined;
+  const builtInPage = isCustomDomain ? undefined : shopRoutePage;
+  const currentPage = isCustomDomain
+    ? getCustomDomainPage(customDomainPath, shopSlug)
+    : shopRoutePage;
+  const isCustomDomainSubpage = isCustomDomain && currentPage !== "";
+  const isWaitingForShopProfile =
+    !shop &&
+    (initialShopConfig != null ||
+      shopMapContext.isLoading ||
+      shopMapContext.shopData.has(shopPubkey));
   const navTextColor = getNavTextColor(colors.secondary);
 
   useEffect(() => {
@@ -198,20 +233,18 @@ export default function StorefrontLayout({
   const fontBody = storefront.fontBody || "";
   const googleFontsUrl = buildGoogleFontsUrl(fontHeading, fontBody);
 
-  const hasSections = storefront.sections && storefront.sections.length > 0;
   const hasNav = storefront.navLinks && storefront.navLinks.length > 0;
   const hasFooter = !!storefront.footer;
 
+  const customPage = currentPage
+    ? storefront.pages?.find((page) => page.slug === currentPage)
+    : undefined;
   const activeSections = useMemo(() => {
-    if (currentPage && storefront.pages) {
-      const page = storefront.pages.find((p) => p.slug === currentPage);
-      if (page) return page.sections.filter((s) => s.enabled !== false);
-    }
-    if (storefront.sections) {
-      return storefront.sections.filter((s) => s.enabled !== false);
-    }
-    return [];
-  }, [currentPage, storefront.pages, storefront.sections]);
+    const sections =
+      customPage?.sections ??
+      (isCustomDomainSubpage ? [] : storefront.sections);
+    return sections?.filter((section) => section.enabled !== false) ?? [];
+  }, [customPage, isCustomDomainSubpage, storefront.sections]);
 
   const policyPageData = useMemo(() => {
     if (!currentPage) return null;
@@ -342,7 +375,11 @@ export default function StorefrontLayout({
     ? storefront.footer!
     : { showPoweredBy: true };
 
-  const homeHref = shopSlug ? `/shop/${shopSlug}` : "/marketplace";
+  const homeHref = isCustomDomain
+    ? "/"
+    : shopSlug
+      ? `/shop/${shopSlug}`
+      : "/marketplace";
 
   const themedCss = `
     body.sf-active [data-overlay-container] .border-black { border-color: var(--sf-secondary) !important; }
@@ -597,7 +634,11 @@ export default function StorefrontLayout({
           )}
         </nav>
 
-        {currentPage === "order-confirmation" ? (
+        {isCustomDomainSubpage && isWaitingForShopProfile ? (
+          <div className="flex min-h-screen items-center justify-center pt-14">
+            <ShopstrSpinner />
+          </div>
+        ) : builtInPage === "order-confirmation" ? (
           <div className="pt-14">
             <StorefrontOrderConfirmation
               colors={colors}
@@ -606,15 +647,15 @@ export default function StorefrontLayout({
               shopPubkey={shopPubkey}
             />
           </div>
-        ) : currentPage === "my-listings" ? (
+        ) : builtInPage === "my-listings" ? (
           <div className="pt-14">
             <StorefrontMyListings shopPubkey={shopPubkey} colors={colors} />
           </div>
-        ) : currentPage === "orders" ? (
+        ) : builtInPage === "orders" ? (
           <div className="pt-14">
             <StorefrontOrders colors={colors} />
           </div>
-        ) : currentPage === "wallet" ? (
+        ) : builtInPage === "wallet" ? (
           <div className="pt-14">
             {showWallet ? (
               <StorefrontWallet colors={colors} />
@@ -635,7 +676,7 @@ export default function StorefrontLayout({
               </div>
             )}
           </div>
-        ) : currentPage === "community" ? (
+        ) : builtInPage === "community" ? (
           <div className="pt-14">
             {showCommunity ? (
               <StorefrontCommunity
@@ -665,7 +706,7 @@ export default function StorefrontLayout({
           <div className="pt-14">
             <StorefrontPolicyPage policy={policyPageData} colors={colors} />
           </div>
-        ) : hasSections && activeSections.length > 0 ? (
+        ) : customPage || activeSections.length > 0 ? (
           <div className="pt-14">
             {activeSections.map((section) => (
               <SectionRenderer
@@ -678,6 +719,13 @@ export default function StorefrontLayout({
                 products={sellerProducts}
               />
             ))}
+          </div>
+        ) : isCustomDomainSubpage ? (
+          <div className="flex min-h-screen flex-col items-center justify-center py-24 text-center">
+            <h2 className="font-heading text-2xl font-bold">Page Not Found</h2>
+            <Link href={homeHref} className="mt-2 text-sm underline">
+              Back to Shop
+            </Link>
           </div>
         ) : (
           <>
