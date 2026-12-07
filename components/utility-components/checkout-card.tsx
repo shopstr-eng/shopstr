@@ -12,6 +12,7 @@ import {
   toDisplayAmount,
   toDisplaySavings,
 } from "@/utils/payments/display-amounts";
+import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import ProductInvoiceCard from "../product-invoice-card";
 import { useRouter } from "next/router";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
@@ -523,11 +524,8 @@ export default function CheckoutCard({
     );
   };
 
-  // Calculate discounted price with proper rounding
-  const discountAmount =
-    appliedDiscount > 0
-      ? Math.ceil(((currentPrice * appliedDiscount) / 100) * 100) / 100
-      : 0;
+  // Same discount as the server charges (utils/payments/listing-pricing.ts).
+  const discountAmount = computeDiscountAmount(currentPrice, appliedDiscount);
 
   const discountedPrice =
     appliedDiscount > 0 ? currentPrice - discountAmount : currentPrice;
