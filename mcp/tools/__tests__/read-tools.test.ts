@@ -1672,6 +1672,18 @@ describe("check_discount_code", () => {
     );
   });
 
+  it("ignores spaces around the code", async () => {
+    const { query } = mockDbPool(() => ({ rows: [] }));
+    const tool = getCallback();
+
+    await tool({ code: " SUMMER20 ", sellerPubkey: TEST_PUBKEY });
+
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("SELECT discount_percentage, expiration"),
+      ["SUMMER20", TEST_PUBKEY]
+    );
+  });
+
   it("returns DB_ERROR and releases the client when the query rejects", async () => {
     const { release } = mockDbPool(() => {
       throw new Error("database offline");

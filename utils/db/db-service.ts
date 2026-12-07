@@ -3364,7 +3364,7 @@ export async function validateDiscountCode(
     client = await dbPool.connect();
     const result = await client.query(
       `SELECT discount_percentage, expiration FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code, pubkey]
+      [code.trim(), pubkey]
     );
 
     if (result.rows.length === 0) {
