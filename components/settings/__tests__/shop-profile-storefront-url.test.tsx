@@ -50,6 +50,8 @@ function setupFetch() {
     calls.push(`${init?.method ?? "GET"} ${url}`);
     if (!key) return respond(200, {});
     const result = routes[key]!(init);
+    // status 0 stands for a network failure
+    if (result.status === 0) return Promise.reject(new Error("network"));
     return respond(result.status, result.body);
   });
   global.fetch = fetchMock as unknown as typeof fetch;
@@ -64,16 +66,17 @@ const signer = {
   })),
 };
 
-function renderForm(existingSlug?: string) {
+function renderForm(existing?: string | Record<string, unknown>) {
   const shopData = new Map();
-  if (existingSlug) {
+  if (existing) {
     shopData.set(ME, {
       pubkey: ME,
       content: {
         name: "Roastery",
         about: "",
         ui: { picture: "", banner: "" },
-        storefront: { shopSlug: existingSlug },
+        storefront:
+          typeof existing === "string" ? { shopSlug: existing } : existing,
       },
     });
   }
@@ -314,5 +317,112 @@ describe("Storefront shop URL", () => {
     await waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
     await act(async () => release());
     expect(postCalls()).toHaveLength(1);
+  });
+});
+
+describe("Save Shop on the Basic Info tab", () => {
+  const design = {
+    colorScheme: {
+      primary: "#123456",
+      secondary: "#ffffff",
+      accent: "#654321",
+      background: "#eeeeee",
+      text: "#111111",
+    },
+    productLayout: "list",
+    sections: [{ id: "s1", type: "about", heading: "Our beans" }],
+  };
+
+  async function saveShop(user: ReturnType<typeof userEvent.setup>) {
+    await screen.findByDisplayValue("Roastery");
+    await user.click(screen.getByRole("button", { name: /Save Shop/i }));
+    await waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+    return JSON.parse(publish.mock.calls[0][2]);
+  }
+
+  test("keeps the storefront when the event has no shopSlug and the lookup failed", async () => {
+    routes["/api/storefront/lookup?pubkey="] = () => ({ status: 0 });
+    const error = jest.spyOn(console, "error").mockImplementation(() => {});
+    const user = userEvent.setup();
+    renderForm(design);
+    const published = await saveShop(user);
+    expect(published.storefront).toMatchObject({
+      colorScheme: design.colorScheme,
+      productLayout: "list",
+      sections: design.sections,
+    });
+    error.mockRestore();
+  });
+
+  test("keeps the slug and custom domain when the domain lookup failed", async () => {
+    routes["/api/storefront/custom-domain"] = () => ({ status: 0 });
+    const error = jest.spyOn(console, "error").mockImplementation(() => {});
+    const user = userEvent.setup();
+    renderForm({
+      ...design,
+      shopSlug: "roastery",
+      customDomain: "shop.example.com",
+    });
+    const published = await saveShop(user);
+    expect(published.storefront).toMatchObject({
+      shopSlug: "roastery",
+      customDomain: "shop.example.com",
+      productLayout: "list",
+    });
+    error.mockRestore();
+  });
+
+  test("keeps storefront fields this form does not edit", async () => {
+    const user = userEvent.setup();
+    renderForm({ ...design, shopSlug: "roastery", futureField: "keep me" });
+    const published = await saveShop(user);
+    expect(published.storefront.futureField).toBe("keep me");
+  });
+
+  test("a shop without a storefront still saves without one", async () => {
+    const user = userEvent.setup();
+    const shopData = new Map([
+      [
+        ME,
+        {
+          pubkey: ME,
+          content: {
+            name: "Roastery",
+            about: "",
+            ui: { picture: "", banner: "" },
+          },
+        },
+      ],
+    ]);
+    render(
+      <NostrContext.Provider value={{ nostr: {} as any }}>
+        <SignerContext.Provider value={{ signer: signer as any, pubkey: ME }}>
+          <ShopMapContext.Provider
+            value={{ shopData, isLoading: false, updateShopData: jest.fn() }}
+          >
+            <ShopProfileForm />
+          </ShopMapContext.Provider>
+        </SignerContext.Provider>
+      </NostrContext.Provider>
+    );
+    const published = await saveShop(user);
+    expect(published.storefront).toBeUndefined();
+  });
+
+  test("after Remove Storefront, Save Shop does not bring it back", async () => {
+    const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+    routes["/api/storefront/register-slug"] = () => ({ status: 200, body: {} });
+    const user = userEvent.setup();
+    renderForm({ ...design, shopSlug: "roastery" });
+    await screen.findByDisplayValue("Roastery");
+    await user.click(screen.getByRole("button", { name: "Storefront" }));
+    await user.click(screen.getByRole("button", { name: "Remove Storefront" }));
+    await waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(publish.mock.calls[0][2]).storefront).toBeUndefined();
+    await user.click(screen.getByRole("button", { name: "Basic Info" }));
+    await user.click(screen.getByRole("button", { name: /Save Shop/i }));
+    await waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(publish.mock.calls[1][2]).storefront).toBeUndefined();
+    confirm.mockRestore();
   });
 });

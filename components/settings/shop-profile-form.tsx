@@ -172,6 +172,9 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   const [slugMessage, setSlugMessage] = useState("");
   const [storefrontSaveError, setStorefrontSaveError] = useState("");
   const slugCheckIdRef = useRef(0);
+  // The storefront block from the last loaded shop event. Save Shop on the
+  // Basic Info tab keeps it, so an empty URL field never drops the design.
+  const loadedStorefrontRef = useRef<StorefrontConfig | null>(null);
   const [siteHost, setSiteHost] = useState("shopstr.market");
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -224,6 +227,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   const applyShopConfig = useCallback(
     (config: any) => {
       if (!config) return;
+      loadedStorefrontRef.current = config.storefront ?? null;
       reset({
         name: config.name || "",
         about: config.about || "",
@@ -385,24 +389,16 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       transformedData.freeShippingThreshold = thresholdValue;
       transformedData.freeShippingCurrency = freeShippingCurrency;
     }
-    if (shopSlug) {
-      const storefrontConfig = sanitizeStorefrontConfigLinks({
-        colorScheme: colors,
-        productLayout,
-        landingPageStyle,
-        shopSlug,
-        customDomain: customDomain || undefined,
-        fontHeading: fontHeading || undefined,
-        fontBody: fontBody || undefined,
-        sections: sections.length > 0 ? sections : undefined,
-        pages: pages.length > 0 ? pages : undefined,
-        footer,
-        navLinks: navLinks.length > 0 ? navLinks : undefined,
-        showCommunityPage: showCommunityPage || undefined,
-        showWalletPage: showWalletPage || undefined,
-        contactEmail: contactEmail || undefined,
-      });
-      transformedData.storefront = storefrontConfig;
+    // This tab edits name, about and images only. A kind 30019 event
+    // replaces the previous one, so leaving storefront out would delete it.
+    // Keep any loaded storefront even when the URL field is empty (for
+    // example when the slug lookup failed); Remove Storefront deletes it.
+    const loadedStorefront = loadedStorefrontRef.current;
+    if (shopSlug || loadedStorefront) {
+      transformedData.storefront = {
+        ...loadedStorefront,
+        ...buildStorefrontConfig(shopSlug || loadedStorefront?.shopSlug || ""),
+      };
     }
     await createNostrShopEvent(
       nostr!,
@@ -483,6 +479,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
         },
         body: JSON.stringify({ pubkey: userPubkey }),
       });
+      loadedStorefrontRef.current = null;
       setShopSlug("");
       setSlugInput("");
       setCustomDomain("");
@@ -528,7 +525,10 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       productLayout,
       landingPageStyle,
       shopSlug: slug || undefined,
-      customDomain: customDomain || undefined,
+      // customDomain comes from its own lookup; keep the event's value if
+      // that lookup failed.
+      customDomain:
+        customDomain || loadedStorefrontRef.current?.customDomain || undefined,
       fontHeading: fontHeading || undefined,
       fontBody: fontBody || undefined,
       sections: sections.length > 0 ? sections : undefined,
