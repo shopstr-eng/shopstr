@@ -510,6 +510,80 @@ describe("OrdersDashboard seller payouts", () => {
     }
   );
 
+  it("keeps a fiat order in its original currency when the sats rate is unavailable", async () => {
+    jest.mocked(getSatoshiValue).mockResolvedValue(0);
+    renderDashboard(BOB, [payout("ecash")], sellerView);
+
+    expect(
+      await screen.findByRole("cell", { name: "25 USD" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("25 sats")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/exchange rate is unavailable/i)
+    ).toBeInTheDocument();
+    expect(Line).not.toHaveBeenCalled();
+  });
+
+  it("does not relabel a real payout as USD when the USD rate is unavailable", async () => {
+    jest.mocked(getSatoshiValue).mockResolvedValue(0);
+    renderDashboard(BOB, [payout("ecash", "20000")], sellerView);
+
+    await screen.findByRole("cell", { name: "20,000 sats" });
+    expect(jest.mocked(Line).mock.lastCall?.[0].data.datasets[0]?.data).toEqual(
+      [20000]
+    );
+    jest.mocked(Line).mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "USD" }));
+
+    expect(
+      screen.getByRole("cell", { name: "20,000 sats" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("$20,000.00")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/exchange rate is unavailable/i)
+    ).toBeInTheDocument();
+    expect(
+      jest
+        .mocked(Line)
+        .mock.calls.map(([props]) => props.data.datasets[0]?.label)
+    ).not.toContain("USD Value");
+  });
+
+  it("starts showing totals only after every currency can be converted", async () => {
+    let resolveUsdRate: (rate: number) => void = () => {};
+    const usdRate = new Promise<number>(
+      (resolve) => (resolveUsdRate = resolve)
+    );
+    jest
+      .mocked(getSatoshiValue)
+      .mockImplementation(({ currency }) =>
+        currency === "USD" ? usdRate : Promise.resolve(0)
+      );
+
+    const fiatId = "7f0c1a52-3d4e-4b6f-8a9b-0c1d2e3f4a5c";
+    const fiatOrder = payout("ecash");
+    fiatOrder.tags = fiatOrder.tags.map((tag) =>
+      tag[0] === "order" ? ["order", fiatId] : tag
+    );
+    fetchOrderParticipantsMock.mockResolvedValue({
+      ...trustedOrder,
+      [fiatId]: trustedOrder[ORDER_ID],
+    });
+
+    renderDashboard(BOB, [payout("ecash", "20000"), fiatOrder], sellerView);
+    expect(
+      await screen.findByRole("cell", { name: "25 USD" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("20,025 sats")).not.toBeInTheDocument();
+    expect(Line).not.toHaveBeenCalled();
+
+    resolveUsdRate(1000);
+    expect(await screen.findByText("45,000 sats")).toBeInTheDocument();
+    expect(jest.mocked(Line).mock.lastCall?.[0].data.datasets[0]?.data).toEqual(
+      [45000]
+    );
+  });
+
   it("still uses the amount saved with a Lightning escrow order", async () => {
     const escrow: StoredHodlOrder = {
       paymentHash: ORDER_ID.replaceAll("-", "").padStart(64, "0"),
