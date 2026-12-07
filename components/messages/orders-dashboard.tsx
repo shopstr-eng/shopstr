@@ -940,14 +940,17 @@ const OrdersDashboard = ({
       sats = amount * 100_000_000;
     } else {
       const rate = currencyRates[curr];
-      if (!Number.isFinite(rate) || rate <= 0) return Number.NaN;
+      if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0)
+        return Number.NaN;
       sats = amount * rate;
     }
 
     if (displayCurrency === "sats") return Math.round(sats);
 
     const usdRate = currencyRates.usd;
-    return Number.isFinite(usdRate) && usdRate > 0
+    return typeof usdRate === "number" &&
+      Number.isFinite(usdRate) &&
+      usdRate > 0
       ? sats / usdRate
       : Number.NaN;
   };
