@@ -17,6 +17,7 @@ import {
 } from "@/test-utils/checkout-test-helpers";
 import { isP2pkEscrowFeatureEnabled } from "@/utils/cashu/p2pk-checkout";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
+import { storage, STORAGE_KEYS } from "@/utils/storage";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
 
@@ -445,6 +446,46 @@ describe("pricing passthrough to ProductInvoiceCard", () => {
 });
 
 describe("handleAddToCart", () => {
+  it("preserves a cart item added after the listing opened", () => {
+    const { productData } = renderCheckoutCard();
+    const otherItem = makeProductData({
+      id: "other-listing",
+      selectedSize: "M",
+      selectedQuantity: 2,
+    });
+    localStorage.setItem(STORAGE_KEYS.CART, JSON.stringify([otherItem]));
+
+    const addButton = screen.getByRole("button", { name: "Add To Cart" });
+    fireEvent.click(addButton);
+
+    expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual([
+      otherItem,
+      productData,
+    ]);
+    expect(addButton).toBeDisabled();
+  });
+
+  it("does not restore a cart item removed after the listing opened", () => {
+    const otherItem = makeProductData({ id: "other-listing" });
+    localStorage.setItem(STORAGE_KEYS.CART, JSON.stringify([otherItem]));
+    const { productData } = renderCheckoutCard();
+    localStorage.removeItem(STORAGE_KEYS.CART);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add To Cart" }));
+
+    expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual([productData]);
+  });
+
+  it("keeps the saved item when the other tab's storage event has not arrived", () => {
+    const { productData } = renderCheckoutCard();
+    const savedCart = [{ ...productData, selectedSize: "M" }];
+    localStorage.setItem(STORAGE_KEYS.CART, JSON.stringify(savedCart));
+
+    fireEvent.click(screen.getByRole("button", { name: "Add To Cart" }));
+
+    expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual(savedCart);
+  });
+
   it("shows FailureModal instead of adding to cart when totalCost < 1", () => {
     renderCheckoutCard({ totalCost: 0, currency: "SATS" });
 
@@ -605,6 +646,34 @@ describe("cart hydration on mount", () => {
     renderCheckoutCard({ id: "prod1" });
 
     expect(screen.getByRole("button", { name: "Add To Cart" })).toBeEnabled();
+  });
+
+  it("updates the add button when another tab adds or removes the listing", () => {
+    const { productData } = renderCheckoutCard();
+    const addButton = screen.getByRole("button", { name: "Add To Cart" });
+    const savedCart = JSON.stringify([productData]);
+
+    localStorage.setItem(STORAGE_KEYS.CART, savedCart);
+    fireEvent(
+      window,
+      new StorageEvent("storage", {
+        key: STORAGE_KEYS.CART,
+        newValue: savedCart,
+        storageArea: localStorage,
+      })
+    );
+    expect(addButton).toBeDisabled();
+
+    localStorage.removeItem(STORAGE_KEYS.CART);
+    fireEvent(
+      window,
+      new StorageEvent("storage", {
+        key: STORAGE_KEYS.CART,
+        oldValue: savedCart,
+        storageArea: localStorage,
+      })
+    );
+    expect(addButton).toBeEnabled();
   });
 });
 
