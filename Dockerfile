@@ -10,6 +10,21 @@ RUN npm ci --prefer-offline --no-audit --no-fund
 
 # Build the app
 COPY . .
+
+# Next.js writes NEXT_PUBLIC_* values into the bundle during the build, so pass
+# the ones you need with --build-arg. They are readable in the browser: never
+# use one for a secret.
+ARG NEXT_PUBLIC_ARBITER_NOSTR_PUBKEY
+ARG NEXT_PUBLIC_ARBITER_PUBKEY
+ARG NEXT_PUBLIC_BASE_URL
+ARG NEXT_PUBLIC_DONATION_NOSTR_PUBKEY
+ARG NEXT_PUBLIC_HODL_ALLOW_SHIPPING
+ARG NEXT_PUBLIC_HODL_ESCROW_ENABLED
+ARG NEXT_PUBLIC_P2PK_ESCROW_ALLOWED_MINTS
+ARG NEXT_PUBLIC_P2PK_ESCROW_ENABLED
+ARG NEXT_PUBLIC_P2PK_ESCROW_MAX_SATS
+ARG NEXT_PUBLIC_P2PK_ESCROW_TEST_LOCKTIME_SECONDS
+
 RUN npm run build \
     && cp -r .next/static .next/standalone/.next/static \
     && cp -r public .next/standalone/public
