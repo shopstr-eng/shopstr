@@ -2129,12 +2129,19 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         }
 
         const limit = params.limit || 20;
-        filtered = filtered.slice(0, limit * 3);
+        // Without a subject or sender filter, look at a bounded window so we
+        // don't decrypt the whole inbox. With one, the matches can sit
+        // anywhere in the inbox, so keep scanning until there are enough.
+        const hasContentFilter = Boolean(params.subject || params.senderPubkey);
+        const candidates = hasContentFilter
+          ? filtered
+          : filtered.slice(0, limit * 3);
 
         const decryptedMessages: any[] = [];
 
-        for (const msg of filtered) {
-          if (decryptedMessages.length >= limit) break;
+        for (const msg of candidates) {
+          // One extra match tells us whether there is a next page.
+          if (decryptedMessages.length > limit) break;
 
           try {
             // Rejects rumors whose pubkey does not match the seal signer,
@@ -2177,9 +2184,9 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         return successResponse(
           {
-            messages: decryptedMessages,
-            total: decryptedMessages.length,
-            hasMore: filtered.length > limit,
+            messages: decryptedMessages.slice(0, limit),
+            total: Math.min(decryptedMessages.length, limit),
+            hasMore: decryptedMessages.length > limit,
           },
           startTime
         );
