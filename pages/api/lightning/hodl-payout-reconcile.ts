@@ -19,18 +19,25 @@ export default async function handler(
     return;
   const auth = await verifyNip98Request(req, "POST");
   if (!auth.ok) return res.status(401).json({ error: auth.error });
-  const hash = req.body?.paymentHash;
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body))
+    return res.status(400).json({ error: "Invalid request" });
+  const rawHash = req.body.paymentHash;
   if (
-    typeof hash !== "string" ||
-    !/^[a-f0-9]{64}$/.test(hash) ||
+    typeof rawHash !== "string" ||
+    !/^[a-f0-9]{64}$/i.test(rawHash) ||
     Object.keys(req.body).length !== 1
   )
     return res.status(400).json({ error: "Invalid request" });
+  const hash = rawHash.toLowerCase();
+  const actor = auth.pubkey.toLowerCase();
   try {
-    const order = await getHodlOrderForActor(hash, auth.pubkey);
+    const order = await getHodlOrderForActor(hash, actor);
     if (
       !order ||
-      ![order.sellerPubkey, order.arbiterPubkey].includes(auth.pubkey)
+      ![
+        order.sellerPubkey.toLowerCase(),
+        order.arbiterPubkey.toLowerCase(),
+      ].includes(actor)
     )
       return res.status(404).json({ error: "No such order" });
     if (order.status !== "settled")

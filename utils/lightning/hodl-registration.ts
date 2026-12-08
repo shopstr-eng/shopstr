@@ -267,7 +267,25 @@ export async function createHodlOrder(
   body: HodlOrderRequestBody,
   transactionClient?: PoolClient
 ) {
-  if (body.formType === "shipping" && !getHodlPolicy().allowShipping)
+  if (
+    typeof buyerNostrPubkey !== "string" ||
+    !HEX_32_BYTE.test(buyerNostrPubkey)
+  ) {
+    return respond(400, { error: "Invalid buyer pubkey" });
+  }
+  const normalizedBuyerPubkey = buyerNostrPubkey.toLowerCase();
+  const parsedBody = parseRequestBody(body);
+  if (!parsedBody) {
+    return respond(400, { error: "Invalid hodl escrow order request" });
+  }
+  let policy;
+  try {
+    policy = getHodlPolicy();
+  } catch (error) {
+    console.error("Invalid hodl escrow policy:", error);
+    return respond(503, { error: "Lightning escrow is not available" });
+  }
+  if (parsedBody.formType === "shipping" && !policy.allowShipping)
     return respond(400, {
       error:
         "Lightning escrow is available for pickup/contact orders completed within the hold window.",
@@ -292,7 +310,7 @@ export async function createHodlOrder(
     throw error;
   }
 
-  const seller = await resolveSellerFromListing(body.productId);
+  const seller = await resolveSellerFromListing(parsedBody.productId);
   if (!seller.ok) {
     // `reason` is omitted rather than sent as undefined, so the 404 and 500
     // bodies stay exactly the single-key shape they have always been.
@@ -308,8 +326,8 @@ export async function createHodlOrder(
   // if the arbiter is also a counterparty, the party who can settle is also a
   // party with a stake in the outcome.
   if (
-    seller.sellerNostrPubkey === buyerNostrPubkey ||
-    arbiterNostrPubkey === buyerNostrPubkey ||
+    seller.sellerNostrPubkey === normalizedBuyerPubkey ||
+    arbiterNostrPubkey === normalizedBuyerPubkey ||
     arbiterNostrPubkey === seller.sellerNostrPubkey
   ) {
     return respond(400, {
@@ -325,20 +343,20 @@ export async function createHodlOrder(
   // that tampered with the UI's value.
   let details: HodlOrderDetails;
   try {
-    const authoritative = await quoteHodlOrder(body);
+    const authoritative = await quoteHodlOrder(parsedBody);
     details = {
       productId: authoritative.product.id,
-      quantity: body.quantity ?? 1,
+      quantity: parsedBody.quantity ?? 1,
       productAddress: `30402:${authoritative.product.pubkey}:${authoritative.product.d}`,
       productTitle: authoritative.product.title,
       selectedSize: authoritative.pricing.selectedSize,
       selectedVolume: authoritative.pricing.selectedVolume,
       selectedWeight: authoritative.pricing.selectedWeight,
       selectedBulkOption: authoritative.pricing.selectedBulkOption,
-      fulfillment: body.fulfillment,
+      fulfillment: parsedBody.fulfillment,
     };
     assertClientAmountMatchesAuthoritative({
-      requestedAmountSats: body.amountSats,
+      requestedAmountSats: parsedBody.amountSats,
       authoritativeAmountSats: authoritative.amountSats,
       currency: authoritative.pricing.currency,
     });
@@ -361,7 +379,7 @@ export async function createHodlOrder(
     await assertHodlCheckoutReady(
       seller.sellerNostrPubkey,
       arbiterNostrPubkey,
-      body.amountSats
+      parsedBody.amountSats
     );
   } catch {
     return respond(503, {
@@ -377,7 +395,7 @@ export async function createHodlOrder(
   try {
     const created = await provider.createHoldInvoice({
       paymentHash,
-      amountSats: body.amountSats,
+      amountSats: parsedBody.amountSats,
       memo: "Shopstr escrow order",
       expirySeconds: INVOICE_EXPIRY_SECONDS,
     });
@@ -395,10 +413,10 @@ export async function createHodlOrder(
         paymentHash,
         preimage,
         details,
-        buyerNostrPubkey,
+        buyerNostrPubkey: normalizedBuyerPubkey,
         sellerNostrPubkey: seller.sellerNostrPubkey,
         invoice,
-        amountSats: body.amountSats,
+        amountSats: parsedBody.amountSats,
         expiresAt: new Date(Date.now() + INVOICE_EXPIRY_SECONDS * 1000),
       },
       transactionClient
@@ -424,30 +442,34 @@ export async function createHodlOrder(
 }
 
 export async function quoteHodlOrder(body: HodlOrderRequestBody) {
-  if (body.formType === "shipping" && !getHodlPolicy().allowShipping)
+  const parsedBody = parseRequestBody(body);
+  if (!parsedBody)
+    throw new PricingValidationError("Invalid checkout selections");
+  const policy = getHodlPolicy();
+  if (parsedBody.formType === "shipping" && !policy.allowShipping)
     throw new PricingValidationError(
       "Lightning escrow supports pickup/contact orders only."
     );
-  const authoritative = await resolveListingOrderAmount(body.productId, {
-    formType: body.formType,
-    selectedSize: body.selectedSize,
-    selectedVolume: body.selectedVolume,
-    selectedWeight: body.selectedWeight,
-    selectedBulkOption: body.selectedBulkOption,
-    discountCode: body.discountCode,
+  const authoritative = await resolveListingOrderAmount(parsedBody.productId, {
+    formType: parsedBody.formType,
+    selectedSize: parsedBody.selectedSize,
+    selectedVolume: parsedBody.selectedVolume,
+    selectedWeight: parsedBody.selectedWeight,
+    selectedBulkOption: parsedBody.selectedBulkOption,
+    discountCode: parsedBody.discountCode,
   });
-  if (body.quantity !== undefined) {
-    const quantity = body.quantity;
-    const available = body.selectedSize
-      ? authoritative.product.sizeQuantities?.get(body.selectedSize)
+  if (parsedBody.quantity !== undefined) {
+    const quantity = parsedBody.quantity;
+    const available = parsedBody.selectedSize
+      ? authoritative.product.sizeQuantities?.get(parsedBody.selectedSize)
       : authoritative.product.quantity;
     if (available !== undefined && quantity > available)
       throw new PricingValidationError("Insufficient stock for this quantity");
     const priced = await computeCartPricing({
-      items: [{ ...body, quantity }],
-      formType: body.formType!,
-      discountCodes: body.discountCode
-        ? { [authoritative.product.pubkey]: body.discountCode }
+      items: [{ ...parsedBody, quantity }],
+      formType: parsedBody.formType!,
+      discountCodes: parsedBody.discountCode
+        ? { [authoritative.product.pubkey]: parsedBody.discountCode }
         : undefined,
     });
     authoritative.amountSats = priced.amount;
