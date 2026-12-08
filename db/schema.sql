@@ -189,6 +189,22 @@ CREATE INDEX IF NOT EXISTS idx_mcp_orders_buyer_pubkey ON mcp_orders(buyer_pubke
 CREATE INDEX IF NOT EXISTS idx_mcp_orders_seller_pubkey ON mcp_orders(seller_pubkey);
 CREATE INDEX IF NOT EXISTS idx_mcp_orders_api_key_id ON mcp_orders(api_key_id);
 
+-- Stores completed MCP order responses so retries with the same key cannot
+-- create duplicate invoices or Cashu orders.
+CREATE TABLE IF NOT EXISTS mcp_idempotency_requests (
+    api_key_id INTEGER NOT NULL REFERENCES mcp_api_keys(id) ON DELETE CASCADE,
+    idempotency_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    response_status INTEGER,
+    response_body JSONB,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    lease_until TIMESTAMP WITH TIME ZONE NOT NULL,
+    PRIMARY KEY (api_key_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_idempotency_requests_expires_at
+    ON mcp_idempotency_requests(expires_at);
+
 -- Browser P2PK escrow order commitments. The buyer authenticates the
 -- immutable commitment with NIP-98; only final-ruling fields may change.
 CREATE TABLE IF NOT EXISTS p2pk_escrow_orders (
