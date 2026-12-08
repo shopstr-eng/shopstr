@@ -117,26 +117,47 @@ function errorResponse(message: string, details: string, startTime: number) {
 }
 
 // An unparseable date would be published as `valid_until: "NaN"`, which readers drop, so the
-// listing would never expire. Returns the error to answer with, or null when the date is usable.
+// listing would never expire; a past date publishes a listing that is already expired. Returns
+// the error to answer with, or null when the date is usable.
 function invalidExpirationResponse(
   expiration: string | undefined,
   startTime: number
 ) {
-  if (!expiration || isValidIso8601Date(expiration)) return null;
-  return errorResponse(
-    "Invalid expiration date",
-    `Could not read "${expiration}" as a date. Use ISO 8601, for example 2030-12-31T23:59:59Z.`,
-    startTime
-  );
+  if (!expiration) return null;
+  const problem = expirationProblem(expiration, Date.now());
+  if (!problem) return null;
+  return errorResponse("Invalid expiration date", problem, startTime);
 }
 
-// Strict ISO 8601 (YYYY-MM-DD, optional time, optional timezone), checked before `Date.parse`.
-// `Date.parse` alone is too lenient: it accepts "1" (-> 2000-12-31), "0" (-> 1999-12-31),
-// non-ISO forms like "12/31/2026" (read in the server's local timezone), and silently rolls
-// impossible dates over ("2026-02-30" -> 2026-03-02), any of which would publish a wrong
-// `valid_until`. The timestamp writers use `new Date(...)`, which shares this parsing.
+// Strict ISO 8601 (YYYY-MM-DD, optional time with a required timezone), checked before
+// `Date.parse`. `Date.parse` alone is too lenient: it accepts "1" (-> 2000-12-31), "0"
+// (-> 1999-12-31), non-ISO forms like "12/31/2026" (read in the server's local timezone), and
+// silently rolls impossible dates over ("2026-02-30" -> 2026-03-02), any of which would publish a
+// wrong `valid_until`. The timestamp writers use `new Date(...)`, which shares this parsing.
+// The timezone group is optional here so a time without one gets its own message below.
 const ISO_8601_RE =
-  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+
+const ISO_8601_EXAMPLE = "2030-12-31T23:59:59Z";
+
+// Why `value` cannot be a listing expiration, or null when it can. The seller form only offers
+// times from now on (`min` on its datetime input), so a past expiration is refused here too.
+function expirationProblem(value: string, now: number): string | null {
+  const unreadable = `Could not read "${value}" as a date. Use ISO 8601, for example ${ISO_8601_EXAMPLE}.`;
+  const match = ISO_8601_RE.exec(value);
+  if (!match || !isValidIso8601Date(match, value)) return unreadable;
+
+  // A date alone is read as UTC midnight, but a time without a zone is read in the server's
+  // timezone, so the same input would expire at different moments on different servers.
+  if (match[4] !== undefined && match[7] === undefined) {
+    return `"${value}" has a time but no timezone. Add Z or an offset such as +05:30, for example ${ISO_8601_EXAMPLE}.`;
+  }
+
+  if (Date.parse(value) <= now) {
+    return `"${value}" is not in the future, so the listing would be published already expired. Use a later date, for example ${ISO_8601_EXAMPLE}.`;
+  }
+  return null;
+}
 
 const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
@@ -149,10 +170,7 @@ function daysInMonth(year: number, month: number): number {
   return DAYS_IN_MONTH[month - 1]!;
 }
 
-function isValidIso8601Date(value: string): boolean {
-  const match = ISO_8601_RE.exec(value);
-  if (!match) return false;
-
+function isValidIso8601Date(match: RegExpExecArray, value: string): boolean {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
