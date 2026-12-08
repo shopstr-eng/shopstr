@@ -4,6 +4,10 @@ const verifyEventMock = jest.fn();
 const cacheEventMock = jest.fn();
 const cacheEventStrictMock = jest.fn();
 const cacheEventsMock = jest.fn();
+const actualRateLimit = jest.requireActual("@/utils/rate-limit");
+const checkRateLimitSpy = jest.fn((...args: unknown[]) =>
+  actualRateLimit.checkRateLimit(...args)
+);
 
 jest.mock("nostr-tools", () => ({
   verifyEvent: (...args: unknown[]) => verifyEventMock(...args),
@@ -15,14 +19,24 @@ jest.mock("@/utils/db/db-service", () => ({
   cacheEvents: (...args: unknown[]) => cacheEventsMock(...args),
 }));
 
+jest.mock("@/utils/rate-limit", () => ({
+  __esModule: true,
+  ...jest.requireActual("@/utils/rate-limit"),
+  checkRateLimit: (...args: unknown[]) => checkRateLimitSpy(...args),
+}));
+
 import cacheEventHandler from "@/pages/api/db/cache-event";
 import cacheEventsHandler from "@/pages/api/db/cache-events";
-import { __resetRateLimitBuckets } from "@/utils/rate-limit";
+import {
+  __getRateLimitBucketSize,
+  __resetRateLimitBuckets,
+} from "@/utils/rate-limit";
 
 function createResponse() {
   return {
     statusCode: 200,
     jsonBody: undefined as unknown,
+    headers: {} as Record<string, string | number>,
     status(code: number) {
       this.statusCode = code;
       return this;
@@ -31,18 +45,23 @@ function createResponse() {
       this.jsonBody = payload;
       return this;
     },
-    setHeader() {
+    setHeader(name: string, value: string | number) {
+      this.headers[name] = value;
       return this;
     },
   };
 }
 
-function createRequest(method: string, body: unknown): NextApiRequest {
+function createRequest(
+  method: string,
+  body: unknown,
+  remoteAddress = "127.0.0.1"
+): NextApiRequest {
   return {
     method,
     body,
     headers: {},
-    socket: { remoteAddress: "127.0.0.1" },
+    socket: { remoteAddress },
   } as unknown as NextApiRequest;
 }
 
@@ -52,6 +71,7 @@ describe("/api/db/cache-event", () => {
     cacheEventMock.mockReset();
     cacheEventStrictMock.mockReset();
     cacheEventsMock.mockReset();
+    checkRateLimitSpy.mockClear();
     __resetRateLimitBuckets();
   });
 
@@ -286,5 +306,141 @@ describe("/api/db/cache-event", () => {
 
     expect(res.statusCode).toBe(500);
     expect(res.jsonBody).toEqual({ error: "Failed to cache event" });
+  });
+
+  it("rejects single-event writes with a missing pubkey without verifying or rate-limiting by pubkey", async () => {
+    const req = createRequest("POST", { kind: 30402 });
+    const res = createResponse();
+
+    await cacheEventHandler(req, res as unknown as NextApiResponse);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.jsonBody).toEqual({ error: "Invalid event pubkey" });
+    expect(verifyEventMock).not.toHaveBeenCalled();
+    expect(cacheEventStrictMock).not.toHaveBeenCalled();
+    expect(
+      checkRateLimitSpy.mock.calls.filter(
+        ([bucket]) => bucket === "cache-event:pubkey"
+      )
+    ).toHaveLength(0);
+    expect(__getRateLimitBucketSize("cache-event:pubkey")).toBe(0);
+  });
+
+  it.each([null, 123, {}, "", "   "])(
+    "rejects invalid pubkey value %p without verifying or consuming pubkey quota",
+    async (invalidPubkey) => {
+      const req = createRequest("POST", {
+        id: "evt-bad-pubkey",
+        pubkey: invalidPubkey,
+        kind: 30402,
+        content: "{}",
+      });
+      const res = createResponse();
+
+      await cacheEventHandler(req, res as unknown as NextApiResponse);
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({ error: "Invalid event pubkey" });
+      expect(verifyEventMock).not.toHaveBeenCalled();
+      expect(cacheEventStrictMock).not.toHaveBeenCalled();
+      expect(
+        checkRateLimitSpy.mock.calls.filter(
+          ([bucket]) => bucket === "cache-event:pubkey"
+        )
+      ).toHaveLength(0);
+      expect(__getRateLimitBucketSize("cache-event:pubkey")).toBe(0);
+    }
+  );
+
+  it("prevents forged events from consuming a victim pubkey's rate-limit quota", async () => {
+    verifyEventMock.mockReturnValue(false);
+
+    // Rotate client IPs so the per-IP backstop does not interfere while
+    // exceeding the 600/min per-pubkey threshold with forged requests.
+    for (let i = 0; i < 605; i++) {
+      const ip = `10.1.${Math.floor(i / 250)}.${(i % 250) + 1}`;
+      const forgedReq = createRequest(
+        "POST",
+        {
+          id: `evt-forged-${i}`,
+          pubkey: "victim-pubkey",
+          kind: 30402,
+          content: "{}",
+        },
+        ip
+      );
+      const forgedRes = createResponse();
+
+      await cacheEventHandler(
+        forgedReq,
+        forgedRes as unknown as NextApiResponse
+      );
+
+      expect(forgedRes.statusCode).toBe(401);
+    }
+
+    expect(cacheEventStrictMock).not.toHaveBeenCalled();
+    expect(
+      checkRateLimitSpy.mock.calls.filter(
+        ([bucket]) => bucket === "cache-event:pubkey"
+      )
+    ).toHaveLength(0);
+    expect(__getRateLimitBucketSize("cache-event:pubkey")).toBe(0);
+
+    // A legitimate signed event for the same pubkey must still succeed.
+    verifyEventMock.mockReturnValue(true);
+    cacheEventStrictMock.mockResolvedValue(true);
+    const validReq = createRequest("POST", {
+      id: "evt-valid-victim",
+      pubkey: "victim-pubkey",
+      kind: 30402,
+      content: "{}",
+    });
+    const validRes = createResponse();
+
+    await cacheEventHandler(validReq, validRes as unknown as NextApiResponse);
+
+    expect(validRes.statusCode).toBe(200);
+    expect(validRes.jsonBody).toEqual({ success: true, stored: true });
+    expect(cacheEventStrictMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("still enforces per-pubkey rate limiting with Retry-After on valid signed events", async () => {
+    verifyEventMock.mockReturnValue(true);
+    cacheEventStrictMock.mockResolvedValue(true);
+
+    const makeValidReq = (i: number) => {
+      const ip = `10.2.${Math.floor(i / 250)}.${(i % 250) + 1}`;
+      return createRequest(
+        "POST",
+        {
+          id: `evt-rate-${i}`,
+          pubkey: "rate-limited-pubkey",
+          kind: 30402,
+          content: "{}",
+        },
+        ip
+      );
+    };
+
+    for (let i = 0; i < 600; i++) {
+      const res = createResponse();
+      await cacheEventHandler(
+        makeValidReq(i),
+        res as unknown as NextApiResponse
+      );
+      expect(res.statusCode).toBe(200);
+    }
+
+    const denied = createResponse();
+    await cacheEventHandler(
+      makeValidReq(600),
+      denied as unknown as NextApiResponse
+    );
+
+    expect(denied.statusCode).toBe(429);
+    expect(denied.jsonBody).toEqual({ error: "Too many requests" });
+    expect(Number(denied.headers["Retry-After"])).toBeGreaterThanOrEqual(1);
+    expect(cacheEventStrictMock).toHaveBeenCalledTimes(600);
   });
 });

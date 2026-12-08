@@ -3,9 +3,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   McpNostrSigner,
   McpRelayManager,
+  queueFailedRelayPublish,
+  RelayDelivery,
   signAndPublishEvent,
+  signAndPublishEventWithDelivery,
 } from "@/utils/mcp/nostr-signing";
 import { ApiKeyRecord, getAgentSigner } from "@/utils/mcp/auth";
+import { NostrEvent } from "@/utils/types/types";
 import { EventTemplate, getEventHash } from "nostr-tools";
 import {
   cacheEvent,
@@ -133,6 +137,38 @@ async function getSigner(apiKey: ApiKeyRecord): Promise<McpNostrSigner | null> {
   return result.signer as McpNostrSigner;
 }
 
+// Spread into a response next to `...delivery`. The two booleans are easy to
+// misread as "published", so when no relay accepted the event this adds a plain
+// sentence saying where the event is.
+function withDeliveryWarning(delivery: RelayDelivery): {
+  relayDelivered: boolean;
+  queuedForRetry: boolean;
+  deliveryWarning?: string;
+} {
+  if (delivery.relayDelivered) return delivery;
+  const deliveryWarning = delivery.queuedForRetry
+    ? "No relay accepted this event. It is saved in Shopstr's database and queued for retry, but the queue is only retried when the owner signs in on the web app. Until then it may not be visible on relays."
+    : "No relay accepted this event, and it could not be queued for retry. It exists only in Shopstr's database.";
+  return { ...delivery, deliveryWarning };
+}
+
+// Publishes an event and queues it for the owner when no relay accepts it.
+async function publishOrQueue(
+  relayManager: McpRelayManager,
+  event: NostrEvent,
+  ownerPubkey: string
+): Promise<RelayDelivery> {
+  const relayDelivered = (await relayManager.publish(event)) > 0;
+  const queuedForRetry =
+    !relayDelivered &&
+    (await queueFailedRelayPublish(
+      event,
+      ownerPubkey,
+      relayManager.getRelayUrls()
+    ));
+  return { relayDelivered, queuedForRetry };
+}
+
 export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
   const baseUrl = `http://localhost:${process.env.PORT || 5000}`;
   const context = { apiKeyId: apiKey.id, pubkey: apiKey.pubkey };
@@ -199,10 +235,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags: [],
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             pubkey: signedEvent.pubkey,
             profile: content,
           },
@@ -533,12 +571,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags: [["d", pubkey]],
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             pubkey: signedEvent.pubkey,
             shopProfile: content,
           },
@@ -902,7 +942,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: params.description,
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
 
         const handlerDTag = uuidv4();
         const origin =
@@ -936,6 +977,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             pubkey: signedEvent.pubkey,
             dTag,
             listing: {
@@ -1145,11 +1187,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: params.description || "",
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             pubkey: signedEvent.pubkey,
             dTag: params.dTag,
             updated: true,
@@ -1206,16 +1250,18 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         // The durable cache write drops the listing and tombstones it so it
         // cannot be searched, ordered, or re-cached from relays.
-        const signedEvent = await signAndPublishEvent(
-          signer,
-          eventTemplate,
-          undefined,
-          { requireDurableCache: true }
-        );
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(
+            signer,
+            eventTemplate,
+            undefined,
+            { requireDurableCache: true }
+          );
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             deletedEventIds: params.eventIds,
           },
           startTime
@@ -1299,12 +1345,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags,
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             pubkey: signedEvent.pubkey,
             review: {
               content: params.content,
@@ -1379,12 +1427,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: params.content,
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             pubkey: signedEvent.pubkey,
             communityId: params.communityId,
             isReply: !!params.parentEventId,
@@ -1508,11 +1558,16 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const relayManager = new McpRelayManager(withBlastr(defaultRelays));
 
+        let delivery: RelayDelivery;
         try {
           await cacheEvent(recipientWrap as any);
           await cacheEvent(senderWrap as any);
-          await relayManager.publish(recipientWrap as any);
-          await relayManager.publish(senderWrap as any);
+          delivery = await publishOrQueue(
+            relayManager,
+            recipientWrap,
+            senderPubkey
+          );
+          await publishOrQueue(relayManager, senderWrap, senderPubkey);
         } finally {
           relayManager.close();
         }
@@ -1523,6 +1578,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             recipientPubkey: params.recipientPubkey,
             subject: params.subject || "general",
             isOrder: params.isOrder || false,
+            ...delivery,
           },
           startTime
         );
@@ -1610,9 +1666,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const relayManager = new McpRelayManager(withBlastr(defaultRelays));
 
+        let delivery: RelayDelivery;
         try {
           await cacheEvent(sellerWrap as any);
-          await relayManager.publish(sellerWrap as any);
+          delivery = await publishOrQueue(
+            relayManager,
+            sellerWrap,
+            senderPubkey
+          );
         } finally {
           relayManager.close();
         }
@@ -1621,7 +1682,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           {
             orderId: params.orderId,
             newAddress: params.newAddress,
-            addressChangeMessageSent: true,
+            addressChangeMessageSent: delivery.relayDelivered,
+            ...delivery,
             sellerPubkey: params.sellerPubkey,
             orderUpdated: true,
           },
@@ -1749,9 +1811,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const relayManager = new McpRelayManager(withBlastr(defaultRelays));
 
+        let delivery: RelayDelivery;
         try {
           await cacheEvent(buyerWrap as any);
-          await relayManager.publish(buyerWrap as any);
+          delivery = await publishOrQueue(
+            relayManager,
+            buyerWrap,
+            senderPubkey
+          );
         } finally {
           relayManager.close();
         }
@@ -1779,7 +1846,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             estimatedDelivery: humanReadableDate,
             etaTimestamp,
             status: "shipped",
-            messageSent: true,
+            messageSent: delivery.relayDelivered,
+            ...delivery,
           },
           startTime
         );
@@ -1873,6 +1941,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         let notificationSent = false;
         let notificationWarning: string | undefined;
+        let delivery: RelayDelivery | undefined;
 
         const isBuyerCancellation = params.status === "cancelled";
         const recipientPubkey = isBuyerCancellation
@@ -1972,8 +2041,21 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             const relayManager = new McpRelayManager(withBlastr(defaultRelays));
             try {
               await cacheEvent(wrapEvent as any);
-              await relayManager.publish(wrapEvent as any);
-              notificationSent = true;
+              delivery = await publishOrQueue(
+                relayManager,
+                wrapEvent,
+                senderPubkey
+              );
+              notificationSent = delivery.relayDelivered;
+              if (!delivery.relayDelivered) {
+                const update = isBuyerCancellation
+                  ? "Order was cancelled"
+                  : "Order status was updated";
+                const retry = delivery.queuedForRetry
+                  ? "It is queued for retry."
+                  : "It could not be queued for retry.";
+                notificationWarning = `${update} in the database, but no relay accepted the notification DM. ${retry}`;
+              }
             } finally {
               relayManager.close();
             }
@@ -1991,6 +2073,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             status: params.status,
             orderUpdated: true,
             notificationSent,
+            ...delivery,
             ...(notificationWarning ? { warning: notificationWarning } : {}),
           },
           startTime
@@ -2194,12 +2277,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: "",
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             relayCount: params.relays.length,
             relays: params.relays,
           },
@@ -2240,12 +2325,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: "",
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
         await cacheEvent(signedEvent).catch(console.error);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             serverCount: params.servers.length,
             servers: params.servers,
           },
@@ -2611,11 +2698,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: encryptedContent,
         };
 
-        const signedEvent = await signAndPublishEvent(signer, eventTemplate);
+        const { event: signedEvent, delivery } =
+          await signAndPublishEventWithDelivery(signer, eventTemplate);
 
         return successResponse(
           {
             eventId: signedEvent.id,
+            ...withDeliveryWarning(delivery),
             mints: params.mints,
             mintCount: params.mints.length,
           },

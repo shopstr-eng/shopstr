@@ -1,4 +1,5 @@
 import { ProductData } from "@/utils/parsers/product-parser-functions";
+import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 
 export type ListingOrderFormType = "shipping" | "contact" | null;
 
@@ -234,10 +235,7 @@ export function computeListingPricing(
     throw new PricingValidationError("Discount percentage is invalid");
   }
 
-  const discountAmount =
-    discountPercentage > 0
-      ? Math.ceil(((unitPrice * discountPercentage) / 100) * 100) / 100
-      : 0;
+  const discountAmount = computeDiscountAmount(unitPrice, discountPercentage);
   const subtotal = unitPrice - discountAmount;
   requireFiniteAmount(subtotal, "Listing subtotal");
 

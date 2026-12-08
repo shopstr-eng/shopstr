@@ -22,7 +22,7 @@ prompts for public Shopstr marketplace data.
   discovery.
 - Registers prompt workflows: `find_and_check_product` and
   `find_and_compare_products`.
-- Provides reusable infrastructure modules for upcoming tools:
+- Builds the tools on shared infrastructure modules:
   `nostr-manager`, `relay-fetch`, `parse-tags`, `dedup`, `validation`,
   `errors`, `audit-log`, and `cache`.
 
@@ -165,12 +165,14 @@ or process manager should provide.
   used for keyword searches. Disabled by default. When configured, keyword
   queries are disclosed to those third-party relay operators.
 - `SHOPSTR_MCP_LOG_LEVEL`: `error`, `warn`, `info`, or `debug`.
-- `SHOPSTR_MCP_TOOL_TIMEOUT_MS`: default future per-tool timeout in
-  milliseconds.
-- `SHOPSTR_MCP_RELAY_CONNECT_TIMEOUT_MS`: future relay connection timeout in
-  milliseconds.
-- `SHOPSTR_MCP_RESOURCE_CACHE_TTL_MS`: future resource cache TTL in
-  milliseconds.
+- `SHOPSTR_MCP_TOOL_TIMEOUT_MS`: time limit in milliseconds for each relay
+  query and NIP-05 lookup a tool makes (default `10000`; NIP-50 search queries
+  are capped at `3000`). A tool that makes several queries in turn can take
+  longer.
+- `SHOPSTR_MCP_RELAY_CONNECT_TIMEOUT_MS`: relay connection timeout in
+  milliseconds. Defaults to `5000`.
+- `SHOPSTR_MCP_RESOURCE_CACHE_TTL_MS`: only used as the default for
+  `SHOPSTR_MCP_PROFILE_CACHE_TTL_MS`, in milliseconds. Defaults to `60000`.
 - `SHOPSTR_MCP_PROFILE_CACHE_TTL_MS`: in-memory parsed profile/shop cache TTL in
   milliseconds. Defaults to `SHOPSTR_MCP_RESOURCE_CACHE_TTL_MS` when unset or
   invalid.

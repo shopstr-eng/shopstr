@@ -107,6 +107,10 @@ import { nip19 } from "nostr-tools";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import { NostrWebLNProvider } from "@getalby/sdk";
 import { formatWithCommas } from "./utility-components/display-monetary-info";
+import {
+  getCartLineDisplayAmounts,
+  toDisplayAmount,
+} from "@/utils/payments/display-amounts";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import SignInModal from "./sign-in/SignInModal";
 import FailureModal from "@/components/utility-components/failure-modal";
@@ -144,6 +148,17 @@ import {
 } from "@/utils/payments/cart-listing-updates";
 
 const CART_SHIPPING_CONVERSION_CONCURRENCY = 6;
+
+function removeCartItems(productIds: string[]) {
+  const idsToRemove = new Set(productIds);
+  const cart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, [], {
+    validate: Array.isArray,
+  });
+  const remainingItems = cart.filter((item) => !idsToRemove.has(item?.id));
+  if (remainingItems.length !== cart.length) {
+    storage.setJson(STORAGE_KEYS.CART, remainingItems);
+  }
+}
 
 export default function CartInvoiceCard({
   products,
@@ -1301,6 +1316,7 @@ export default function CartInvoiceCard({
     serverBreakdown: { [productId: string]: number },
     paymentMintUrl: string
   ) {
+    const checkoutProductIds = Object.keys(serverBreakdown);
     let retryCount = 0;
     const maxRetries = 30; // Maximum 30 retries (about 1 minute)
 
@@ -1400,7 +1416,7 @@ export default function CartInvoiceCard({
                   "seller payment hand-off"
                 );
                 markMintQuoteClaimed(hash);
-                storage.setJson(STORAGE_KEYS.CART, []);
+                removeCartItems(checkoutProductIds);
                 setPaymentConfirmed(true);
                 setInvoiceIsPaid(true);
                 setQrCodeUrl(null);
@@ -1453,7 +1469,7 @@ export default function CartInvoiceCard({
                 lastErrorMessage:
                   "Mint reports quote ISSUED before local claim recorded proofs",
               });
-              storage.setJson(STORAGE_KEYS.CART, []);
+              removeCartItems(checkoutProductIds);
               setPaymentConfirmed(true);
               setQrCodeUrl(null);
               setFailureText(
@@ -1476,7 +1492,7 @@ export default function CartInvoiceCard({
             status: "failed_terminal",
             lastErrorMessage: "Quote ISSUED before local claim recorded proofs",
           });
-          storage.setJson(STORAGE_KEYS.CART, []);
+          removeCartItems(checkoutProductIds);
           setPaymentConfirmed(true);
           setQrCodeUrl(null);
           setFailureText(
@@ -2201,7 +2217,7 @@ export default function CartInvoiceCard({
         serverAmount.toString(),
         deletedEventIds
       );
-      storage.setJson(STORAGE_KEYS.CART, []);
+      removeCartItems(Object.keys(cartQuote.breakdown));
       setOrderConfirmed(true);
       setPaymentConfirmed(true);
       setCashuPaymentSent(true);
@@ -2677,19 +2693,20 @@ export default function CartInvoiceCard({
                   <div className="space-y-3">
                     {products.map((product) => {
                       const discount = appliedDiscounts[product.pubkey] || 0;
-                      const basePrice =
-                        (product.bulkPrice !== undefined
-                          ? product.bulkPrice
-                          : product.volumePrice !== undefined
-                            ? product.volumePrice
-                            : product.weightPrice !== undefined
-                              ? product.weightPrice
-                              : (product.price ?? 0)) *
-                        (quantities[product.id] || 1);
-                      const discountedPrice =
-                        discount > 0
-                          ? basePrice * (1 - discount / 100)
-                          : basePrice;
+                      const line = getCartLineDisplayAmounts({
+                        unitPrice:
+                          product.bulkPrice !== undefined
+                            ? product.bulkPrice
+                            : product.volumePrice !== undefined
+                              ? product.volumePrice
+                              : product.weightPrice !== undefined
+                                ? product.weightPrice
+                                : (product.price ?? 0),
+                        unitShippingCost: getCartUnitShippingCost(product),
+                        quantity: quantities[product.id] || 1,
+                        discountPercent: discount,
+                        currency: product.currency,
+                      });
 
                       // Determine if shipping should be shown for this product
                       const shouldShowShipping =
@@ -2720,7 +2737,10 @@ export default function CartInvoiceCard({
                                 discount > 0 ? "text-gray-500 line-through" : ""
                               }
                             >
-                              {formatWithCommas(basePrice, product.currency)}
+                              {formatWithCommas(
+                                line.productCost,
+                                product.currency
+                              )}
                             </span>
                           </div>
                           {discount > 0 && (
@@ -2735,9 +2755,7 @@ export default function CartInvoiceCard({
                                 <span>
                                   -
                                   {formatWithCommas(
-                                    Math.ceil(
-                                      ((basePrice * discount) / 100) * 100
-                                    ) / 100,
+                                    line.savings,
                                     product.currency
                                   )}
                                 </span>
@@ -2746,7 +2764,7 @@ export default function CartInvoiceCard({
                                 <span className="ml-2">Discounted price:</span>
                                 <span>
                                   {formatWithCommas(
-                                    discountedPrice,
+                                    line.discountedPrice,
                                     product.currency
                                   )}
                                 </span>
@@ -2759,8 +2777,7 @@ export default function CartInvoiceCard({
                                 <span className="ml-2">Shipping cost:</span>
                                 <span>
                                   {formatWithCommas(
-                                    getCartUnitShippingCost(product) *
-                                      (quantities[product.id] || 1),
+                                    line.shippingCost,
                                     product.currency
                                   )}
                                 </span>
@@ -2928,12 +2945,13 @@ export default function CartInvoiceCard({
                           : product.weightPrice !== undefined
                             ? product.weightPrice
                             : (product.price ?? 0);
-                    const basePrice =
-                      originalPrice * (quantities[product.id] || 1);
-                    const discountedPrice =
-                      discount > 0
-                        ? basePrice * (1 - discount / 100)
-                        : basePrice;
+                    const line = getCartLineDisplayAmounts({
+                      unitPrice: originalPrice,
+                      unitShippingCost: getCartUnitShippingCost(product),
+                      quantity: quantities[product.id] || 1,
+                      discountPercent: discount,
+                      currency: product.currency,
+                    });
 
                     // Determine if shipping should be shown for this product
                     const shouldShowShipping =
@@ -2960,7 +2978,10 @@ export default function CartInvoiceCard({
                         <div className="flex justify-between text-sm text-gray-500 dark:text-gray-400">
                           <span className="ml-2">Price:</span>
                           <span>
-                            {formatWithCommas(originalPrice, product.currency)}
+                            {formatWithCommas(
+                              toDisplayAmount(originalPrice, product.currency),
+                              product.currency
+                            )}
                           </span>
                         </div>
                         {quantities[product.id] &&
@@ -2976,7 +2997,10 @@ export default function CartInvoiceCard({
                                     : ""
                                 }
                               >
-                                {formatWithCommas(basePrice, product.currency)}
+                                {formatWithCommas(
+                                  line.productCost,
+                                  product.currency
+                                )}
                               </span>
                             </div>
                           )}
@@ -2992,9 +3016,7 @@ export default function CartInvoiceCard({
                               <span>
                                 -
                                 {formatWithCommas(
-                                  Math.ceil(
-                                    ((basePrice * discount) / 100) * 100
-                                  ) / 100,
+                                  line.savings,
                                   product.currency
                                 )}
                               </span>
@@ -3003,7 +3025,7 @@ export default function CartInvoiceCard({
                               <span className="ml-2">Discounted price:</span>
                               <span>
                                 {formatWithCommas(
-                                  discountedPrice,
+                                  line.discountedPrice,
                                   product.currency
                                 )}
                               </span>
@@ -3016,8 +3038,7 @@ export default function CartInvoiceCard({
                               <span className="ml-2">Shipping cost:</span>
                               <span>
                                 {formatWithCommas(
-                                  getCartUnitShippingCost(product) *
-                                    (quantities[product.id] || 1),
+                                  line.shippingCost,
                                   product.currency
                                 )}
                               </span>
@@ -3244,16 +3265,7 @@ export default function CartInvoiceCard({
                 <HodlCartCheckout
                   key={userPubkey}
                   items={hodlItems}
-                  onFunded={(id) => {
-                    const saved = storage.getJson<ProductData[]>(
-                      STORAGE_KEYS.CART,
-                      []
-                    );
-                    storage.setJson(
-                      STORAGE_KEYS.CART,
-                      saved.filter((p) => p.id !== id)
-                    );
-                  }}
+                  onFunded={(id) => removeCartItems([id])}
                   onClose={() => {
                     window.location.assign("/cart");
                   }}

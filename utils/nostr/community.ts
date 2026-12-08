@@ -176,13 +176,19 @@ export async function retractApproval(
   signer: NostrSigner,
   nostr: NostrManager,
   approvalEventId: string,
-  reason?: string
+  reason?: string,
+  approvalRelays: string[] = []
 ) {
   const eventTemplate: EventTemplate = {
     kind: 5,
     created_at: Math.floor(Date.now() / 1000),
-    tags: [["e", approvalEventId]],
+    tags: [
+      ["e", approvalEventId],
+      ["k", "4550"],
+    ],
     content: reason || `Retract approval ${approvalEventId}`,
   };
-  return await finalizeAndSendNostrEvent(signer, nostr, eventTemplate);
+  return await finalizeAndSendNostrEvent(signer, nostr, eventTemplate, {
+    additionalRelays: approvalRelays,
+  });
 }

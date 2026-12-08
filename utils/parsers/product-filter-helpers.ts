@@ -32,7 +32,8 @@ const escapeRegExp = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * Checks if a product satisfies the category filter.
+ * Checks if a product satisfies the category filter. A category matches only
+ * as a whole name, ignoring case, so "Art" does not match "Smart".
  * @param productData - The product to check.
  * @param selectedCategories - Set of selected category names.
  * @returns boolean
@@ -42,13 +43,13 @@ export const productSatisfiesCategoryFilter = (
   selectedCategories: Set<string>
 ) => {
   if (selectedCategories.size === 0) return true;
-  return Array.from(selectedCategories).some((selectedCategory) => {
-    const re = new RegExp(escapeRegExp(selectedCategory), "gi");
-    return productData?.categories?.some((category) => {
-      const match = category.match(re);
-      return match && match.length > 0;
-    });
-  });
+  const normalize = (category: string) => category.trim().toLowerCase();
+  const selected = new Set(Array.from(selectedCategories, normalize));
+  return Boolean(
+    productData?.categories?.some((category) =>
+      selected.has(normalize(category))
+    )
+  );
 };
 
 /**

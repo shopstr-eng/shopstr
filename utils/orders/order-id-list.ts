@@ -11,6 +11,14 @@ export const MAX_ORDER_ID_LENGTH = 128;
 // Longest `30402:<seller>:<d>` listing address an order may reference.
 export const MAX_PRODUCT_ADDRESS_LENGTH = 512;
 
+// Whether an id can be part of a lookup. One that is too long, or holds a NUL
+// character the database rejects, fails every other id sent with it.
+export function isLookupOrderId(orderId: string): boolean {
+  return (
+    orderId.trim().length <= MAX_ORDER_ID_LENGTH && !orderId.includes("\0")
+  );
+}
+
 function normalizeOrderIds(orderIds: unknown): string[] | null {
   if (orderIds === null || orderIds === undefined) {
     return [];

@@ -291,12 +291,23 @@ Once all checks pass, push your changes and create a pull request.
 docker build -t shopstr .
 ```
 
-### 2. Run with Docker
+`NEXT_PUBLIC_*` settings (see `.env.example`) are written into the app during the build, so pass them to `docker build`; setting them on `docker run` has no effect. The `Dockerfile` lists the ones it accepts.
 
 ```bash
-# Run the container
-docker run -p 3000:3000 shopstr
+docker build --build-arg NEXT_PUBLIC_BASE_URL=https://shop.example.com -t shopstr .
 ```
+
+`.env` files are left out of the image.
+
+### 2. Run with Docker
+
+The app needs PostgreSQL. With the database from `docker compose up -d` running on the same machine:
+
+```bash
+docker run -p 3000:3000   --add-host=host.docker.internal:host-gateway   -e DATABASE_URL=postgresql://shopstr:shopstr@host.docker.internal:5432/shopstr   shopstr
+```
+
+Pass other server settings the same way, with `-e` or `--env-file`.
 
 ### 3. Docker Compose (Optional)
 
