@@ -1101,6 +1101,65 @@ function olderSellerListing(sql: string, params?: unknown[]) {
   };
 }
 
+describe("search_products beyond the newest 500 listings", () => {
+  function getCallback() {
+    return getTool(registerToolsForTest(), "search_products");
+  }
+
+  // Like the product list query: newest first, cut by limit and offset.
+  function marketplaceWithOlderHoney(total: number) {
+    const rows = [
+      ...Array.from({ length: total }, (_, index) =>
+        makeProductRow({
+          id: `other-${index}`,
+          pubkey: `seller-${index}`,
+          tags: [["title", `Soap ${index}`]],
+        })
+      ),
+      makeProductRow({
+        id: "older-honey",
+        pubkey: "honey-seller",
+        tags: [["title", "Wild honey"]],
+      }),
+    ];
+    return mockDbPool((_sql: string, params?: unknown[]) => {
+      const [limit, offset] = params as [number, number];
+      return { rows: rows.slice(offset, offset + limit) };
+    });
+  }
+
+  it("finds a listing that is older than the newest 500", async () => {
+    const { query } = marketplaceWithOlderHoney(500);
+    const tool = getCallback();
+
+    const result = await tool({ keyword: "honey" });
+
+    const payload = textPayload(result);
+    expect(payload.products.map((p: any) => p.id)).toEqual(["older-honey"]);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies limit after filtering, not before", async () => {
+    marketplaceWithOlderHoney(1200);
+    const tool = getCallback();
+
+    const result = await tool({ keyword: "soap", limit: 2 });
+
+    expect(textPayload(result).products).toHaveLength(2);
+  });
+
+  it("reads only the newest page when no filter is given", async () => {
+    const { query } = marketplaceWithOlderHoney(1200);
+    const tool = getCallback();
+
+    const result = await tool({});
+
+    expect(textPayload(result).products).toHaveLength(500);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0]![1]).toEqual([500, 0]);
+  });
+});
+
 describe("get_company_details", () => {
   function getCallback() {
     return getTool(registerToolsForTest(), "get_company_details");
