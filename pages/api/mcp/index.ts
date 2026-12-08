@@ -118,9 +118,16 @@ function registerPurchaseTools(
 
   reg(
     "create_order",
-    "Place an order for a product. Supports Bitcoin payment methods: lightning (Bitcoin Lightning invoice) or cashu (ecash tokens). Supports selecting product specifications (size, volume, weight, bulk bundle) and providing a shipping address. Requires read_write API key permission.",
+    "Place an order for a product. Supports Bitcoin payment methods: lightning (Bitcoin Lightning invoice) or cashu (ecash tokens). Supports selecting product specifications (size, volume, weight, bulk bundle) and providing a shipping address. Provide an idempotencyKey generated once per purchase and reuse it on retries to avoid duplicate orders; keys are retained for 24 hours. Requires read_write API key permission.",
     {
       productId: z.string().describe("The product event ID to purchase"),
+      idempotencyKey: z
+        .string()
+        .max(255)
+        .optional()
+        .describe(
+          "Optional key for safely retrying this logical order. Reuse the same value only when retrying the same request; use a new value for a new purchase."
+        ),
       quantity: z.number().optional().describe("Quantity to order (default 1)"),
       selectedSize: z
         .string()
@@ -172,6 +179,7 @@ function registerPurchaseTools(
     },
     async ({
       productId,
+      idempotencyKey,
       quantity,
       selectedSize,
       selectedVolume,
@@ -195,6 +203,7 @@ function registerPurchaseTools(
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
+            ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
           },
           body: JSON.stringify({
             productId,
@@ -213,6 +222,8 @@ function registerPurchaseTools(
         data._meta = {
           responseTimeMs: Date.now() - startTime,
           dataSource: "live",
+          idempotencyReplayed:
+            orderRes.headers?.get("Idempotency-Replayed") === "true",
         };
         return {
           content: [

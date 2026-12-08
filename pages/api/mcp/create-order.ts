@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { Mint as CashuMint, Wallet as CashuWallet } from "@cashu/cashu-ts";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import { withMintRetry } from "@/utils/cashu/mint-retry-service";
@@ -19,6 +19,8 @@ import {
   listMcpOrdersAsSeller,
   formatOrderForResponse,
   CreateOrderInput,
+  completeMcpIdempotencyKey,
+  reserveMcpIdempotencyKey,
 } from "@/mcp/tools/purchase-tools";
 import { parseTags } from "@/utils/parsers/product-parser-functions";
 import { applyRateLimit } from "@/utils/rate-limit";
@@ -30,6 +32,7 @@ import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
 // mint quote pipeline.
 const RATE_LIMIT = { limit: 60, windowMs: 60 * 1000 };
 const PER_KEY_LIMIT = { limit: 30, windowMs: 60 * 1000 };
+const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
 
 const pendingLightningPayments = new Map<
   string,
@@ -105,6 +108,65 @@ export default async function handler(
   };
 
   if (req.method === "POST") {
+    const rawIdempotencyKey = req.headers["idempotency-key"];
+    if (rawIdempotencyKey !== undefined) {
+      if (
+        typeof rawIdempotencyKey !== "string" ||
+        rawIdempotencyKey.trim().length === 0 ||
+        rawIdempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH ||
+        /[\u0000-\u001f\u007f]/.test(rawIdempotencyKey)
+      ) {
+        return res.status(400).json({
+          error: `Idempotency-Key must be a non-empty string of at most ${MAX_IDEMPOTENCY_KEY_LENGTH} characters.`,
+        });
+      }
+
+      const idempotencyKey = rawIdempotencyKey.trim();
+      const requestHash = hashIdempotencyRequest(req.body);
+      try {
+        const reservation = await reserveMcpIdempotencyKey(
+          apiKey.id,
+          idempotencyKey,
+          requestHash
+        );
+
+        if (reservation.state === "payload_mismatch") {
+          return res.status(409).json({
+            error:
+              "This Idempotency-Key was already used with a different request body. Use a new key for a new order.",
+          });
+        }
+        if (reservation.state === "in_progress") {
+          res.setHeader("Retry-After", "5");
+          return res.status(409).json({
+            error:
+              "A request with this Idempotency-Key is still processing. Retry the same request shortly.",
+          });
+        }
+        if (reservation.state === "replay") {
+          res.setHeader("Idempotency-Replayed", "true");
+          return res.status(reservation.status).json(reservation.body);
+        }
+
+        const originalJson = res.json.bind(res);
+        res.json = (async (body: unknown) => {
+          await completeMcpIdempotencyKey(
+            apiKey.id,
+            idempotencyKey,
+            requestHash,
+            res.statusCode,
+            body
+          );
+          return originalJson(body);
+        }) as typeof res.json;
+      } catch (error) {
+        console.error("Failed to reserve MCP idempotency key:", error);
+        return res.status(500).json({
+          error: "Failed to process idempotent order request",
+        });
+      }
+    }
+
     return await handleCreateOrder(req, res, apiKey.id, apiKey.pubkey);
   }
 
@@ -117,6 +179,28 @@ export default async function handler(
   }
 
   return res.status(405).json({ error: "Method not allowed" });
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableJson).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(
+        ([key, entryValue]) =>
+          `${JSON.stringify(key)}:${stableJson(entryValue)}`
+      );
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function hashIdempotencyRequest(body: unknown): string {
+  return createHash("sha256")
+    .update(stableJson(body ?? {}))
+    .digest("hex");
 }
 
 async function handleCreateOrder(
