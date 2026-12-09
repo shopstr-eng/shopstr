@@ -239,4 +239,139 @@ describe("ShopProfileForm", () => {
       expect(createNostrShopEvent).toHaveBeenCalledTimes(1);
     });
   });
+
+  test("fills the slug input from lookup when shopData already holds a profile without a storefront block and keeps shopSlug on save", async () => {
+    mockCreateNostrShopEvent.mockResolvedValue({});
+    const user = userEvent.setup();
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/storefront/lookup")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              pubkey: mockUserPubkey,
+              slug: "fresh-farm",
+              shopConfig: null,
+              createdAt: null,
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({}),
+      });
+    }) as jest.Mock;
+
+    renderWithProviders(<ShopProfileForm />, mockShopData);
+
+    await user.click(await screen.findByRole("button", { name: "Storefront" }));
+    const slugInput = await screen.findByPlaceholderText("your-shop-name");
+    await waitFor(() => {
+      expect(slugInput).toHaveValue("fresh-farm");
+    });
+
+    await user.click(screen.getByRole("button", { name: "Basic Info" }));
+    await user.click(screen.getByRole("button", { name: /Save Shop/i }));
+
+    await waitFor(() => {
+      expect(mockCreateNostrShopEvent).toHaveBeenCalledTimes(1);
+    });
+    const publishedContent = JSON.parse(
+      mockCreateNostrShopEvent.mock.calls[0][2]
+    );
+    expect(publishedContent.storefront?.shopSlug).toBe("fresh-farm");
+  });
+
+  test("preserves the lookup slug when relay shopData arrives later without a storefront block", async () => {
+    const user = userEvent.setup();
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/storefront/lookup")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              pubkey: mockUserPubkey,
+              slug: "fresh-farm",
+              shopConfig: null,
+              createdAt: null,
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({}),
+      });
+    }) as jest.Mock;
+
+    const { rerender } = render(
+      <NostrContext.Provider value={{ nostr: {} as any }}>
+        <SignerContext.Provider
+          value={{ signer: {} as any, pubkey: mockUserPubkey }}
+        >
+          <ShopMapContext.Provider
+            value={{
+              shopData: new Map(),
+              isLoading: false,
+              updateShopData: jest.fn(),
+            }}
+          >
+            <ShopProfileForm />
+          </ShopMapContext.Provider>
+        </SignerContext.Provider>
+      </NostrContext.Provider>
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Storefront" }));
+    const slugInput = await screen.findByPlaceholderText("your-shop-name");
+    await waitFor(() => {
+      expect(slugInput).toHaveValue("fresh-farm");
+    });
+
+    rerender(
+      <NostrContext.Provider value={{ nostr: {} as any }}>
+        <SignerContext.Provider
+          value={{ signer: {} as any, pubkey: mockUserPubkey }}
+        >
+          <ShopMapContext.Provider
+            value={{
+              shopData: new Map([
+                [
+                  mockUserPubkey,
+                  {
+                    pubkey: mockUserPubkey,
+                    created_at: 0,
+                    content: {
+                      ...mockShopData.get(mockUserPubkey)!.content,
+                      ui: {
+                        ...mockShopData.get(mockUserPubkey)!.content.ui,
+                        theme: "",
+                        darkMode: false,
+                      },
+                      merchants: [mockUserPubkey],
+                    },
+                  },
+                ],
+              ]),
+              isLoading: false,
+              updateShopData: jest.fn(),
+            }}
+          >
+            <ShopProfileForm />
+          </ShopMapContext.Provider>
+        </SignerContext.Provider>
+      </NostrContext.Provider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("your-shop-name")).toHaveValue(
+        "fresh-farm"
+      );
+    });
+    await user.click(screen.getByRole("button", { name: "Basic Info" }));
+    expect(
+      await screen.findByDisplayValue("My Awesome Shop")
+    ).toBeInTheDocument();
+  });
 });
