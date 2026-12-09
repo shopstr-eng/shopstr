@@ -980,18 +980,35 @@ describe("OrdersDashboard order dates", () => {
     }
   );
 
-  it("uses the update date when checkout history is unavailable", async () => {
-    const shipment = orderMessage(BOB, {
-      subject: "shipping-info",
-      status: "shipped",
-      createdAt: shipmentDay.getTime() / 1000,
-    });
-    renderDashboard(BOB, [shipment], { sellerOnly: true });
+  it.each([
+    ["shipping-info", "shipped", "order-completed", "completed", false],
+    ["shipping-info", "shipped", "order-completed", "completed", true],
+    ["payment-change", "pending", "shipping-info", "shipped", false],
+    ["payment-change", "pending", "shipping-info", "shipped", true],
+  ])(
+    "keeps the first available day for %s (%s) followed by %s (%s), reversed: %s",
+    async (firstSubject, firstStatus, lastSubject, lastStatus, reversed) => {
+      const first = orderMessage(
+        firstSubject === "payment-change" ? ALICE : BOB,
+        {
+          subject: firstSubject,
+          status: firstStatus,
+          createdAt: firstDay.getTime() / 1000,
+        }
+      );
+      const last = orderMessage(BOB, {
+        subject: lastSubject,
+        status: lastStatus,
+        createdAt: shipmentDay.getTime() / 1000,
+      });
+      renderDashboard(BOB, reversed ? [last, first] : [first, last], {
+        sellerOnly: true,
+      });
 
-    expect(
-      await screen.findByRole("cell", {
-        name: shipmentDay.toLocaleDateString(),
-      })
-    ).toBeInTheDocument();
-  });
+      await screen.findByText(lastStatus);
+      const date = firstDay.toLocaleDateString();
+      expect(screen.getByRole("cell", { name: date })).toBeInTheDocument();
+      expect(jest.mocked(Line).mock.lastCall?.[0].data.labels).toEqual([date]);
+    }
+  );
 });

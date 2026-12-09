@@ -107,9 +107,9 @@ interface OrderData {
   productAddress: string;
   amount: number;
   hasSellerPayout?: boolean;
-  // Used to identify the latest message, including for orders with partial history.
+  // Used to identify the latest message for status updates.
   timestamp: number;
-  orderCreatedAt?: number;
+  orderCreatedAt: number;
   status: string;
   // Whether `status` came from a message whose sender may set it for the
   // order's trusted participants. Only trusted statuses are persisted.
@@ -145,9 +145,6 @@ interface OrderData {
   hasVerifiedParticipants?: boolean;
   returnRequest?: OrderReturnRequest;
 }
-
-const getOrderTimestamp = (order: OrderData) =>
-  order.orderCreatedAt ?? order.timestamp;
 
 const OrdersDashboard = ({
   sellerOnly = false,
@@ -598,13 +595,7 @@ const OrdersDashboard = ({
 
             ordersList.push({
               orderId,
-              orderCreatedAt:
-                subject === "order-payment" ||
-                subject === "order-info" ||
-                subject === "order-receipt" ||
-                subject === "zapsnag-order"
-                  ? messageEvent.created_at
-                  : undefined,
+              orderCreatedAt: messageEvent.created_at,
               orderTag: orderTag || undefined,
               orderGroupKey,
               statusLookupKeys,
@@ -749,13 +740,10 @@ const OrdersDashboard = ({
               order.timestamp > existing.timestamp
                 ? order.messageEvent
                 : existing.messageEvent,
-            orderCreatedAt:
-              order.orderCreatedAt === undefined
-                ? existing.orderCreatedAt
-                : Math.min(
-                    order.orderCreatedAt,
-                    existing.orderCreatedAt ?? order.orderCreatedAt
-                  ),
+            orderCreatedAt: Math.min(
+              order.orderCreatedAt,
+              existing.orderCreatedAt
+            ),
             isSale: order.isSale ?? existing.isSale,
             donationAmount: order.donationAmount ?? existing.donationAmount,
             donationPercentage:
@@ -799,6 +787,7 @@ const OrdersDashboard = ({
           quantity: details?.quantity ?? 1,
           currency: "sats",
           timestamp: saved.createdAt,
+          orderCreatedAt: saved.createdAt,
           status: hodlDisplayStatus(saved.status, saved.fulfillmentStatus),
           // HODL status comes from the server-side escrow record, not a
           // relay message, so it is never re-persisted from this dashboard.
@@ -837,9 +826,7 @@ const OrdersDashboard = ({
           }
         }
       }
-      consolidatedOrders.sort(
-        (a, b) => getOrderTimestamp(b) - getOrderTimestamp(a)
-      );
+      consolidatedOrders.sort((a, b) => b.orderCreatedAt - a.orderCreatedAt);
 
       const ordersById = new Map(
         consolidatedOrders.map((order) => [order.orderId, order])
@@ -1024,7 +1011,7 @@ const OrdersDashboard = ({
     const valueByDate = new Map<number, number>();
 
     orders.forEach((order) => {
-      const date = new Date(getOrderTimestamp(order) * 1000);
+      const date = new Date(order.orderCreatedAt * 1000);
       const day = date.setHours(0, 0, 0, 0);
       const convertedAmount = getConvertedAmount(
         order.amount,
@@ -1892,7 +1879,7 @@ const OrdersDashboard = ({
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {new Date(
-                            getOrderTimestamp(order) * 1000
+                            order.orderCreatedAt * 1000
                           ).toLocaleDateString()}
                         </td>
                         <td className="text-light-text dark:text-dark-text max-w-xs px-4 py-4 text-sm">
