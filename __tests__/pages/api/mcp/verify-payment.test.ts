@@ -576,6 +576,33 @@ describe("POST /api/mcp/verify-payment", () => {
           "failed"
         );
       });
+
+      it("reports processing when claim_age_seconds is negative (clock skew)", async () => {
+        getMcpLightningPaymentMock.mockResolvedValueOnce(
+          makePayment({ claim_age_seconds: -2 })
+        );
+
+        const res = await verify();
+
+        expect(res.statusCode).toBe(200);
+        expect(res.jsonBody).toMatchObject({ status: "processing" });
+        expect(updateMcpOrderPaymentMock).not.toHaveBeenCalled();
+      });
+
+      it("fails the order when claim_age_seconds is NaN", async () => {
+        getMcpLightningPaymentMock.mockResolvedValueOnce(
+          makePayment({ claim_age_seconds: Number.NaN })
+        );
+
+        const res = await verify();
+
+        expect(res.statusCode).toBe(500);
+        expect(updateMcpOrderPaymentMock).toHaveBeenCalledWith(
+          "order-123",
+          "failed_order-123",
+          "failed"
+        );
+      });
     });
   });
 
