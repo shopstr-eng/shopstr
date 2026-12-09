@@ -19,6 +19,11 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { createNostrShopEvent } from "@/utils/nostr/nostr-helper-functions";
 import {
+  getStorefrontSlugProblem,
+  normalizeStorefrontSlugInput,
+  sanitizeStorefrontSlug,
+} from "@/utils/storefront-slug";
+import {
   buildSignedHttpRequestProofTemplate,
   buildStorefrontSlugCreateProof,
   buildStorefrontSlugDeleteProof,
@@ -148,40 +153,6 @@ const COLOR_PRESETS: { name: string; colors: StorefrontColorScheme }[] = [
   },
 ];
 
-const SLUG_RESERVED = [
-  "www",
-  "api",
-  "app",
-  "admin",
-  "mail",
-  "ftp",
-  "shop",
-  "marketplace",
-  "settings",
-  "orders",
-  "cart",
-  "listing",
-  "auth",
-  "onboarding",
-  "wallet",
-  "communities",
-  "help",
-  "support",
-  "blog",
-  "docs",
-  "status",
-];
-
-function sanitizeSlug(input: string) {
-  return input
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .substring(0, 63);
-}
-
 const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   const router = useRouter();
   const { nostr } = useContext(NostrContext);
@@ -196,9 +167,14 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   const [shopSlug, setShopSlug] = useState("");
   const [slugInput, setSlugInput] = useState("");
   const [slugStatus, setSlugStatus] = useState<
-    "idle" | "checking" | "saved" | "error" | "taken"
+    "idle" | "checking" | "available" | "owned" | "taken" | "invalid" | "error"
   >("idle");
   const [slugMessage, setSlugMessage] = useState("");
+  const [storefrontSaveError, setStorefrontSaveError] = useState("");
+  const slugCheckIdRef = useRef(0);
+  // The storefront block from the last loaded shop event. Save Shop on the
+  // Basic Info tab keeps it, so an empty URL field never drops the design.
+  const loadedStorefrontRef = useRef<StorefrontConfig | null>(null);
   const [siteHost, setSiteHost] = useState("shopstr.market");
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -251,6 +227,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   const applyShopConfig = useCallback(
     (config: any) => {
       if (!config) return;
+      loadedStorefrontRef.current = config.storefront ?? null;
       reset({
         name: config.name || "",
         about: config.about || "",
@@ -332,6 +309,66 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
     setIsFetchingShop(false);
   }, [shopContext, userPubkey, applyShopConfig]);
 
+  // Read-only availability hint while the seller types. Saving happens only
+  // in saveStorefront, and the server's answer there is the final word.
+  useEffect(() => {
+    const checkId = ++slugCheckIdRef.current;
+    const slug = sanitizeStorefrontSlug(slugInput);
+    if (!slug) {
+      setSlugStatus("idle");
+      setSlugMessage("");
+      return;
+    }
+    if (slug === shopSlug) {
+      setSlugStatus("owned");
+      setSlugMessage("This is your shop URL.");
+      return;
+    }
+    const problem = getStorefrontSlugProblem(slug);
+    if (problem) {
+      setSlugStatus("invalid");
+      setSlugMessage(
+        problem === "reserved"
+          ? "This name is reserved"
+          : "Use at least 2 characters"
+      );
+      return;
+    }
+    setSlugStatus("checking");
+    setSlugMessage("Checking availability...");
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/storefront/lookup?slug=${encodeURIComponent(slug)}`
+        );
+        if (checkId !== slugCheckIdRef.current) return;
+        if (res.status === 404) {
+          setSlugStatus("available");
+          setSlugMessage("Available. Save to claim it.");
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (checkId !== slugCheckIdRef.current) return;
+          if (data?.pubkey && data.pubkey === userPubkey) {
+            setSlugStatus("owned");
+            setSlugMessage("This URL is already yours.");
+          } else {
+            setSlugStatus("taken");
+            setSlugMessage("This name is already taken");
+          }
+          return;
+        }
+        throw new Error(`lookup failed: ${res.status}`);
+      } catch {
+        if (checkId !== slugCheckIdRef.current) return;
+        setSlugStatus("idle");
+        setSlugMessage("Couldn't check availability. You can still save.");
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [slugInput, shopSlug, userPubkey]);
+
   const onSubmit = async (data: { [x: string]: string }) => {
     setIsUploadingShopProfile(true);
     const thresholdValue = freeShippingThreshold
@@ -352,24 +389,16 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       transformedData.freeShippingThreshold = thresholdValue;
       transformedData.freeShippingCurrency = freeShippingCurrency;
     }
-    if (shopSlug) {
-      const storefrontConfig = sanitizeStorefrontConfigLinks({
-        colorScheme: colors,
-        productLayout,
-        landingPageStyle,
-        shopSlug,
-        customDomain: customDomain || undefined,
-        fontHeading: fontHeading || undefined,
-        fontBody: fontBody || undefined,
-        sections: sections.length > 0 ? sections : undefined,
-        pages: pages.length > 0 ? pages : undefined,
-        footer,
-        navLinks: navLinks.length > 0 ? navLinks : undefined,
-        showCommunityPage: showCommunityPage || undefined,
-        showWalletPage: showWalletPage || undefined,
-        contactEmail: contactEmail || undefined,
-      });
-      transformedData.storefront = storefrontConfig;
+    // This tab edits name, about and images only. A kind 30019 event
+    // replaces the previous one, so leaving storefront out would delete it.
+    // Keep any loaded storefront even when the URL field is empty (for
+    // example when the slug lookup failed); Remove Storefront deletes it.
+    const loadedStorefront = loadedStorefrontRef.current;
+    if (shopSlug || loadedStorefront) {
+      transformedData.storefront = {
+        ...loadedStorefront,
+        ...buildStorefrontConfig(shopSlug || loadedStorefront?.shopSlug || ""),
+      };
     }
     await createNostrShopEvent(
       nostr!,
@@ -387,33 +416,18 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
     }
   };
 
-  const registerSlug = async () => {
+  // Reserves the slug in shop_slugs. Returns the slug the server stored, or
+  // null when it could not be saved (the reason is shown under the field).
+  const registerSlug = async (slug: string): Promise<string | null> => {
     if (!userPubkey || !signer) {
       setSlugStatus("error");
       setSlugMessage("You must be signed in to save your storefront");
-      return;
+      return null;
     }
-
-    const s = sanitizeSlug(slugInput);
-    if (!s || s.length < 2) {
-      setSlugStatus("error");
-      setSlugMessage("Slug must be at least 2 characters");
-      return;
-    }
-    if (SLUG_RESERVED.includes(s)) {
-      setSlugStatus("error");
-      setSlugMessage("This name is reserved");
-      return;
-    }
-    setSlugStatus("checking");
-    setSlugMessage("Saving...");
     try {
       const signedEvent = await signer.sign(
         buildSignedHttpRequestProofTemplate(
-          buildStorefrontSlugCreateProof({
-            pubkey: userPubkey,
-            slug: s,
-          })
+          buildStorefrontSlugCreateProof({ pubkey: userPubkey, slug })
         )
       );
       const res = await fetch("/api/storefront/register-slug", {
@@ -422,24 +436,26 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
           "Content-Type": "application/json",
           [SIGNED_EVENT_HEADER]: JSON.stringify(signedEvent),
         },
-        body: JSON.stringify({ pubkey: userPubkey, slug: s }),
+        body: JSON.stringify({ pubkey: userPubkey, slug }),
       });
-      const data = await res.json();
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && typeof data?.slug === "string" && data.slug) {
         setShopSlug(data.slug);
         setSlugInput(data.slug);
-        setSlugStatus("saved");
-        setSlugMessage(`✓ Your storefront is at /shop/${data.slug}`);
-      } else if (res.status === 409) {
+        return data.slug;
+      }
+      if (res.status === 409) {
         setSlugStatus("taken");
         setSlugMessage("This name is already taken");
       } else {
         setSlugStatus("error");
-        setSlugMessage(data.error || "Failed to save slug");
+        setSlugMessage(data?.error || "Failed to save your shop URL");
       }
+      return null;
     } catch {
       setSlugStatus("error");
-      setSlugMessage("Failed to connect to server");
+      setSlugMessage("Failed to save your shop URL. Please try again.");
+      return null;
     }
   };
 
@@ -463,6 +479,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
         },
         body: JSON.stringify({ pubkey: userPubkey }),
       });
+      loadedStorefrontRef.current = null;
       setShopSlug("");
       setSlugInput("");
       setCustomDomain("");
@@ -477,6 +494,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       setShowWalletPage(false);
       setSlugStatus("idle");
       setSlugMessage("");
+      setStorefrontSaveError("");
 
       const shopMap = shopContext.shopData;
       const shop = shopMap.has(userPubkey)
@@ -501,13 +519,16 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
     }
   };
 
-  const buildStorefrontConfig = (): StorefrontConfig =>
+  const buildStorefrontConfig = (slug: string = shopSlug): StorefrontConfig =>
     sanitizeStorefrontConfigLinks({
       colorScheme: colors,
       productLayout,
       landingPageStyle,
-      shopSlug: shopSlug || undefined,
-      customDomain: customDomain || undefined,
+      shopSlug: slug || undefined,
+      // customDomain comes from its own lookup; keep the event's value if
+      // that lookup failed.
+      customDomain:
+        customDomain || loadedStorefrontRef.current?.customDomain || undefined,
       fontHeading: fontHeading || undefined,
       fontBody: fontBody || undefined,
       sections: sections.length > 0 ? sections : undefined,
@@ -519,48 +540,95 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       contactEmail: contactEmail || undefined,
     });
 
+  // One save for the whole storefront: reserve the URL first (so a taken
+  // name stops here with nothing published), then publish the shop event
+  // carrying the slug the server confirmed.
   const saveStorefront = async () => {
-    const newSf = buildStorefrontConfig();
-    setIsSavingStorefront(true);
-    const shopMap = shopContext.shopData;
-    const shop = shopMap.has(userPubkey!)
-      ? shopMap.get(userPubkey!)
-      : undefined;
-    const formName = watch("name");
-    const formAbout = watch("about");
-    const formPicture = watch("picture");
-    const formBanner = watch("banner");
-    const transformedData: any = {
-      name: formName || shop?.content?.name || "",
-      about: formAbout || shop?.content?.about || "",
-      ui: {
-        picture: formPicture || shop?.content?.ui?.picture || "",
-        banner: formBanner || shop?.content?.ui?.banner || "",
-        theme: shop?.content?.ui?.theme || "",
-        darkMode: shop?.content?.ui?.darkMode || false,
-      },
-      merchants: [userPubkey!],
-      storefront: newSf,
-    };
-    if (freeShippingThreshold && parseFloat(freeShippingThreshold) > 0) {
-      transformedData.freeShippingThreshold = parseFloat(freeShippingThreshold);
-      transformedData.freeShippingCurrency = freeShippingCurrency;
-    } else if (shop?.content?.freeShippingThreshold) {
-      transformedData.freeShippingThreshold =
-        shop.content.freeShippingThreshold;
-      transformedData.freeShippingCurrency = shop.content.freeShippingCurrency;
+    if (isSavingStorefront) return;
+    setStorefrontSaveError("");
+    const desiredSlug = sanitizeStorefrontSlug(slugInput);
+    if (!desiredSlug && shopSlug) {
+      setStorefrontSaveError(
+        "Enter a shop URL, or use Remove Storefront to delete it."
+      );
+      return;
     }
-    await createNostrShopEvent(
-      nostr!,
-      signer!,
-      JSON.stringify(transformedData)
-    );
-    shopContext.updateShopData({
-      pubkey: userPubkey!,
-      content: transformedData,
-      created_at: 0,
-    });
-    setIsSavingStorefront(false);
+    const slugChanged = Boolean(desiredSlug) && desiredSlug !== shopSlug;
+    if (slugChanged) {
+      const problem = getStorefrontSlugProblem(desiredSlug);
+      if (problem || slugStatus === "taken") {
+        setStorefrontSaveError("Choose a different shop URL before saving.");
+        return;
+      }
+    }
+
+    setIsSavingStorefront(true);
+    try {
+      let confirmedSlug = shopSlug;
+      if (slugChanged) {
+        const saved = await registerSlug(desiredSlug);
+        if (!saved) {
+          setStorefrontSaveError(
+            "Your shop URL was not saved, so nothing was published."
+          );
+          return;
+        }
+        confirmedSlug = saved;
+      }
+      const shopMap = shopContext.shopData;
+      const shop = shopMap.has(userPubkey!)
+        ? shopMap.get(userPubkey!)
+        : undefined;
+      const formName = watch("name");
+      const formAbout = watch("about");
+      const formPicture = watch("picture");
+      const formBanner = watch("banner");
+      const transformedData: any = {
+        name: formName || shop?.content?.name || "",
+        about: formAbout || shop?.content?.about || "",
+        ui: {
+          picture: formPicture || shop?.content?.ui?.picture || "",
+          banner: formBanner || shop?.content?.ui?.banner || "",
+          theme: shop?.content?.ui?.theme || "",
+          darkMode: shop?.content?.ui?.darkMode || false,
+        },
+        merchants: [userPubkey!],
+        storefront: buildStorefrontConfig(confirmedSlug),
+      };
+      if (freeShippingThreshold && parseFloat(freeShippingThreshold) > 0) {
+        transformedData.freeShippingThreshold = parseFloat(
+          freeShippingThreshold
+        );
+        transformedData.freeShippingCurrency = freeShippingCurrency;
+      } else if (shop?.content?.freeShippingThreshold) {
+        transformedData.freeShippingThreshold =
+          shop.content.freeShippingThreshold;
+        transformedData.freeShippingCurrency =
+          shop.content.freeShippingCurrency;
+      }
+      try {
+        await createNostrShopEvent(
+          nostr!,
+          signer!,
+          JSON.stringify(transformedData)
+        );
+      } catch (error) {
+        console.error("Failed to publish storefront settings:", error);
+        setStorefrontSaveError(
+          slugChanged
+            ? "Your shop URL is saved, but the storefront settings did not publish. Please try again."
+            : "Storefront settings did not publish. Please try again."
+        );
+        return;
+      }
+      shopContext.updateShopData({
+        pubkey: userPubkey!,
+        content: transformedData,
+        created_at: 0,
+      });
+    } finally {
+      setIsSavingStorefront(false);
+    }
   };
 
   if (isFetchingShop) {
@@ -831,7 +899,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
               <p className="pb-3 text-sm text-gray-500 dark:text-gray-400">
                 Choose a unique URL for your storefront.
               </p>
-              <div className="flex gap-2">
+              <div className="flex">
                 <div className="bg-light-fg text-light-text dark:bg-dark-fg dark:text-dark-text flex items-center rounded-l-md border border-r-0 border-gray-300 px-3 py-2 text-sm dark:border-gray-600">
                   {siteHost}/shop/
                 </div>
@@ -839,35 +907,31 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
                   className="flex-1"
                   variant="bordered"
                   placeholder="your-shop-name"
+                  aria-label="Shop URL"
+                  aria-describedby="shop-url-status"
                   value={slugInput}
                   onChange={(e) => {
-                    setSlugInput(sanitizeSlug(e.target.value));
-                    setSlugStatus("idle");
-                    setSlugMessage("");
+                    setSlugInput(normalizeStorefrontSlugInput(e.target.value));
+                    setStorefrontSaveError("");
                   }}
                   classNames={{ inputWrapper: "rounded-l-none" }}
                 />
-                <Button
-                  className={`${SHOPSTRBUTTONCLASSNAMES}`}
-                  onPress={registerSlug}
-                  isDisabled={!slugInput || slugInput.length < 2}
-                >
-                  Save
-                </Button>
               </div>
-              {slugMessage && (
-                <p
-                  className={`mt-2 text-sm ${
-                    slugStatus === "saved"
-                      ? "text-green-600"
-                      : slugStatus === "error" || slugStatus === "taken"
-                        ? "text-red-600"
-                        : "text-gray-500"
-                  }`}
-                >
-                  {slugMessage}
-                </p>
-              )}
+              <p
+                id="shop-url-status"
+                aria-live="polite"
+                className={`mt-2 min-h-5 text-sm ${
+                  slugStatus === "available" || slugStatus === "owned"
+                    ? "text-green-600"
+                    : slugStatus === "taken" ||
+                        slugStatus === "invalid" ||
+                        slugStatus === "error"
+                      ? "text-red-600"
+                      : "text-gray-500"
+                }`}
+              >
+                {slugMessage}
+              </p>
               {shopSlug && (
                 <a
                   href={`/shop/${shopSlug}`}
@@ -1459,10 +1523,19 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
               </div>
             )}
 
+            {storefrontSaveError && (
+              <p role="alert" className="text-sm text-red-600">
+                {storefrontSaveError}
+              </p>
+            )}
             <Button
               className={`w-full ${SHOPSTRBUTTONCLASSNAMES}`}
               onPress={saveStorefront}
-              isDisabled={isSavingStorefront}
+              isDisabled={
+                isSavingStorefront ||
+                slugStatus === "taken" ||
+                slugStatus === "invalid"
+              }
               isLoading={isSavingStorefront}
             >
               Save Storefront Settings
