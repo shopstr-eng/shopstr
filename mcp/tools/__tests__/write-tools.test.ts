@@ -737,6 +737,90 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(payload.dTag).toMatch(/^[0-9a-f]{16}$/);
     });
 
+    it.each([
+      "next friday",
+      "31/12/2026",
+      "2026-13-01",
+      // Date.parse would accept these (non-ISO / rolled-over / wrong year);
+      // strict ISO 8601 rejects them (review on #808).
+      "1",
+      "0",
+      "2026-02-30",
+      "12/31/2026",
+      "2026-02-30T00:00:00Z",
+      "2026-02-29", // 2026 is not a leap year
+    ])("refuses the expiration %p without publishing", async (expiration) => {
+      const tool = getCallback();
+
+      const result = await tool({ ...baseParams, expiration });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toMatch(/Invalid expiration/i);
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      // a time without a zone is read in the server's timezone (review on #808)
+      ["2030-12-31T23:59:59", /no timezone/],
+      ["2030-12-31T23:59", /no timezone/],
+      // a past expiration publishes a listing that is already expired (review on #808)
+      ["2000-01-01", /not in the future/],
+      ["0000-01-01", /not in the future/],
+      ["2001-06-15T10:00:00+05:30", /not in the future/],
+    ])(
+      "refuses the expiration %p with a reason and without publishing",
+      async (expiration, reason) => {
+        const tool = getCallback();
+
+        const result = await tool({ ...baseParams, expiration });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toMatch(/Invalid expiration/i);
+        expect(textPayload(result).details).toMatch(reason);
+        expect(signAndPublishEvent).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      ["2030-12-31", Date.UTC(2030, 11, 31) / 1000],
+      ["2030-12-31T23:59:59+05:30", Date.UTC(2030, 11, 31, 18, 29, 59) / 1000],
+      ["2030-12-31T23:59:59-0800", Date.UTC(2031, 0, 1, 7, 59, 59) / 1000],
+    ])(
+      "publishes %p as the same valid_until on any server timezone",
+      async (expiration, expected) => {
+        const tool = getCallback();
+
+        const result = await tool({ ...baseParams, expiration });
+
+        expect(result.isError).not.toBe(true);
+        const template = jest.mocked(signAndPublishEvent).mock
+          .calls[0]![1] as any;
+        const validUntil = (template.tags as string[][]).find(
+          (t) => t[0] === "valid_until"
+        );
+        expect(validUntil).toEqual(["valid_until", String(expected)]);
+      }
+    );
+
+    it("accepts a valid strict-ISO expiration and publishes a numeric valid_until", async () => {
+      const tool = getCallback();
+
+      // 2028 is a leap year; Feb 29 is a real day.
+      const result = await tool({
+        ...baseParams,
+        expiration: "2028-02-29T12:00:00Z",
+      });
+
+      expect(result.isError).not.toBe(true);
+      const template = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as any;
+      const validUntil = (template.tags as string[][]).find(
+        (t) => t[0] === "valid_until"
+      );
+      expect(validUntil).toBeDefined();
+      expect(Number.isNaN(Number(validUntil![1]))).toBe(false);
+    });
+
     it("uses the provided dTag when given", async () => {
       const tool = getCallback();
       const result = await tool({ ...baseParams, dTag: "custom-tag" });
@@ -896,6 +980,35 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
         "update_product_listing"
       );
     }
+
+    it("refuses an unparseable expiration without publishing", async () => {
+      const tool = getCallback();
+
+      const result = await tool({
+        dTag: "existing-tag",
+        expiration: "next friday",
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toMatch(/Invalid expiration/i);
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["2000-01-01", /not in the future/],
+      ["2030-12-31T23:59:59", /no timezone/],
+    ])(
+      "refuses the update expiration %p without publishing",
+      async (expiration, reason) => {
+        const tool = getCallback();
+
+        const result = await tool({ dTag: "existing-tag", expiration });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).details).toMatch(reason);
+        expect(signAndPublishEvent).not.toHaveBeenCalled();
+      }
+    );
 
     it("always includes the d tag even when no other fields are provided", async () => {
       const tool = getCallback();
