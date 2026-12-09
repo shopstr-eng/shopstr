@@ -474,6 +474,77 @@ describe("PayButton Component", () => {
     ]);
   });
 
+  test("retains send proofs when recording a pending melt fails", async () => {
+    const mockInvoice = "lnbc100n...";
+    const keepProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 12,
+      secret: "NEW_keep_12",
+    };
+    const sendProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 52,
+      secret: "NEW_send_52",
+    };
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "pending-storage-error-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({ keep: [keepProof], send: [sendProof] });
+    mockMeltProofs.mockRejectedValue(new Error("timeout"));
+    mockCheckMeltQuote.mockResolvedValue({
+      state: "PENDING",
+      quote: "pending-storage-error-quote",
+      change: [],
+    });
+    (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
+
+    const originalSetItem = localStorageMock.setItem;
+    localStorageMock.setItem = (key: string, value: string) => {
+      if (key === "shopstr.pendingWalletMelts") {
+        throw new Error("quota exceeded");
+      }
+      originalSetItem(key, value);
+    };
+
+    try {
+      renderComponent();
+      fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+      const invoiceInput = await screen.findByLabelText("Lightning invoice");
+      fireEvent.change(invoiceInput, { target: { value: mockInvoice } });
+
+      const modal = screen.getByRole("dialog");
+      fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+      await waitFor(() => {
+        expect(screen.getByText("Payment failed!")).toBeVisible();
+      });
+
+      const tokens = JSON.parse(localStorageMock.getItem("tokens") || "[]");
+      expect(tokens).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ secret: "NEW_keep_12" }),
+          expect.objectContaining({ secret: "NEW_send_52" }),
+        ])
+      );
+      expect(tokens).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ secret: "other_secret" }),
+        ])
+      );
+      expect(tokens).not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ secret: "mock_secret" }),
+        ])
+      );
+    } finally {
+      localStorageMock.setItem = originalSetItem;
+    }
+  });
+
   test("does not swap when signer rejects before swap", async () => {
     const mockInvoice = "lnbc100n...";
     const rejectingSigner = {

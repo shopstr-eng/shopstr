@@ -185,8 +185,13 @@ const PayButton = () => {
         meltOutcome.status === "unknown"
       ) {
         // Keep change is spendable; quarantine `send` until the quote
-        // resolves. Do not leave the pre-swap spent inputs in the balance.
-        storage.setJson(STORAGE_KEYS.TOKENS, [...proofsOutsideMint, ...keep]);
+        // resolves. Persist the quarantined proofs before recording the
+        // pending melt so a storage failure cannot lose the proof of funds.
+        storage.setJson(STORAGE_KEYS.TOKENS, [
+          ...proofsOutsideMint,
+          ...keep,
+          ...send,
+        ]);
         recordPendingWalletMelt({
           meltQuoteId: meltOutcome.meltQuote.quote,
           mintUrl: mints[0]!,
@@ -197,6 +202,9 @@ const PayButton = () => {
           quarantinedProofs: send,
           errorMessage: meltOutcome.errorMessage ?? "Melt outcome ambiguous",
         });
+        // Once the pending melt record is durable, remove quarantined proofs
+        // from the spendable token set while retaining them in the record.
+        storage.setJson(STORAGE_KEYS.TOKENS, [...proofsOutsideMint, ...keep]);
         if (keep.length > 0) {
           await publishProofEvent(
             nostr!,
