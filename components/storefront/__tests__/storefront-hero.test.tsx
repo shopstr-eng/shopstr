@@ -108,4 +108,17 @@ describe("StorefrontHero Component", () => {
       screen.getByRole("img", { name: "Bitcoin Goods" })
     ).toHaveTextContent("B");
   });
+
+  it("renders a full emoji in the monogram fallback when shopName starts with an emoji", () => {
+    render(
+      <StorefrontHero
+        {...defaultProps}
+        shopName="🛒 Cart Co"
+        pictureUrl="about:blank"
+      />
+    );
+
+    const fallback = screen.getByRole("img", { name: "🛒 Cart Co" });
+    expect(fallback).toHaveTextContent("🛒");
+  });
 });

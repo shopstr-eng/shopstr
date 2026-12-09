@@ -44,7 +44,7 @@ export default function StorefrontHero({
   const canShowPicture = Boolean(
     safePictureUrl && safePictureUrl !== "about:blank" && !pictureError
   );
-  const shopInitial = shopName.trim().charAt(0).toUpperCase();
+  const shopInitial = (Array.from(shopName.trim())[0] ?? "").toUpperCase();
 
   return (
     <div
