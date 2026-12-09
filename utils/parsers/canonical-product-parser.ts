@@ -116,15 +116,27 @@ export {
 
 const CATEGORY_TAG_MAX_LENGTH = 100;
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f]/;
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function normalizeEventTags(rawTags: unknown): string[][] {
+  if (!Array.isArray(rawTags)) return [];
+  return rawTags.every(Array.isArray)
+    ? (rawTags as string[][])
+    : (rawTags.filter(Array.isArray) as string[][]);
+}
 
 function getTagValue(tags: string[][], key: string): string | undefined {
-  return tags.find((tag) => tag[0] === key)?.[1];
+  const value = tags.find((tag) => tag[0] === key)?.[1];
+  return typeof value === "string" ? value : undefined;
 }
 
 function getTagValues(tags: string[][], key: string, limit?: number): string[] {
+  if (limit !== undefined && limit <= 0) return [];
   const results: string[] = [];
   for (const tag of tags) {
-    if (tag[0] !== key || !tag[1]) continue;
+    if (tag[0] !== key || typeof tag[1] !== "string" || !tag[1].trim()) {
+      continue;
+    }
     results.push(tag[1]);
     if (limit !== undefined && results.length >= limit) break;
   }
@@ -132,9 +144,10 @@ function getTagValues(tags: string[][], key: string, limit?: number): string[] {
 }
 
 function parseCategoryTags(tags: string[][], limit?: number): string[] {
+  if (limit !== undefined && limit <= 0) return [];
   const results: string[] = [];
   for (const tag of tags) {
-    if (tag[0] !== "t" || !tag[1]) continue;
+    if (tag[0] !== "t" || typeof tag[1] !== "string" || !tag[1]) continue;
     const raw = tag[1];
     const normalized = raw.trim();
     if (
@@ -151,9 +164,10 @@ function parseCategoryTags(tags: string[][], limit?: number): string[] {
 }
 
 function parseNumber(value: string | undefined): number | undefined {
-  if (value === undefined || value.trim() === "") return;
+  if (typeof value !== "string" || value.trim() === "") return;
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
+  if (!Number.isFinite(parsed)) return undefined;
+  return parsed === 0 ? 0 : parsed;
 }
 
 function parseNonNegativeInteger(
@@ -165,11 +179,16 @@ function parseNonNegativeInteger(
 }
 
 function getImages(tags: string[][], limit?: number): ProductImage[] {
+  if (limit !== undefined && limit <= 0) return [];
   const images: ProductImage[] = [];
   for (const tag of tags) {
-    if (tag[0] !== "image" || !tag[1]) continue;
-    const img: ProductImage = { url: tag[1] };
-    if (tag[2] && tag[2] !== "") img.dimensions = tag[2];
+    if (tag[0] !== "image" || typeof tag[1] !== "string") continue;
+    const url = tag[1].trim();
+    if (!url) continue;
+    const img: ProductImage = { url };
+    if (typeof tag[2] === "string" && tag[2].trim() !== "") {
+      img.dimensions = tag[2];
+    }
     const order = parseNumber(tag[3]);
     if (order !== undefined) img.order = order;
     images.push(img);
@@ -186,8 +205,10 @@ function parseProductType(tags: string[][]): {
   const validTypes = ["simple", "variable", "variation"] as const;
   const validFormats = ["digital", "physical"] as const;
 
-  const rawType = typeTag?.[1]?.toLowerCase();
-  const rawFormat = typeTag?.[2]?.toLowerCase();
+  const rawType =
+    typeof typeTag?.[1] === "string" ? typeTag[1].toLowerCase() : undefined;
+  const rawFormat =
+    typeof typeTag?.[2] === "string" ? typeTag[2].toLowerCase() : undefined;
 
   return {
     productType: validTypes.includes(rawType as (typeof validTypes)[number])
@@ -205,17 +226,24 @@ function parseSubscription(
   tags: string[][],
   priceTag: string[] | undefined
 ): { enabled: boolean; discount?: number; frequencies: string[] } {
-  const gammaFrequency = priceTag?.[3]?.trim();
+  const gammaFrequency =
+    typeof priceTag?.[3] === "string" ? priceTag[3].trim() : undefined;
   const legacyEnabled = getTagValue(tags, "subscription") === "true";
   const legacyFrequencyTag = tags.find(
     (tag) => tag[0] === "subscription_frequency"
   );
   const legacyFrequencies = legacyFrequencyTag
-    ? legacyFrequencyTag.slice(1)
+    ? legacyFrequencyTag
+        .slice(1)
+        .filter((f): f is string => typeof f === "string" && f.trim() !== "")
     : [];
-  const subscriptionDiscount = parseNumber(
+  const parsedDiscount = parseNumber(
     getTagValue(tags, "subscription_discount")
   );
+  const subscriptionDiscount =
+    parsedDiscount !== undefined && parsedDiscount >= 0 && parsedDiscount <= 100
+      ? parsedDiscount
+      : undefined;
 
   if (gammaFrequency) {
     return {
@@ -247,7 +275,7 @@ export function parseProductEventWithLimits(
   event: NostrEvent,
   limits: ProductParserLimits = {}
 ): ProductResponse {
-  const tags = event.tags || [];
+  const tags = normalizeEventTags(event.tags);
   const priceTag = tags.find((tag) => tag[0] === "price");
   const parsedPrice = parseNumber(priceTag?.[1]);
   const validPrice =
@@ -255,24 +283,40 @@ export function parseProductEventWithLimits(
   const hasValidPrice = validPrice !== undefined;
   const priceStatus: PriceStatus =
     priceTag === undefined ? "missing" : hasValidPrice ? "known" : "invalid";
-  const currency = priceTag?.[2]?.trim() || undefined;
+  const currency =
+    typeof priceTag?.[2] === "string"
+      ? priceTag[2].trim() || undefined
+      : undefined;
   const parsedShipping = parseShippingFromTags(tags);
+  const effectiveShippingCost =
+    getEffectiveShippingCost(
+      parsedShipping?.shippingType,
+      parsedShipping?.shippingCost
+    ) ?? undefined;
   const gammaStock = parseNonNegativeInteger(getTagValue(tags, "stock"));
   const legacyQuantity = parseNonNegativeInteger(getTagValue(tags, "quantity"));
   const stock = gammaStock ?? legacyQuantity;
 
   const shippingOptions: ShippingOptionRef[] = [];
-  for (const tag of tags) {
-    if (tag[0] !== "shipping_option" || !tag[1]) continue;
-    const ref: ShippingOptionRef = { reference: tag[1] };
-    const extraCost = parseNumber(tag[2]);
-    if (extraCost !== undefined && extraCost >= 0) ref.extraCost = extraCost;
-    shippingOptions.push(ref);
-    if (
-      limits.shippingOptions !== undefined &&
-      shippingOptions.length >= limits.shippingOptions
-    ) {
-      break;
+  if (limits.shippingOptions === undefined || limits.shippingOptions > 0) {
+    for (const tag of tags) {
+      if (
+        tag[0] !== "shipping_option" ||
+        typeof tag[1] !== "string" ||
+        !tag[1].trim()
+      ) {
+        continue;
+      }
+      const ref: ShippingOptionRef = { reference: tag[1] };
+      const extraCost = parseNumber(tag[2]);
+      if (extraCost !== undefined && extraCost >= 0) ref.extraCost = extraCost;
+      shippingOptions.push(ref);
+      if (
+        limits.shippingOptions !== undefined &&
+        shippingOptions.length >= limits.shippingOptions
+      ) {
+        break;
+      }
     }
   }
 
@@ -289,35 +333,49 @@ export function parseProductEventWithLimits(
   const bulk: NonNullable<ProductResponse["bulk"]> = [];
 
   for (const tag of tags) {
-    if (tag[0] === "size" && tag[1]) {
-      const quantity = parseNumber(tag[2]);
+    if (
+      tag[0] === "size" &&
+      typeof tag[1] === "string" &&
+      tag[1].trim() !== ""
+    ) {
+      const quantity = parseNonNegativeInteger(tag[2]);
       if (limits.sizes === undefined || sizes.length < limits.sizes) {
         sizes.push({
           size: tag[1],
           ...(quantity !== undefined && { quantity }),
         });
       }
-    } else if (tag[0] === "volume" && tag[1]) {
+    } else if (
+      tag[0] === "volume" &&
+      typeof tag[1] === "string" &&
+      tag[1].trim() !== ""
+    ) {
       const price = parseNumber(tag[2]);
       if (limits.volumes === undefined || volumes.length < limits.volumes) {
         volumes.push({
           volume: tag[1],
-          ...(price !== undefined && { price }),
+          ...(price !== undefined && price >= 0 && { price }),
         });
       }
-    } else if (tag[0] === "weight" && tag[1]) {
+    } else if (
+      tag[0] === "weight" &&
+      typeof tag[1] === "string" &&
+      tag[1].trim() !== ""
+    ) {
       const price = parseNumber(tag[2]);
       if (limits.weights === undefined || weights.length < limits.weights) {
         weights.push({
           weight: tag[1],
-          ...(price !== undefined && { price }),
+          ...(price !== undefined && price >= 0 && { price }),
         });
       }
     } else if (tag[0] === "bulk" && tag[1] && tag[2]) {
-      const units = parseNumber(tag[1]) ?? 0;
-      const price = parseNumber(tag[2]) ?? 0;
+      const units = parseNonNegativeInteger(tag[1]);
+      const price = parseNumber(tag[2]);
       if (
+        units !== undefined &&
         units > 0 &&
+        price !== undefined &&
         price >= 0 &&
         (limits.bulk === undefined || bulk.length < limits.bulk)
       ) {
@@ -344,11 +402,15 @@ export function parseProductEventWithLimits(
   });
 
   const subscription = parseSubscription(tags, priceTag);
+  const dTag = getTagValue(tags, "d");
+  const condition = getTagValue(tags, "condition");
+  const status = getTagValue(tags, "status");
+  const restrictions = getTagValue(tags, "restrictions");
 
   return {
     id: event.id,
     pubkey: event.pubkey,
-    ...(getTagValue(tags, "d") && { d: getTagValue(tags, "d") }),
+    ...(dTag && { d: dTag }),
     title: getTagValue(tags, "title") || "",
     summary: getTagValue(tags, "summary") || "",
     ...(publishedAt && { publishedAt }),
@@ -362,14 +424,14 @@ export function parseProductEventWithLimits(
     productFormat,
     visibility,
     ...(parsedShipping && { shippingType: parsedShipping.shippingType }),
-    ...(parsedShipping && { shippingCost: parsedShipping.shippingCost }),
+    ...(effectiveShippingCost !== undefined && {
+      shippingCost: effectiveShippingCost,
+    }),
     ...(shippingOptions.length > 0 && { shippingOptions }),
     ...(stock !== undefined && { stock }),
     ...(legacyQuantity !== undefined && { quantity: legacyQuantity }),
-    ...(getTagValue(tags, "condition") && {
-      condition: getTagValue(tags, "condition"),
-    }),
-    ...(getTagValue(tags, "status") && { status: getTagValue(tags, "status") }),
+    ...(condition && { condition }),
+    ...(status && { status }),
     ...(sizes.length > 0 && { sizes }),
     ...(volumes.length > 0 && { volumes }),
     ...(weights.length > 0 && { weights }),
@@ -381,9 +443,7 @@ export function parseProductEventWithLimits(
     ...((required || requiredCustomerInfo) && {
       required: required || requiredCustomerInfo,
     }),
-    ...(getTagValue(tags, "restrictions") && {
-      restrictions: getTagValue(tags, "restrictions"),
-    }),
+    ...(restrictions && { restrictions }),
     ...(expiration !== undefined && { expiration }),
     ...(contentWarning && { contentWarning }),
     createdAt: event.created_at,
@@ -449,11 +509,12 @@ export function parseProfileEvent(event: NostrEvent): ProfileResponse {
         storefront &&
         typeof storefront === "object" &&
         !Array.isArray(storefront) &&
-        typeof (storefront as { shopSlug?: unknown }).shopSlug === "string"
+        typeof (storefront as { shopSlug?: unknown }).shopSlug === "string" &&
+        (storefront as { shopSlug: string }).shopSlug.trim() !== ""
       ) {
-        response.storefrontUrl = `/shop/${
-          (storefront as { shopSlug: string }).shopSlug
-        }`;
+        response.storefrontUrl = `/shop/${(
+          storefront as { shopSlug: string }
+        ).shopSlug.trim()}`;
       }
     }
   }
@@ -465,22 +526,29 @@ export function parseReviewEvent(
   event: NostrEvent,
   matchConfidence?: ReviewResponse["matchConfidence"]
 ): ReviewResponse {
-  const tags = event.tags || [];
+  const tags = normalizeEventTags(event.tags);
   const ratings: Record<string, number> = {};
 
-  for (const ratingTag of tags.filter((tag) => tag[0] === "rating")) {
+  for (const ratingTag of tags) {
+    if (ratingTag[0] !== "rating") continue;
     const ratingType = ratingTag[2];
     const ratingValue = parseNumber(ratingTag[1]);
-    if (ratingType && ratingValue !== undefined) {
+    if (
+      typeof ratingType === "string" &&
+      ratingType.trim() !== "" &&
+      !UNSAFE_OBJECT_KEYS.has(ratingType) &&
+      ratingValue !== undefined
+    ) {
       ratings[ratingType] = ratingValue;
     }
   }
 
+  const dTag = getTagValue(tags, "d");
   return {
     id: event.id,
     pubkey: event.pubkey,
-    ...(getTagValue(tags, "d") && { d: getTagValue(tags, "d") }),
-    content: event.content,
+    ...(dTag && { d: dTag }),
+    content: typeof event.content === "string" ? event.content : "",
     ratings,
     createdAt: event.created_at,
     ...(matchConfidence && { matchConfidence }),
