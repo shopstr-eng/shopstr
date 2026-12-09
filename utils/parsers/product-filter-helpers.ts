@@ -65,6 +65,11 @@ export const productSatisfiesLocationFilter = (
   return !selectedLocation || productData.location === selectedLocation;
 };
 
+// Only a standalone identifier-shaped query uses NIP-19 lookup. Phrases
+// containing these prefixes should still use ordinary listing search.
+export const getNip19SearchType = (query: string) =>
+  /^(naddr|npub)1[a-z0-9]+$/.exec(query.trim())?.[1];
+
 /**
  * Checks if a product satisfies the search filter.
  * Supports Nip-19 addresses (naddr1, npub1) and text-based search in title/summary/seller metadata.
@@ -84,8 +89,10 @@ export const productSatisfiesSearchFilter = (
   if (!normalizedSearch) return true;
   if (!productData.title) return false;
 
+  const nip19SearchType = getNip19SearchType(normalizedSearch);
+
   // Handle Nip-19 naddr search
-  if (normalizedSearch.includes("naddr1")) {
+  if (nip19SearchType === "naddr") {
     try {
       const parsedNaddr = nip19.decode(normalizedSearch);
       if (parsedNaddr.type === "naddr") {
@@ -101,7 +108,7 @@ export const productSatisfiesSearchFilter = (
   }
 
   // Handle Nip-19 npub search
-  if (normalizedSearch.includes("npub1")) {
+  if (nip19SearchType === "npub") {
     try {
       const parsedNpub = nip19.decode(normalizedSearch);
       if (parsedNpub.type === "npub") {

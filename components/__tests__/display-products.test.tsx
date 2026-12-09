@@ -636,6 +636,38 @@ describe("DisplayProducts search filtering", () => {
     });
   });
 
+  it.each(["Ledger NPUB1 Guide", "Read an naddr1 address"])(
+    "keeps the plain-text search %s searchable in the catalog and on relays",
+    async (query) => {
+      const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+      renderDisplayProducts({
+        nostr,
+        selectedSearch: query.toLowerCase(),
+        productEvents: [
+          {
+            id: "nostr-guide",
+            pubkey: "guide-seller",
+            created_at: 10,
+            kind: 30402,
+            tags: [
+              ["d", "nostr-guide"],
+              ["title", query],
+              ["price", "12", "USD"],
+              ["image", "https://example.com/guide.png"],
+            ],
+            content: "",
+            sig: "guide-sig",
+          },
+        ],
+      });
+
+      expect(await screen.findByText(query)).toBeInTheDocument();
+      await waitFor(() => {
+        expectNip50RelayFetches(nostr.fetch, { search: query.toLowerCase() });
+      });
+    }
+  );
+
   it("does not run NIP-50 relay search for NIP-19 queries", async () => {
     const nostr = {
       fetch: jest.fn().mockResolvedValue([]),
