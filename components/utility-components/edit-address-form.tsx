@@ -4,7 +4,6 @@ import { ModalBody, ModalFooter, Button, Input } from "@heroui/react";
 import { SavedAddress } from "@/utils/types/types";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import { getSavedAddresses } from "@/utils/nostr/nostr-helper-functions";
-import { hasValidShippingPostcode } from "@/utils/payments/shipping-postcode";
 import { v4 as uuidv4 } from "uuid";
 
 interface EditAddressFormProps {
@@ -34,7 +33,7 @@ export default function EditAddressForm({
 
   const isNewAddress = !address;
 
-  const { control, getValues, handleSubmit } = useForm<SavedAddress>({
+  const { control, handleSubmit } = useForm<SavedAddress>({
     defaultValues: {
       ...defaultAddress,
       isDefault: defaultAddress.isDefault,
@@ -150,11 +149,7 @@ export default function EditAddressForm({
           <Controller
             name="zip"
             control={control}
-            rules={{
-              validate: (value) =>
-                hasValidShippingPostcode(getValues("country"), value) ||
-                "Zip code is required",
-            }}
+            rules={{ required: "Zip code is required" }}
             render={({ field, fieldState: { error } }) => (
               <Input
                 {...field}
