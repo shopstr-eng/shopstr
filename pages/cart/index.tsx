@@ -32,6 +32,7 @@ import { nip19 } from "nostr-tools";
 import StorefrontThemeWrapper from "@/components/storefront/storefront-theme-wrapper";
 import ProtectedRoute from "@/components/utility-components/protected-route";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { adoptStorefrontSellerFromUrl } from "@/utils/storefront-cart";
 import { CartDiscountsMap, isCartDiscountsMap } from "@/utils/cart-discounts";
 import { isSellerP2pkEscrowActive } from "@/utils/cashu/p2pk-checkout";
 import { mapWithConcurrency } from "@/utils/concurrency";
@@ -283,6 +284,7 @@ export default function Component() {
   }, [invoiceIsPaid, cashuPaymentSent, router]);
 
   useEffect(() => {
+    adoptStorefrontSellerFromUrl(window.location.search);
     const stored =
       storage.getSessionItem(STORAGE_KEYS.SF_SELLER_PUBKEY) ||
       storage.getItem(STORAGE_KEYS.SF_SELLER_PUBKEY);

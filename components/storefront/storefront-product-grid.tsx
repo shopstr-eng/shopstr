@@ -2,9 +2,11 @@ import { StorefrontColorScheme } from "@/utils/types/types";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Pagination } from "@heroui/react";
 import { getNavTextColor } from "@/utils/storefront-colors";
+import { getShopstrHandoffHref } from "@/utils/storefront-links";
+import { ShopstrHandoffContext } from "./shopstr-handoff-context";
 
 interface StorefrontProductGridProps {
   products: ProductData[];
@@ -20,6 +22,11 @@ export default function StorefrontProductGrid({
   colors,
 }: StorefrontProductGridProps) {
   const [currentPage, setCurrentPage] = useState(1);
+  const handoff = useContext(ShopstrHandoffContext);
+  const listingHref = (product: ProductData) => {
+    const href = `/listing/${getListingSlug(product, products)}`;
+    return getShopstrHandoffHref(href, handoff) ?? href;
+  };
 
   const totalPages = Math.ceil(products.length / ITEMS_PER_PAGE);
   const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
@@ -87,7 +94,7 @@ export default function StorefrontProductGrid({
                 </span>
               </div>
               <a
-                href={`/listing/${getListingSlug(featuredProduct, products)}`}
+                href={listingHref(featuredProduct)}
                 className="mt-6 inline-block rounded-lg px-6 py-3 text-center font-bold transition-transform hover:-translate-y-0.5"
                 style={{
                   backgroundColor: colors.primary,
@@ -109,8 +116,7 @@ export default function StorefrontProductGrid({
         }
       >
         {remainingProducts.map((product) => {
-          const slug = getListingSlug(product, products);
-          const href = `/listing/${slug}`;
+          const href = listingHref(product);
           return (
             <div key={product.id || product.d}>
               <ProductCard productData={product} href={href} />

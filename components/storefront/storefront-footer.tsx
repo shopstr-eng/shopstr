@@ -6,12 +6,15 @@ import {
   getDefaultPolicies,
 } from "@/utils/storefront-policies";
 import Link from "next/link";
+import { useContext } from "react";
 import { getNavTextColor } from "@/utils/storefront-colors";
 import {
+  getShopstrHandoffHref,
   isExternalStorefrontHref,
   sanitizeStorefrontNavHref,
   sanitizeStorefrontSocialLink,
 } from "@/utils/storefront-links";
+import { ShopstrHandoffContext } from "./shopstr-handoff-context";
 
 interface StorefrontFooterProps {
   footer: StorefrontFooter;
@@ -51,6 +54,8 @@ export default function StorefrontFooterComponent({
   });
 
   const footerTextColor = getNavTextColor(colors.secondary);
+  const handoff = useContext(ShopstrHandoffContext);
+  const policyBase = shopSlug ? `/shop/${shopSlug}` : "";
 
   return (
     <footer
@@ -75,7 +80,22 @@ export default function StorefrontFooterComponent({
           {navLinks.length > 0 && (
             <div className="flex flex-wrap justify-center gap-x-6 gap-y-2">
               {navLinks.map((link, idx) => {
-                const href = sanitizeStorefrontNavHref(link, shopSlug);
+                const navHref = sanitizeStorefrontNavHref(link, shopSlug);
+                const handoffHref = getShopstrHandoffHref(navHref, handoff);
+                const href = handoffHref ?? navHref;
+
+                if (handoffHref) {
+                  return (
+                    <a
+                      key={idx}
+                      href={href}
+                      className="font-body text-sm opacity-60 transition-opacity hover:opacity-100"
+                      style={{ color: footerTextColor }}
+                    >
+                      {link.label}
+                    </a>
+                  );
+                }
 
                 if (isExternalStorefrontHref(href)) {
                   return (
@@ -148,7 +168,7 @@ export default function StorefrontFooterComponent({
             {enabledPolicies.map((key) => (
               <Link
                 key={key}
-                href={`/shop/${shopSlug}/${POLICY_SLUGS[key]}`}
+                href={`${policyBase}/${POLICY_SLUGS[key]}`}
                 className="font-body text-xs opacity-40 transition-opacity hover:opacity-80"
                 style={{ color: footerTextColor }}
               >
@@ -170,13 +190,23 @@ export default function StorefrontFooterComponent({
             }
           >
             Powered by{" "}
-            <Link
-              href="/"
-              className="underline"
-              style={{ color: colors.primary }}
-            >
-              Shopstr
-            </Link>
+            {handoff ? (
+              <a
+                href={handoff.origin}
+                className="underline"
+                style={{ color: colors.primary }}
+              >
+                Shopstr
+              </a>
+            ) : (
+              <Link
+                href="/"
+                className="underline"
+                style={{ color: colors.primary }}
+              >
+                Shopstr
+              </Link>
+            )}
           </div>
         )}
       </div>
