@@ -2,6 +2,10 @@ import HodlOrderDetails from "@/components/hodl/hodl-order-details";
 import { useCallback, useContext, useState, useEffect, useRef } from "react";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 import {
+  hasValidShippingPostcode,
+  isShippingPostcodeRequired,
+} from "@/utils/payments/shipping-postcode";
+import {
   CashuWalletContext,
   ChatsContext,
   ProfileMapContext,
@@ -329,6 +333,7 @@ export default function ProductInvoiceCard({
 
   // Watch form values to validate completion
   const watchedValues = watch();
+  const postcodeRequired = isShippingPostcodeRequired(watchedValues.Country);
   const [selectedPickupLocation, setSelectedPickupLocation] = useState<
     string | null
   >(null);
@@ -391,7 +396,10 @@ export default function ProductInvoiceCard({
         watchedValues.Name?.trim() &&
         watchedValues.Address?.trim() &&
         watchedValues.City?.trim() &&
-        watchedValues["Postal Code"]?.trim() &&
+        hasValidShippingPostcode(
+          watchedValues.Country,
+          watchedValues["Postal Code"]
+        ) &&
         watchedValues["State/Province"]?.trim() &&
         watchedValues.Country?.trim() &&
         (!productData.required || watchedValues.Required?.trim())
@@ -605,7 +613,10 @@ export default function ProductInvoiceCard({
           !shippingData.Name?.trim() ||
           !shippingData.Address?.trim() ||
           !shippingData.City?.trim() ||
-          !shippingData["Postal Code"]?.trim() ||
+          !hasValidShippingPostcode(
+            shippingData.Country,
+            shippingData["Postal Code"]
+          ) ||
           !shippingData["State/Province"]?.trim() ||
           !shippingData.Country?.trim()
         ) {
@@ -827,11 +838,14 @@ export default function ProductInvoiceCard({
 
       const emailAddressTag =
         paymentData.shippingName && paymentData.shippingAddress
-          ? `${paymentData.shippingName}, ${paymentData.shippingAddress}, ${
-              paymentData.shippingCity || ""
-            }, ${paymentData.shippingState || ""}, ${
-              paymentData.shippingPostalCode || ""
-            }, ${paymentData.shippingCountry || ""}`
+          ? buildShippingAddressTag({
+              name: paymentData.shippingName,
+              address: paymentData.shippingAddress,
+              city: paymentData.shippingCity,
+              state: paymentData.shippingState,
+              postalCode: paymentData.shippingPostalCode,
+              country: paymentData.shippingCountry,
+            })
           : undefined;
       pendingOrderRef.current = {
         orderId: "",
@@ -1365,7 +1379,7 @@ export default function ProductInvoiceCard({
       shippingName &&
       shippingAddress &&
       shippingCity &&
-      shippingPostalCode &&
+      hasValidShippingPostcode(shippingCountry, shippingPostalCode) &&
       shippingState &&
       shippingCountry
     );
@@ -1377,7 +1391,7 @@ export default function ProductInvoiceCard({
         address: shippingAddress!,
         unitNo: shippingUnitNo,
         city: shippingCity!,
-        postalCode: shippingPostalCode!,
+        postalCode: shippingPostalCode,
         state: shippingState!,
         country: shippingCountry!,
       };
@@ -1877,7 +1891,7 @@ export default function ProductInvoiceCard({
           shippingName &&
           shippingAddress &&
           shippingCity &&
-          shippingPostalCode &&
+          hasValidShippingPostcode(shippingCountry, shippingPostalCode) &&
           shippingState &&
           shippingCountry
             ? buildShippingAddressTag({
@@ -1998,7 +2012,7 @@ export default function ProductInvoiceCard({
       shippingName &&
       shippingAddress &&
       shippingCity &&
-      shippingPostalCode &&
+      hasValidShippingPostcode(shippingCountry, shippingPostalCode) &&
       shippingState &&
       shippingCountry
     ) {
@@ -2533,7 +2547,7 @@ export default function ProductInvoiceCard({
                 name="Postal Code"
                 control={formControl}
                 rules={{
-                  required: "A postal code is required.",
+                  required: postcodeRequired && "A postal code is required.",
                   maxLength: {
                     value: 50,
                     message: "This input exceed maxLength of 50.",
@@ -2548,7 +2562,10 @@ export default function ProductInvoiceCard({
                     fullWidth={true}
                     label={
                       <span>
-                        Postal code <span className="text-red-500">*</span>
+                        Postal code{" "}
+                        {postcodeRequired && (
+                          <span className="text-red-500">*</span>
+                        )}
                       </span>
                     }
                     labelPlacement="inside"

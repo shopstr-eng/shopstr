@@ -1560,6 +1560,28 @@ describe("sendTokens — per-product loop", () => {
 });
 
 describe("shouldUseShipping / shouldUseContact — combined-mode routing", () => {
+  it("starts a Lightning invoice for a shipping-only cart without a postcode", async () => {
+    const products = [makeCartProduct({ shippingType: "Added Cost" })];
+    renderCartInvoiceCard(products);
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Online order with shipping/ })
+    );
+    fillShippingForm({
+      Name: "Grace Hopper",
+      Address: "456 Oak Ave",
+      City: "Dubai",
+      "State/Province": "Dubai",
+      Country: "United Arab Emirates",
+    });
+    const payButton = screen.getByRole("button", {
+      name: /Pay with Lightning/,
+    });
+    await waitFor(() => expect(payButton).toBeEnabled());
+    mockFetchJsonOnce(makeCartQuoteResponse(products));
+    fireEvent.click(payButton);
+    expect(await screen.findByText("Lightning Invoice")).toBeInTheDocument();
+  });
+
   function renderMixedShippingAndPickupCart(pickupQuantity = 1) {
     const shipped = makeCartProduct({
       id: "shipped-item",
@@ -1670,6 +1692,44 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
         options?.productData?.id === "pickup-item"
     );
     expect(receiptCall?.[4]).toEqual(expect.objectContaining({ quantity: 3 }));
+  }, 12000);
+
+  it("sends a shipping address without a postcode for a mixed cart", async () => {
+    const { products, productTotalsInSats, setCashuPaymentSent } =
+      renderMixedShippingAndPickupCart();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Free shipping/ }));
+    fillShippingForm({
+      Name: "Grace Hopper",
+      Address: "456 Oak Ave",
+      City: "Dubai",
+      "State/Province": "Dubai",
+      Country: "United Arab Emirates",
+    });
+    mockFetchJsonOnce(
+      makeCartQuoteResponse(products, { breakdown: productTotalsInSats })
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Pay with Cashu/ }));
+
+    await waitFor(
+      () => expect(setCashuPaymentSent).toHaveBeenCalledWith(true),
+      { timeout: 9000 }
+    );
+
+    const shipCall = mockConstructGiftWrappedEvent.mock.calls.find(
+      ([, recipient, message]: any) =>
+        recipient === "seller_pickup" &&
+        typeof message === "string" &&
+        message.startsWith("Please ship the product")
+    );
+    expect(shipCall?.[2]).toContain("Dubai, Dubai, United Arab Emirates.");
+    expect(shipCall?.[4]).toEqual(
+      expect.objectContaining({
+        address:
+          "Grace Hopper, 456 Oak Ave, Dubai, Dubai, United Arab Emirates",
+      })
+    );
   }, 12000);
 });
 
