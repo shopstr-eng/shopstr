@@ -4,7 +4,7 @@ import { hodlDisplayStatus } from "@/utils/lightning/hodl-fulfillment";
 import { updateHodlOrderFulfillment } from "@/utils/lightning/hodl-order-client";
 
 import { useHodlOrders } from "@/utils/hooks/use-hodl-orders";
-import { useEffect, useState, useContext, useRef } from "react";
+import { useEffect, useState, useContext, useMemo, useRef } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { nip19 } from "nostr-tools";
 import {
@@ -29,6 +29,12 @@ import HodlOrderActions from "@/components/hodl/hodl-order-actions";
 import DisplayProductModal from "@/components/display-product-modal";
 import AddressChangeModal from "@/components/utility-components/address-change-modal";
 import { getStoredBuyerP2pkEscrowRecords } from "@/utils/cashu/p2pk-escrow-records";
+import {
+  buildProductAddress,
+  getProductDTag,
+  PRODUCT_KIND,
+} from "@/utils/db/product-deletions";
+import { selectPreferredReplaceableEvent } from "@/utils/nostr/replaceable-events";
 import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
@@ -152,7 +158,22 @@ const OrdersDashboard = ({
   buyerOnly?: boolean;
 }) => {
   const chatsContext = useContext(ChatsContext);
-  const productContext = useContext(ProductContext);
+  const { productEvents } = useContext(ProductContext);
+  const listingsByAddress = useMemo(() => {
+    const listings = new Map<string, NostrEvent>();
+    for (const event of productEvents ?? []) {
+      if (event.kind !== PRODUCT_KIND) continue;
+      const identifier = getProductDTag(event);
+      if (!identifier) continue;
+      const address = buildProductAddress(event.pubkey, identifier);
+      const current = listings.get(address);
+      listings.set(
+        address,
+        current ? selectPreferredReplaceableEvent(event, current) : event
+      );
+    }
+    return listings;
+  }, [productEvents]);
   const [orders, setOrders] = useState<OrderData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [totalOrders, setTotalOrders] = useState(0);
@@ -552,21 +573,12 @@ const OrdersDashboard = ({
             if (merchantPubkey && merchantPubkey === userPubkey) {
               isSale = true;
             }
-            if (productAddress && productContext?.productEvents) {
-              const productEvent = productContext.productEvents.find(
-                (event: any) => {
-                  const eventAddress = `30402:${event.pubkey}:${
-                    event.tags.find((tag: any) => tag[0] === "d")?.[1]
-                  }`;
-                  return productAddress.includes(eventAddress);
-                }
-              );
-              if (productEvent) {
-                const productData = parseTags(productEvent);
-                productTitle = productData?.title || "Unknown Product";
-                productCurrency = productData?.currency || "sats";
-                productPrice = productData?.price || 0;
-              }
+            const productEvent = listingsByAddress.get(productAddress);
+            if (productEvent) {
+              const productData = parseTags(productEvent);
+              productTitle = productData?.title || "Unknown Product";
+              productCurrency = productData?.currency || "sats";
+              productPrice = productData?.price || 0;
             }
             // Seller payment messages carry sats. Other order messages can
             // carry an amount in the listing's currency.
@@ -929,7 +941,7 @@ const OrdersDashboard = ({
     loadOrders();
   }, [
     chatsContext,
-    productContext,
+    listingsByAddress,
     cachedStatuses,
     trustedParticipants,
     signer,
@@ -1047,14 +1059,7 @@ const OrdersDashboard = ({
   };
 
   const handleProductClick = (productAddress: string) => {
-    if (!productContext?.productEvents) return;
-
-    const productEvent = productContext.productEvents.find((event: any) => {
-      const eventAddress = `30402:${event.pubkey}:${
-        event.tags.find((tag: any) => tag[0] === "d")?.[1]
-      }`;
-      return productAddress.includes(eventAddress);
-    });
+    const productEvent = listingsByAddress.get(productAddress);
 
     if (productEvent) {
       const productData = parseTags(productEvent);
@@ -1722,6 +1727,9 @@ const OrdersDashboard = ({
                       order.messageEvent &&
                       chatsContext?.newOrderIds.has(order.messageEvent.id);
                     const reviewScore = getOrderReviewScore(order);
+                    const productLabel = `${order.productTitle ?? "Unknown Product"} x ${
+                      order.selectedBulkOption || order.quantity || 1
+                    }`;
                     return (
                       <tr
                         key={order.orderId}
@@ -1958,16 +1966,17 @@ const OrdersDashboard = ({
                           )}
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm">
-                          {order.productAddress ? (
+                          {listingsByAddress.has(order.productAddress) ? (
                             <button
                               onClick={() =>
                                 handleProductClick(order.productAddress)
                               }
                               className="cursor-pointer text-left underline hover:text-purple-600 dark:hover:text-purple-400"
                             >
-                              {order.productTitle} x{" "}
-                              {order.selectedBulkOption || order.quantity || 1}
+                              {productLabel}
                             </button>
+                          ) : order.productAddress ? (
+                            productLabel
                           ) : (
                             "N/A"
                           )}
