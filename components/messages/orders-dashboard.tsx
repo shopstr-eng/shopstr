@@ -107,7 +107,9 @@ interface OrderData {
   productAddress: string;
   amount: number;
   hasSellerPayout?: boolean;
+  // Used to identify the latest message for status updates.
   timestamp: number;
+  orderCreatedAt: number;
   status: string;
   // Whether `status` came from a message whose sender may set it for the
   // order's trusted participants. Only trusted statuses are persisted.
@@ -593,6 +595,7 @@ const OrdersDashboard = ({
 
             ordersList.push({
               orderId,
+              orderCreatedAt: messageEvent.created_at,
               orderTag: orderTag || undefined,
               orderGroupKey,
               statusLookupKeys,
@@ -737,6 +740,10 @@ const OrdersDashboard = ({
               order.timestamp > existing.timestamp
                 ? order.messageEvent
                 : existing.messageEvent,
+            orderCreatedAt: Math.min(
+              order.orderCreatedAt,
+              existing.orderCreatedAt
+            ),
             isSale: order.isSale ?? existing.isSale,
             donationAmount: order.donationAmount ?? existing.donationAmount,
             donationPercentage:
@@ -780,6 +787,7 @@ const OrdersDashboard = ({
           quantity: details?.quantity ?? 1,
           currency: "sats",
           timestamp: saved.createdAt,
+          orderCreatedAt: saved.createdAt,
           status: hodlDisplayStatus(saved.status, saved.fulfillmentStatus),
           // HODL status comes from the server-side escrow record, not a
           // relay message, so it is never re-persisted from this dashboard.
@@ -818,7 +826,7 @@ const OrdersDashboard = ({
           }
         }
       }
-      consolidatedOrders.sort((a, b) => b.timestamp - a.timestamp);
+      consolidatedOrders.sort((a, b) => b.orderCreatedAt - a.orderCreatedAt);
 
       const ordersById = new Map(
         consolidatedOrders.map((order) => [order.orderId, order])
@@ -1000,27 +1008,26 @@ const OrdersDashboard = ({
   };
 
   const getChartData = () => {
-    const valueByDate: { [key: string]: number } = {};
+    const valueByDate = new Map<number, number>();
 
     orders.forEach((order) => {
-      const date = new Date(order.timestamp * 1000).toLocaleDateString();
+      const date = new Date(order.orderCreatedAt * 1000);
+      const day = date.setHours(0, 0, 0, 0);
       const convertedAmount = getConvertedAmount(
         order.amount,
         order.currency || "sats"
       );
-      valueByDate[date] = (valueByDate[date] || 0) + convertedAmount;
+      valueByDate.set(day, (valueByDate.get(day) ?? 0) + convertedAmount);
     });
 
-    const sortedDates = Object.keys(valueByDate).sort(
-      (a, b) => new Date(a).getTime() - new Date(b).getTime()
-    );
+    const sortedDates = [...valueByDate.keys()].sort((a, b) => a - b);
 
     return {
-      labels: sortedDates,
+      labels: sortedDates.map((day) => new Date(day).toLocaleDateString()),
       datasets: [
         {
           label: displayCurrency === "sats" ? "Satoshi Value" : "USD Value",
-          data: sortedDates.map((date) => valueByDate[date]),
+          data: sortedDates.map((day) => valueByDate.get(day) ?? 0),
           borderColor: "rgb(147, 51, 234)",
           backgroundColor: "rgba(147, 51, 234, 0.5)",
           tension: 0.3,
@@ -1872,7 +1879,7 @@ const OrdersDashboard = ({
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {new Date(
-                            order.timestamp * 1000
+                            order.orderCreatedAt * 1000
                           ).toLocaleDateString()}
                         </td>
                         <td className="text-light-text dark:text-dark-text max-w-xs px-4 py-4 text-sm">

@@ -806,6 +806,11 @@ describe("OrdersDashboard seller payouts", () => {
     expect(
       await screen.findByRole("cell", { name: "21,000 sats" })
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("cell", {
+        name: new Date(escrow.createdAt * 1000).toLocaleDateString(),
+      })
+    ).toBeInTheDocument();
   });
 });
 
@@ -907,4 +912,103 @@ describe("OrdersDashboard own review", () => {
       screen.queryByRole("button", { name: "Leave Review" })
     ).not.toBeInTheDocument();
   });
+});
+
+describe("OrdersDashboard order dates", () => {
+  const firstDay = new Date(2026, 10, 30, 12);
+  const secondDay = new Date(2026, 11, 1, 12);
+  const shipmentDay = new Date(2026, 11, 2, 12);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
+    fetchMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ orders: [], statuses: {} }),
+    }));
+    global.fetch = fetchMock as typeof fetch;
+  });
+
+  it.each([false, true])(
+    "keeps sales on the order date after shipment (reversed: %s)",
+    async (reversed) => {
+      const payment = orderMessage(ALICE, {
+        subject: "order-payment",
+        createdAt: firstDay.getTime() / 1000,
+      });
+      payment.tags.push(["amount", "1000"]);
+      const receipt = orderMessage(ALICE, {
+        subject: "order-receipt",
+        createdAt: secondDay.getTime() / 1000,
+      });
+      const shipment = orderMessage(BOB, {
+        subject: "shipping-info",
+        status: "shipped",
+        createdAt: shipmentDay.getTime() / 1000,
+      });
+      const nextOrder = orderMessage(ALICE, {
+        subject: "order-payment",
+        createdAt: secondDay.getTime() / 1000,
+      });
+      nextOrder.tags = nextOrder.tags.map((tag) =>
+        tag[0] === "order" ? ["order", "another-order"] : tag
+      );
+      nextOrder.tags.push(["amount", "2000"]);
+      const messages = [payment, receipt, nextOrder, shipment];
+      const dates = [firstDay, secondDay].map((date) =>
+        date.toLocaleDateString()
+      );
+
+      renderDashboard(BOB, reversed ? messages.reverse() : messages, {
+        sellerOnly: true,
+      });
+
+      await screen.findByText("shipped");
+      const [, newestRow, originalRow] = screen.getAllByRole("row");
+      expect(newestRow).toHaveTextContent(dates[1]!);
+      expect(originalRow).toHaveTextContent(dates[0]!);
+      expect(screen.queryByText(shipmentDay.toLocaleDateString())).toBeNull();
+      expect(jest.mocked(Line).mock.lastCall?.[0].data).toMatchObject({
+        labels: dates,
+        datasets: [{ data: [1000, 2000] }],
+      });
+      await waitFor(() => {
+        expect(updateStatusCalls()).toContainEqual(
+          expect.objectContaining({ status: "shipped", messageId: shipment.id })
+        );
+      });
+    }
+  );
+
+  it.each([
+    ["shipping-info", "shipped", "order-completed", "completed", false],
+    ["shipping-info", "shipped", "order-completed", "completed", true],
+    ["payment-change", "pending", "shipping-info", "shipped", false],
+    ["payment-change", "pending", "shipping-info", "shipped", true],
+  ])(
+    "keeps the first available day for %s (%s) followed by %s (%s), reversed: %s",
+    async (firstSubject, firstStatus, lastSubject, lastStatus, reversed) => {
+      const first = orderMessage(
+        firstSubject === "payment-change" ? ALICE : BOB,
+        {
+          subject: firstSubject,
+          status: firstStatus,
+          createdAt: firstDay.getTime() / 1000,
+        }
+      );
+      const last = orderMessage(BOB, {
+        subject: lastSubject,
+        status: lastStatus,
+        createdAt: shipmentDay.getTime() / 1000,
+      });
+      renderDashboard(BOB, reversed ? [last, first] : [first, last], {
+        sellerOnly: true,
+      });
+
+      await screen.findByText(lastStatus);
+      const date = firstDay.toLocaleDateString();
+      expect(screen.getByRole("cell", { name: date })).toBeInTheDocument();
+      expect(jest.mocked(Line).mock.lastCall?.[0].data.labels).toEqual([date]);
+    }
+  );
 });
