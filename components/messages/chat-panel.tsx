@@ -35,7 +35,10 @@ import {
 } from "@/utils/nostr/gift-wrap";
 import FailureModal from "../utility-components/failure-modal";
 import ReviewFormModal from "./review-form-modal";
-import { getLatestShippingInfo } from "@/utils/messages/order-message-utils";
+import {
+  getCheckoutOrderQuantity,
+  getLatestShippingInfo,
+} from "@/utils/messages/order-message-utils";
 import {
   NostrContext,
   SignerContext,
@@ -178,6 +181,7 @@ const ChatPanel = ({
         "order-completed",
         {
           productAddress,
+          quantity: getCheckoutOrderQuantity(messages, orderId, productAddress),
           type: 3,
           status: "completed",
           isOrder: true,
@@ -261,6 +265,7 @@ const ChatPanel = ({
         "shipping-info",
         {
           productAddress,
+          quantity: getCheckoutOrderQuantity(messages, orderId, productAddress),
           type: 4, // Shipping update type
           status: "shipped",
           isOrder: true,

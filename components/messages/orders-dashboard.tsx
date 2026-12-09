@@ -36,6 +36,8 @@ import {
   buildOrderGroupingKey,
   getOrderConsolidationKey,
   getOrderStatusLookupKeys,
+  isCheckoutOrderSubject,
+  parseOrderItemQuantity,
   readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
@@ -462,11 +464,7 @@ const OrdersDashboard = ({
             const itemTag = messageEvent.tags.find((tag) => tag[0] === "item");
             const productAddress =
               tagsMap.get("a") || (itemTag ? itemTag[1] : "") || "";
-            const itemQuantity = Number(itemTag?.[2]);
-            const quantity =
-              Number.isSafeInteger(itemQuantity) && itemQuantity > 0
-                ? itemQuantity
-                : undefined;
+            const quantity = parseOrderItemQuantity(itemTag);
             const amountTag = tagsMap.get("amount") ?? "";
             // Status, buyer and seller come from the server's trusted
             // participant record, never from tags the sender wrote. Without
@@ -619,13 +617,7 @@ const OrdersDashboard = ({
               hodlPaymentHash,
               paymentMethod,
               productTitle,
-              quantity:
-                subject === "order-payment" ||
-                subject === "order-info" ||
-                subject === "order-receipt" ||
-                subject === "zapsnag-order"
-                  ? quantity
-                  : undefined,
+              quantity: isCheckoutOrderSubject(subject) ? quantity : undefined,
               paymentTag,
               paymentProof,
               subject,
@@ -1182,6 +1174,7 @@ const OrdersDashboard = ({
         "shipping-info",
         {
           productAddress: selectedOrder.productAddress,
+          quantity: selectedOrder.quantity,
           type: 4, // Shipping update type
           status: "shipped",
           isOrder: true,
