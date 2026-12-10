@@ -84,10 +84,12 @@ jest.mock("@/utils/mcp/agent-cashu-wallet", () => ({
 // whatever it's given.
 const mockDnsResolveCname = jest.fn();
 const mockDnsResolve4 = jest.fn();
+const mockDnsResolveTxt = jest.fn();
 
 jest.mock("dns", () => ({
   resolveCname: (...args: unknown[]) => (mockDnsResolveCname as any)(...args),
   resolve4: (...args: unknown[]) => (mockDnsResolve4 as any)(...args),
+  resolveTxt: (...args: unknown[]) => mockDnsResolveTxt(...args),
 }));
 
 type ToolResult = {
@@ -4084,7 +4086,23 @@ describe("registerWriteTools — (custom domain)", () => {
     mockDnsResolve4.mockImplementation((_domain: string, cb: any) =>
       cb(new Error("NXDOMAIN"))
     );
+    mockDnsResolveTxt.mockImplementation(
+      (
+        _domain: string,
+        cb: (err: Error | null, records?: string[][]) => void
+      ) => cb(new Error("ENODATA"))
+    );
   });
+
+  // The record the caller publishes to show they control the domain.
+  function ownershipRecordPublished(pubkey = TEST_PUBKEY) {
+    mockDnsResolveTxt.mockImplementation(
+      (host: string, cb: (err: Error | null, records?: string[][]) => void) =>
+        host === "_shopstr-verify.shop.example.com"
+          ? cb(null, [[`shopstr-verify=${pubkey}`]])
+          : cb(new Error("ENODATA"))
+    );
+  }
 
   describe.each(["manage_custom_domain"])("%s — shared guards", (toolName) => {
     it("returns a permission error when apiKey.permissions is not full_access", async () => {
@@ -4241,7 +4259,7 @@ describe("registerWriteTools — (custom domain)", () => {
       expect(payload.dnsOk).toBe(false);
       expect(payload.aOk).toBe(false);
       expect(payload.instructions).toBe(
-        "Please add a CNAME record pointing shop.example.com to shopstr.market, or an A record pointing to 34.111.179.208."
+        `Please add a CNAME record pointing shop.example.com to shopstr.market, or an A record pointing to 34.111.179.208. Then add a TXT record at _shopstr-verify.shop.example.com with the value shopstr-verify=${TEST_PUBKEY}.`
       );
       expect(payload.instructions).not.toContain("milk.market");
       expect(payload.instructions).not.toContain("75.2.60.5");
@@ -4281,7 +4299,70 @@ describe("registerWriteTools — (custom domain)", () => {
       mockDnsResolveCname.mockImplementationOnce((_domain: string, cb: any) =>
         cb(null, ["shopstr.market"])
       );
+      ownershipRecordPublished();
     }
+
+    it.each<[string, (() => void) | undefined]>([
+      ["no ownership record", undefined],
+      [
+        "an ownership record for another pubkey",
+        () => ownershipRecordPublished("b".repeat(64)),
+      ],
+    ])(
+      "action='register' refuses a domain pointing at Shopstr with %s, without writing",
+      async (_, publish) => {
+        const { insertMock } = poolWithSlug("fresh-farm");
+        mockDnsResolveCname.mockImplementationOnce(
+          (
+            _domain: string,
+            cb: (err: Error | null, records?: string[]) => void
+          ) => cb(null, ["shopstr.market"])
+        );
+        publish?.();
+        const tool = getCallback();
+
+        const result = await tool({
+          action: "register",
+          domain: "shop.example.com",
+        });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toBe("Ownership verification failed");
+        expect(textPayload(result).details).toBe(
+          `Add a TXT record at _shopstr-verify.shop.example.com with the value shopstr-verify=${TEST_PUBKEY}, then try again.`
+        );
+        expect(insertMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it("action='verify' reports the ownership record separately from DNS", async () => {
+      mockDnsResolveCname.mockImplementationOnce(
+        (
+          _domain: string,
+          cb: (err: Error | null, records?: string[]) => void
+        ) => cb(null, ["shopstr.market"])
+      );
+      const tool = getCallback();
+
+      const missing = textPayload(
+        await tool({ action: "verify", domain: "shop.example.com" })
+      );
+      expect(missing).toMatchObject({
+        dnsOk: true,
+        ownershipOk: false,
+        instructions: `Add a TXT record at _shopstr-verify.shop.example.com with the value shopstr-verify=${TEST_PUBKEY}.`,
+      });
+
+      dnsPointsToShopstr();
+      const ready = textPayload(
+        await tool({ action: "verify", domain: "shop.example.com" })
+      );
+      expect(ready).toMatchObject({
+        dnsOk: true,
+        ownershipOk: true,
+        instructions: "DNS is correctly configured.",
+      });
+    });
 
     function poolWithSlug(slug: string | null, insert?: jest.Mock) {
       const insertMock = insert ?? jest.fn().mockResolvedValue({ rowCount: 1 });
