@@ -1824,13 +1824,7 @@ export async function fetchAllMessagesFromDb(
     const result = await client.query(query, params);
 
     return result.rows.map((row) => ({
-      id: row.id,
-      pubkey: row.pubkey,
-      created_at: row.created_at,
-      kind: row.kind,
-      tags: row.tags,
-      content: row.content,
-      sig: row.sig,
+      ...mapCachedEventRow(row),
       is_read: row.is_read,
     }));
   } catch (error) {
