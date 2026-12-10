@@ -1344,10 +1344,53 @@ describe("db-service helpers", () => {
       });
     });
 
+    test.each([
+      [
+        "an already pooled Neon host",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "an AWS RDS host in us-east-2",
+        "postgres://test@db.abc123.us-east-2.rds.amazonaws.com:5432/testdb",
+      ],
+    ])("getDbPool leaves %s as given", async (_, databaseUrl) => {
+      await jest.isolateModulesAsync(async () => {
+        const prev = process.env.DATABASE_URL;
+        process.env.DATABASE_URL = databaseUrl;
+        const connectionStrings: string[] = [];
+
+        try {
+          jest.doMock("pg", () => ({
+            Pool: class {
+              on = jest.fn();
+              end = jest.fn(async () => undefined);
+              connect = jest.fn(async () => ({
+                query: jest.fn(async () => ({ rows: [], rowCount: 1 })),
+                release: jest.fn(),
+              }));
+              constructor(options: FakePoolOptions) {
+                connectionStrings.push(options.connectionString);
+              }
+            },
+          }));
+
+          const mod = await import("../db-service");
+          mod.getDbPool();
+
+          expect(connectionStrings).toEqual([databaseUrl]);
+
+          await mod.closeDbPool();
+        } finally {
+          process.env.DATABASE_URL = prev;
+        }
+      });
+    });
+
     test("getDbPool registers and logs idle pool errors", async () => {
       await jest.isolateModulesAsync(async () => {
         const prev = process.env.DATABASE_URL;
-        process.env.DATABASE_URL = "postgres://test@db.us-east-2/testdb";
+        process.env.DATABASE_URL =
+          "postgres://test@ep-test-1234.us-east-2.aws.neon.tech/testdb";
         const errorSpy = jest
           .spyOn(console, "error")
           .mockImplementation(() => undefined);
@@ -1372,7 +1415,7 @@ describe("db-service helpers", () => {
             Pool: class {
               constructor(options: FakePoolOptions) {
                 expect(options.connectionString).toBe(
-                  "postgres://test@db-pooler.us-east-2/testdb"
+                  "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb"
                 );
                 return pool;
               }
