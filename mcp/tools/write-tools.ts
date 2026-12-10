@@ -22,6 +22,8 @@ import {
   checkCustomDomainDns,
   CUSTOM_DOMAIN_CNAME_TARGET,
   CUSTOM_DOMAIN_KNOWN_IPS,
+  customDomainOwnershipRecord,
+  hasCustomDomainOwnershipRecord,
 } from "@/utils/storefront-domain-dns";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
 import {
@@ -2846,7 +2848,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "manage_custom_domain",
-    "Verify and register a custom domain for your Shopstr storefront. Checks that the domain's CNAME or A record points to shopstr.market, then records the mapping in the database.",
+    "Verify and register a custom domain for your Shopstr storefront. Checks that the domain's CNAME or A record points to shopstr.market and that a TXT record at _shopstr-verify.<domain> holds your pubkey, then records the mapping in the database.",
     {
       domain: z
         .string()
@@ -2897,8 +2899,28 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const { dnsOk, cnameOk, aOk, resolvedCname, resolvedIps } =
           await checkCustomDomainDns(domain);
+        const ownership = customDomainOwnershipRecord(domain, pubkey);
+        const ownershipOk = await hasCustomDomainOwnershipRecord(
+          domain,
+          pubkey
+        );
+        const ownershipStep = `add a TXT record at ${ownership.host} with the value ${ownership.value}`;
 
         if (params.action === "verify") {
+          const steps = [
+            ...(dnsOk
+              ? []
+              : [
+                  `Please add a CNAME record pointing ${domain} to ${CUSTOM_DOMAIN_CNAME_TARGET}, or an A record pointing to ${CUSTOM_DOMAIN_KNOWN_IPS[0]}.`,
+                ]),
+            ...(ownershipOk
+              ? []
+              : [
+                  dnsOk
+                    ? `Add a TXT record at ${ownership.host} with the value ${ownership.value}.`
+                    : `Then ${ownershipStep}.`,
+                ]),
+          ];
           return successResponse(
             {
               domain,
@@ -2907,9 +2929,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
               aOk,
               resolvedCname,
               resolvedIps,
-              instructions: dnsOk
-                ? "DNS is correctly configured."
-                : `Please add a CNAME record pointing ${domain} to ${CUSTOM_DOMAIN_CNAME_TARGET}, or an A record pointing to ${CUSTOM_DOMAIN_KNOWN_IPS[0]}.`,
+              ownershipOk,
+              ownershipRecord: ownership,
+              instructions:
+                steps.length === 0
+                  ? "DNS is correctly configured."
+                  : steps.join(" "),
             },
             startTime
           );
@@ -2920,6 +2945,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             return errorResponse(
               "DNS verification failed",
               `Domain ${domain} does not point to ${CUSTOM_DOMAIN_CNAME_TARGET}. Please configure your DNS first.`,
+              startTime
+            );
+          }
+          if (!ownershipOk) {
+            return errorResponse(
+              "Ownership verification failed",
+              `Add a TXT record at ${ownership.host} with the value ${ownership.value}, then try again.`,
               startTime
             );
           }
