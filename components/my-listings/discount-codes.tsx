@@ -59,7 +59,8 @@ export default function DiscountCodes() {
   };
 
   const handleAddCode = async () => {
-    if (!pubkey || !signer || !newCode || !newDiscount) return;
+    const normalizedCode = newCode.trim().toUpperCase();
+    if (!pubkey || !signer || !normalizedCode || !newDiscount) return;
 
     const discount = parseFloat(newDiscount);
     if (discount <= 0 || discount > 100) {
@@ -69,7 +70,6 @@ export default function DiscountCodes() {
 
     setIsSaving(true);
     try {
-      const normalizedCode = newCode.toUpperCase();
       const expiration = newExpiration
         ? Math.floor(new Date(newExpiration).getTime() / 1000)
         : undefined;

@@ -2563,6 +2563,29 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
+    test("validateDiscountCode ignores spaces around a pasted code", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async (_q: QueryInput, params?: unknown[]) =>
+          params?.[0] === "SAVE12"
+            ? {
+                rows: [{ discount_percentage: "12.5", expiration: null }],
+                rowCount: 1,
+              }
+            : { rows: [], rowCount: 0 }
+        ),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.validateDiscountCode(" SAVE12 ", "merchant-1")
+        ).resolves.toEqual({
+          valid: true,
+          discount_percentage: 12.5,
+        });
+      });
+    });
+
     test("fetchCachedEvents returns empty array on query error and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
