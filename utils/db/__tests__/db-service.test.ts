@@ -5088,6 +5088,47 @@ describe("db-service helpers", () => {
     );
 
     maybeItTc(
+      "fetchMcpStatusCountsFromDb counts shops and reviews in the database",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["profile_events", "review_events"]);
+
+          await expect(db.fetchMcpStatusCountsFromDb()).resolves.toEqual({
+            shopProfiles: 0,
+            latestProfileCreatedAt: 0,
+            reviews: 0,
+            latestReviewCreatedAt: 0,
+          });
+
+          await db.getDbPool().query(
+            `INSERT INTO profile_events
+               (id, pubkey, created_at, kind, tags, content, sig) VALUES
+             ('shop-1', 'seller-1', 100, 30019, '[]', '{}', 'sig'),
+             ('shop-2', 'seller-2', 200, 30019, '[]', '{}', 'sig'),
+             ('user-1', 'buyer-1', 300, 0, '[]', '{}', 'sig')`
+          );
+          await db.getDbPool().query(
+            `INSERT INTO review_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             SELECT 'review-' || n, 'buyer-' || n, n, 31555,
+                    jsonb_build_array(jsonb_build_array('d', 'd-' || n)),
+                    '', 'sig'
+             FROM generate_series(1, 3) n`
+          );
+
+          // Only shop profiles are counted; the newest time covers every
+          // profile, as the status route reported before.
+          await expect(db.fetchMcpStatusCountsFromDb()).resolves.toEqual({
+            shopProfiles: 2,
+            latestProfileCreatedAt: 300,
+            reviews: 3,
+            latestReviewCreatedAt: 3,
+          });
+        });
+      }
+    );
+
+    maybeItTc(
       "fetchProductPageFromDb pages through listings without skips or repeats",
       async () => {
         await withPostgresDbService(async (db) => {
