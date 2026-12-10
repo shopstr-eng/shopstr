@@ -2863,6 +2863,65 @@ describe("registerWriteTools — (community & messaging)", () => {
       );
     });
 
+    it("finds a subject or sender match that sits beyond the first limit * 3 messages", async () => {
+      const fixture = () => [
+        ...Array.from({ length: 5 }, (_, i) =>
+          buildMockMessage({
+            id: `noise-${i}`,
+            senderPubkey: "noisy-sender",
+            tags: [["subject", "listing-inquiry"]],
+          })
+        ),
+        buildMockMessage({
+          id: "late-order",
+          senderPubkey: "late-sender",
+          tags: [["subject", "order-info"]],
+        }),
+      ];
+      const tool = getCallback();
+
+      jest
+        .mocked(fetchAllMessagesFromDb)
+        .mockResolvedValueOnce(fixture() as any);
+      const bySubject = await tool({ subject: "order-info", limit: 1 });
+      expect(
+        textPayload(bySubject).messages.map((m: any) => m.eventId)
+      ).toEqual(["late-order"]);
+
+      jest
+        .mocked(fetchAllMessagesFromDb)
+        .mockResolvedValueOnce(fixture() as any);
+      const bySender = await tool({ senderPubkey: "late-sender", limit: 1 });
+      expect(textPayload(bySender).messages.map((m: any) => m.eventId)).toEqual(
+        ["late-order"]
+      );
+    });
+
+    it("reports hasMore only when another message matches the filter", async () => {
+      const fixture = () => [
+        buildMockMessage({ id: "o1", tags: [["subject", "order-info"]] }),
+        buildMockMessage({ id: "i1", tags: [["subject", "listing-inquiry"]] }),
+        buildMockMessage({ id: "o2", tags: [["subject", "order-info"]] }),
+      ];
+      const tool = getCallback();
+
+      jest
+        .mocked(fetchAllMessagesFromDb)
+        .mockResolvedValueOnce(fixture() as any);
+      const first = textPayload(
+        await tool({ subject: "order-info", limit: 1 })
+      );
+      expect(first.messages.map((m: any) => m.eventId)).toEqual(["o1"]);
+      expect(first.hasMore).toBe(true);
+
+      jest
+        .mocked(fetchAllMessagesFromDb)
+        .mockResolvedValueOnce(fixture() as any);
+      const all = textPayload(await tool({ subject: "order-info", limit: 2 }));
+      expect(all.messages).toHaveLength(2);
+      expect(all.hasMore).toBe(false);
+    });
+
     it("respects limit and sets hasMore based on the pre-limit candidate count", async () => {
       jest
         .mocked(fetchAllMessagesFromDb)
