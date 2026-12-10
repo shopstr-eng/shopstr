@@ -1,11 +1,18 @@
 const applyRateLimitMock = jest.fn();
 const verifyNip98RequestMock = jest.fn();
 const registerP2pkEscrowOrderMock = jest.fn();
+const getOrderParticipantsMock = jest.fn();
+const fetchAllProfilesFromDbMock = jest.fn();
+const verifyEventMock = jest.fn();
 const decodeTokenProofsMock = jest.fn();
 const sumProofAmountsMock = jest.fn();
 const hashEscrowTokenMock = jest.fn();
 const getArbiterPubkeyMock = jest.fn();
 const parseP2PKProofSetMock = jest.fn();
+
+jest.mock("nostr-tools", () => ({
+  verifyEvent: (...args: unknown[]) => verifyEventMock(...args),
+}));
 
 jest.mock("@/utils/rate-limit", () => ({
   applyRateLimit: (...args: unknown[]) => applyRateLimitMock(...args),
@@ -18,6 +25,10 @@ jest.mock("@/utils/nostr/nip98-auth", () => ({
 jest.mock("@/utils/db/db-service", () => ({
   registerP2pkEscrowOrder: (...args: unknown[]) =>
     registerP2pkEscrowOrderMock(...args),
+  getOrderParticipants: (...args: unknown[]) =>
+    getOrderParticipantsMock(...args),
+  fetchAllProfilesFromDb: (...args: unknown[]) =>
+    fetchAllProfilesFromDbMock(...args),
 }));
 
 jest.mock("@/utils/cashu/token-proofs", () => ({
@@ -40,13 +51,15 @@ jest.mock("@/utils/cashu/p2pk-checkout", () => ({
 
 import handler from "@/pages/api/db/register-escrow-order";
 
+const BUYER_NOSTR_PUBKEY = "1".repeat(64);
+const SELLER_NOSTR_PUBKEY = "2".repeat(64);
 const SELLER_CASHU_PUBKEY = "3".repeat(64);
 const BUYER_CASHU_PUBKEY = "4".repeat(64);
 const ARBITER_CASHU_PUBKEY = "5".repeat(64);
 
 const validBody = {
   token: "cashuAtoken",
-  sellerNostrPubkey: "2".repeat(64),
+  sellerNostrPubkey: SELLER_NOSTR_PUBKEY,
   buyerCashuPubkey: BUYER_CASHU_PUBKEY,
 };
 
@@ -109,8 +122,31 @@ describe("/api/db/register-escrow-order", () => {
     applyRateLimitMock.mockReturnValue(true);
     verifyNip98RequestMock.mockResolvedValue({
       ok: true,
-      pubkey: "1".repeat(64),
+      pubkey: BUYER_NOSTR_PUBKEY,
     });
+    getOrderParticipantsMock.mockResolvedValue({
+      buyerPubkey: BUYER_NOSTR_PUBKEY,
+      sellerPubkey: SELLER_NOSTR_PUBKEY,
+      productAddress: `30402:${SELLER_NOSTR_PUBKEY}:item-1`,
+    });
+    fetchAllProfilesFromDbMock.mockResolvedValue([
+      {
+        id: "profile-event-1",
+        pubkey: SELLER_NOSTR_PUBKEY,
+        created_at: 1_700_000_000,
+        kind: 0,
+        tags: [],
+        content: JSON.stringify({
+          p2pk: {
+            enabled: true,
+            pubkey: SELLER_CASHU_PUBKEY,
+            refundDelayDays: 7,
+          },
+        }),
+        sig: "sig",
+      },
+    ]);
+    verifyEventMock.mockReturnValue(true);
     registerP2pkEscrowOrderMock.mockResolvedValue("created");
     mockValidToken();
   });
@@ -271,5 +307,87 @@ describe("/api/db/register-escrow-order", () => {
         tokenHash: "f".repeat(64),
       })
     );
+  });
+
+  it("rejects registrations where buyer and seller Nostr pubkeys match", async () => {
+    const res = createResponse();
+    await handler(
+      createRequest({ ...validBody, sellerNostrPubkey: BUYER_NOSTR_PUBKEY }),
+      res as any
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.jsonBody).toEqual({
+      error: "Buyer and seller must be different",
+    });
+    expect(registerP2pkEscrowOrderMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects registrations when sellerNostrPubkey does not match order participants", async () => {
+    const attackerNostrPubkey = "a".repeat(64);
+    const res = createResponse();
+    await handler(
+      createRequest({ ...validBody, sellerNostrPubkey: attackerNostrPubkey }),
+      res as any
+    );
+
+    expect(getOrderParticipantsMock).toHaveBeenCalledWith("order-1");
+    expect(res.statusCode).toBe(403);
+    expect(res.jsonBody).toEqual({
+      error: "Seller does not match the registered order participants",
+    });
+    expect(registerP2pkEscrowOrderMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects registrations when no order participant record exists for the order", async () => {
+    getOrderParticipantsMock.mockResolvedValue(null);
+    const res = createResponse();
+    await handler(createRequest(), res as any);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.jsonBody).toEqual({
+      error: "Seller does not match the registered order participants",
+    });
+    expect(registerP2pkEscrowOrderMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects registrations when the seller profile cannot be signature-verified", async () => {
+    verifyEventMock.mockReturnValue(false);
+    const res = createResponse();
+    await handler(createRequest(), res as any);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.jsonBody).toEqual({
+      error: "Seller escrow profile could not be verified",
+    });
+    expect(registerP2pkEscrowOrderMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects registrations when the escrow token seller key does not match the seller profile", async () => {
+    fetchAllProfilesFromDbMock.mockResolvedValue([
+      {
+        id: "profile-event-1",
+        pubkey: SELLER_NOSTR_PUBKEY,
+        created_at: 1_700_000_000,
+        kind: 0,
+        tags: [],
+        content: JSON.stringify({
+          p2pk: {
+            enabled: true,
+            pubkey: "9".repeat(64),
+            refundDelayDays: 7,
+          },
+        }),
+        sig: "sig",
+      },
+    ]);
+    const res = createResponse();
+    await handler(createRequest(), res as any);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.jsonBody).toEqual({
+      error: "Escrow token seller key does not match the seller profile",
+    });
+    expect(registerP2pkEscrowOrderMock).not.toHaveBeenCalled();
   });
 });
