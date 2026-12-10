@@ -36,6 +36,8 @@ import {
   buildOrderGroupingKey,
   getOrderConsolidationKey,
   getOrderStatusLookupKeys,
+  isCheckoutOrderSubject,
+  parseOrderItemQuantity,
   readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
@@ -464,7 +466,7 @@ const OrdersDashboard = ({
             const itemTag = messageEvent.tags.find((tag) => tag[0] === "item");
             const productAddress =
               tagsMap.get("a") || (itemTag ? itemTag[1] : "") || "";
-            const quantity = itemTag && itemTag[2] ? parseInt(itemTag[2]) : 1;
+            const quantity = parseOrderItemQuantity(itemTag);
             const amountTag = tagsMap.get("amount") ?? "";
             // Status, buyer and seller come from the server's trusted
             // participant record, never from tags the sender wrote. Without
@@ -601,7 +603,7 @@ const OrdersDashboard = ({
               statusLookupKeys,
               buyerPubkey,
               productAddress,
-              amount: hasAmount ? amount : productPrice * quantity,
+              amount: hasAmount ? amount : productPrice * (quantity ?? 1),
               hasSellerPayout,
               timestamp: messageEvent.created_at,
               status,
@@ -618,7 +620,7 @@ const OrdersDashboard = ({
               hodlPaymentHash,
               paymentMethod,
               productTitle,
-              quantity,
+              quantity: isCheckoutOrderSubject(subject) ? quantity : undefined,
               paymentTag,
               paymentProof,
               subject,
@@ -725,7 +727,8 @@ const OrdersDashboard = ({
                 ? order.productTitle
                 : existing.productTitle,
             productAddress: order.productAddress || existing.productAddress,
-            quantity: order.quantity || existing.quantity,
+            // Older checkout copies could default to one for a multi-unit order.
+            quantity: Math.max(order.quantity ?? 1, existing.quantity ?? 1),
             amount: amountSource.amount,
             currency: amountSource.currency,
             hasSellerPayout: amountSource.hasSellerPayout,
@@ -1178,6 +1181,7 @@ const OrdersDashboard = ({
         "shipping-info",
         {
           productAddress: selectedOrder.productAddress,
+          quantity: selectedOrder.quantity,
           type: 4, // Shipping update type
           status: "shipped",
           isOrder: true,

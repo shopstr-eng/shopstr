@@ -9,6 +9,7 @@ import {
   NostrContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { ReviewsContext } from "@/utils/context/context";
+import type { NostrMessageEvent } from "@/utils/types/types";
 import * as nostrHelpers from "@/utils/nostr/nostr-helper-functions";
 import * as giftWrapHelpers from "@/utils/nostr/gift-wrap";
 import * as nostrTools from "nostr-tools";
@@ -186,6 +187,11 @@ describe("ChatPanel Component", () => {
       MockedChatMessage.mockImplementation((props: any) => {
         React.useEffect(() => {
           props.setBuyerPubkey("mock-buyer-pubkey");
+          const tags: string[][] = props.messageEvent.tags;
+          props.setOrderId(tags.find(([tag]) => tag === "order")?.[1] ?? "");
+          props.setProductAddress(
+            tags.find(([tag]) => tag === "item")?.[1] ?? ""
+          );
         }, []);
         return (
           <div data-testid={`chat-message-${props.messageEvent.id}`}>
@@ -193,6 +199,97 @@ describe("ChatPanel Component", () => {
           </div>
         );
       });
+    });
+
+    it("sends the selected order's checkout quantity in shipping and completion messages", async () => {
+      const productAddress = "30402:merchant:listing";
+      function makeOrderMessage(
+        id: string,
+        subject: string,
+        orderId: string,
+        quantity: string
+      ): NostrMessageEvent {
+        return {
+          id,
+          pubkey: "test-pubkey-1",
+          kind: 14,
+          content: "Order update",
+          created_at: 1,
+          sig: "sig",
+          read: true,
+          tags: [
+            ["subject", subject],
+            ["order", orderId],
+            ["item", productAddress, quantity],
+          ],
+        };
+      }
+      const legacyShipment = makeOrderMessage(
+        "3",
+        "shipping-info",
+        "order-1",
+        "1"
+      );
+      legacyShipment.tags.push(["carrier", "UPS"], ["tracking", "12345XYZ"]);
+      await renderComponent({
+        isPayment: true,
+        chatsMap: new Map([
+          [
+            "test-pubkey-1",
+            {
+              decryptedChat: [
+                makeOrderMessage("1", "order-payment", "order-1", "3"),
+                makeOrderMessage("2", "order-payment", "order-2", "8"),
+                legacyShipment,
+              ],
+              unreadCount: 0,
+            },
+          ],
+        ]),
+      });
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /Send Shipping Info/i })
+      );
+      await userEvent.type(
+        screen.getByLabelText(/Expected Delivery Time/i),
+        "5"
+      );
+      await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
+      await userEvent.type(
+        screen.getByLabelText(/Tracking Number/i),
+        "12345XYZ"
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: /Confirm Shipping/i })
+      );
+      await waitFor(() =>
+        expect(
+          giftWrapHelpers.sendGiftWrappedMessageEvent
+        ).toHaveBeenCalledTimes(1)
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: /Mark as Completed/i })
+      );
+      await waitFor(() =>
+        expect(
+          giftWrapHelpers.sendGiftWrappedMessageEvent
+        ).toHaveBeenCalledTimes(2)
+      );
+
+      for (const subject of ["shipping-info", "order-completed"]) {
+        expect(giftWrapHelpers.constructGiftWrappedEvent).toHaveBeenCalledWith(
+          expect.anything(),
+          "mock-buyer-pubkey",
+          expect.any(String),
+          subject,
+          expect.objectContaining({
+            productAddress,
+            orderId: "order-1",
+            quantity: 3,
+          })
+        );
+      }
     });
 
     it("should block completion when shipping info is incomplete", async () => {

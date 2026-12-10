@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import { Line } from "react-chartjs-2";
-import { finalizeEvent, getPublicKey, nip44 } from "nostr-tools";
+import { finalizeEvent, getPublicKey, nip19, nip44 } from "nostr-tools";
 import OrdersDashboard from "../orders-dashboard";
 import {
   ChatsContext,
@@ -17,6 +17,8 @@ import {
 import type { NostrEvent, NostrMessageEvent } from "@/utils/types/types";
 import type { StoredHodlOrder } from "@/utils/db/hodl-order-store";
 import { fetchGiftWrappedChatsAndMessages } from "@/utils/nostr/fetch-service";
+import { generateKeys } from "@/utils/nostr/key-utilities";
+import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import type { NostrManager } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import {
@@ -781,6 +783,77 @@ describe("OrdersDashboard seller payouts", () => {
       ).toBeInTheDocument();
     }
   );
+
+  it.each([false, true])(
+    "keeps the purchased quantity after fulfillment updates (reversed: %s)",
+    async (reversed) => {
+      const payment = payout("ecash", "20000");
+      payment.tags.find(([tag]) => tag === "item")?.push("3");
+      const legacyCopy = orderMessage(ALICE, { subject: "order-info" });
+      legacyCopy.tags.find(([tag]) => tag === "item")?.push("1");
+      const shipping = orderMessage(BOB, {
+        subject: "shipping-info",
+        status: "shipped",
+      });
+      shipping.tags.find(([tag]) => tag === "item")?.push("1");
+      const messages = [payment, legacyCopy, shipping];
+
+      renderDashboard(
+        BOB,
+        reversed ? messages.reverse() : messages,
+        sellerView
+      );
+
+      expect(await screen.findByText("shipped")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Coffee x 3" })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("cell", { name: "20,000 sats" })
+      ).toBeInTheDocument();
+    }
+  );
+
+  it("includes the purchased quantity in the published shipping message", async () => {
+    for (const fill of [3, 4]) {
+      const key = new Uint8Array(32).fill(fill);
+      jest.mocked(generateKeys).mockResolvedValueOnce({
+        nsec: nip19.nsecEncode(key),
+        npub: nip19.npubEncode(getPublicKey(key)),
+      });
+    }
+    const payment = payout("ecash", "20000");
+    payment.tags.find(([tag]) => tag === "item")?.push("3");
+    const publish = jest
+      .fn()
+      .mockResolvedValue([{ status: "fulfilled", value: "accepted" }]);
+    renderDashboard(BOB, [payment], { ...sellerView, nostr: { publish } });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Send Shipping Update" })
+    );
+    await userEvent.type(screen.getByLabelText(/Expected Delivery Time/i), "5");
+    await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
+    await userEvent.type(screen.getByLabelText(/Tracking Number/i), "12345XYZ");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm Shipping" })
+    );
+
+    await waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+    const wrap: NostrEvent = publish.mock.calls[0]?.[0];
+    await expect(
+      unwrapGiftWrap(wrap, {
+        decrypt: (pubkey, content) =>
+          nip44.decrypt(content, nip44.getConversationKey(buyerKey, pubkey)),
+      })
+    ).resolves.toMatchObject({
+      tags: expect.arrayContaining([
+        ["subject", "shipping-info"],
+        ["order", ORDER_ID],
+        ["item", PRODUCT_ADDRESS, "3"],
+      ]),
+    });
+  });
 
   it("still uses the amount saved with a Lightning escrow order", async () => {
     const escrow: StoredHodlOrder = {
