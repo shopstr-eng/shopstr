@@ -6,6 +6,7 @@ import { NostrEvent } from "../types/types";
 import { selectPreferredReplaceableEvent } from "../nostr/replaceable-events";
 import { getConfiguredArbiterNostrPubkey } from "../nostr/arbiter-pubkey";
 import { findListingBySlug } from "../url-slugs";
+import { normalizeDiscountCode } from "../discount-code";
 import {
   PRODUCT_KIND,
   buildProductAddress,
@@ -3300,7 +3301,12 @@ export async function addDiscountCode(
              ON CONFLICT (code, pubkey) DO UPDATE SET
                discount_percentage = EXCLUDED.discount_percentage,
                expiration = EXCLUDED.expiration`,
-      values: [code, pubkey, discountPercentage, expiration ?? null] as any[],
+      values: [
+        normalizeDiscountCode(code),
+        pubkey,
+        discountPercentage,
+        expiration ?? null,
+      ] as any[],
     };
     await client.query(query);
   } catch (error) {
@@ -3358,7 +3364,7 @@ export async function validateDiscountCode(
     client = await dbPool.connect();
     const result = await client.query(
       `SELECT discount_percentage, expiration FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code.trim(), pubkey]
+      [normalizeDiscountCode(code), pubkey]
     );
 
     if (result.rows.length === 0) {
@@ -3398,7 +3404,7 @@ export async function deleteDiscountCode(
     client = await dbPool.connect();
     await client.query(
       `DELETE FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code, pubkey]
+      [normalizeDiscountCode(code), pubkey]
     );
   } catch (error) {
     console.error("Failed to delete discount code:", error);

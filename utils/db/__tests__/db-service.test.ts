@@ -2505,6 +2505,38 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
+    test("discount codes are stored, matched and deleted in upper case", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          if (text.includes("SELECT discount_percentage, expiration")) {
+            return {
+              rows: [{ discount_percentage: "20", expiration: null }],
+              rowCount: 1,
+            };
+          }
+          return { rows: [], rowCount: 1 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await mod.addDiscountCode("summer20", "merchant-1", 20);
+        await expect(
+          mod.validateDiscountCode("Summer20", "merchant-1")
+        ).resolves.toEqual({ valid: true, discount_percentage: 20 });
+        await mod.deleteDiscountCode("summer20", "merchant-1");
+      });
+
+      const codeParams = client.query.mock.calls.map(
+        ([q, params]: [QueryInput, unknown[] | undefined]) =>
+          (typeof q === "object" && "values" in q
+            ? (q as { values: unknown[] }).values
+            : params)?.[0]
+      );
+      expect(codeParams).toEqual(["SUMMER20", "SUMMER20", "SUMMER20"]);
+    });
+
     test("validateDiscountCode returns invalid for expired discount code", async () => {
       const client: MockDbClient = {
         query: jest.fn(async () => ({
