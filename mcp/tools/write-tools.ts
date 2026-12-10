@@ -1877,7 +1877,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         ];
 
         if (params.productAddress) {
-          innerTags.push(["item", params.productAddress, "1"]);
+          innerTags.push([
+            "item",
+            params.productAddress,
+            String(order.quantity || 1),
+          ]);
         }
 
         const innerEvent = {

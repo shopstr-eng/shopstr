@@ -1996,26 +1996,33 @@ describe("registerWriteTools — (community & messaging)", () => {
       );
     });
 
-    it("adds an item tag referencing productAddress when provided", async () => {
-      const order = mockMcpOrder({
-        seller_pubkey: TEST_PUBKEY,
-        buyer_pubkey: "buyer-pubkey",
-      });
-      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
-      jest
-        .mocked(updateMcpOrderStatus)
-        .mockResolvedValueOnce({ ...order, order_status: "shipped" } as any);
-      const tool = getCallback();
+    it.each([1, 3])(
+      "includes the product address and purchased quantity %i in the item tag",
+      async (quantity) => {
+        const order = mockMcpOrder({
+          seller_pubkey: TEST_PUBKEY,
+          buyer_pubkey: "buyer-pubkey",
+          quantity,
+        });
+        jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
+        jest
+          .mocked(updateMcpOrderStatus)
+          .mockResolvedValueOnce({ ...order, order_status: "shipped" } as any);
+        const tool = getCallback();
+        const productAddress = "30402:seller:dtag";
 
-      await tool({ ...baseParams, productAddress: "30402:seller:dtag" });
+        await tool({ ...baseParams, productAddress });
 
-      const innerEvent = JSON.parse(
-        jest.mocked(createGiftWrapEvent).mock.calls[0]![0] as string
-      );
-      expect(innerEvent.tags).toEqual(
-        expect.arrayContaining([["item", "30402:seller:dtag", "1"]])
-      );
-    });
+        const innerEvent = JSON.parse(
+          jest.mocked(createGiftWrapEvent).mock.calls[0]![0] as string
+        );
+        expect(innerEvent.tags).toContainEqual([
+          "item",
+          productAddress,
+          String(quantity),
+        ]);
+      }
+    );
 
     it("returns 'Unauthorized order update' when the final updateMcpOrderStatus resolves null despite passing the initial check", async () => {
       const order = mockMcpOrder({
