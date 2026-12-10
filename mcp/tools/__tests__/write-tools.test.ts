@@ -2058,6 +2058,21 @@ describe("registerWriteTools — (community & messaging)", () => {
       expect(textPayload(result).error).toBe("Failed to send shipping update");
     });
 
+    it("returns the thrown error's message as the failure details", async () => {
+      jest
+        .mocked(getMcpOrder)
+        .mockRejectedValueOnce(new Error("order lookup failed"));
+      const tool = getCallback();
+
+      const result = await tool(baseParams);
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result)).toMatchObject({
+        error: "Failed to send shipping update",
+        details: "order lookup failed",
+      });
+    });
+
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
       jest.mocked(getMcpOrder).mockRejectedValueOnce("raw failure");
       const tool = getCallback();

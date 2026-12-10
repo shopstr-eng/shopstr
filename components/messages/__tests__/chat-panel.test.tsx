@@ -426,6 +426,71 @@ describe("ChatPanel Component", () => {
       });
     });
 
+    const submitShippingForm = async () => {
+      await userEvent.click(
+        await screen.findByRole("button", { name: /Send Shipping Info/i })
+      );
+      await userEvent.type(
+        await screen.findByLabelText(/Expected Delivery Time/i),
+        "5"
+      );
+      await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
+      await userEvent.type(
+        screen.getByLabelText(/Tracking Number/i),
+        "12345XYZ"
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: /Confirm Shipping/i })
+      );
+    };
+
+    it("sends the buyer a shipped order update and then closes the form", async () => {
+      await renderComponent({ isPayment: true });
+      await submitShippingForm();
+
+      await waitFor(() => {
+        expect(giftWrapHelpers.sendGiftWrappedMessageEvent).toHaveBeenCalled();
+      });
+      expect(giftWrapHelpers.constructGiftWrappedEvent).toHaveBeenCalledWith(
+        "decoded-pubkey",
+        "mock-buyer-pubkey",
+        expect.stringContaining("UPS tracking number is: 12345XYZ"),
+        "shipping-info",
+        expect.objectContaining({
+          type: 4,
+          status: "shipped",
+          isOrder: true,
+          carrier: "UPS",
+          tracking: "12345XYZ",
+        })
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: /Confirm Shipping/i })
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    it("keeps the shipping form open when sending the update fails", async () => {
+      const consoleErrorSpy = jest
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      (
+        giftWrapHelpers.sendGiftWrappedMessageEvent as jest.Mock
+      ).mockRejectedValueOnce(new Error("Nostr error"));
+
+      await renderComponent({ isPayment: true });
+      await submitShippingForm();
+
+      await waitFor(() => {
+        expect(consoleErrorSpy).toHaveBeenCalled();
+      });
+      expect(
+        screen.getByRole("button", { name: /Confirm Shipping/i })
+      ).toBeInTheDocument();
+      consoleErrorSpy.mockRestore();
+    });
+
     it("should gracefully handle errors on shipping form submission", async () => {
       const consoleErrorSpy = jest
         .spyOn(console, "error")
