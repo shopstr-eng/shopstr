@@ -311,6 +311,32 @@ describe("AddressPicker", () => {
     );
   });
 
+  it("saves a Qatar address without a postcode", () => {
+    render(<AddressPicker onSelect={mockOnSelect} forceExpanded />);
+    fireEvent.click(screen.getByText("+ Add another address"));
+    const fields = {
+      "Address Label": "Home",
+      "Full Name": "Ada Lovelace",
+      "Street Address": "West Bay",
+      City: "Doha",
+      State: "Doha",
+      Country: "Qatar",
+    };
+    for (const [name, value] of Object.entries(fields)) {
+      fireEvent.change(screen.getByRole("textbox", { name }), {
+        target: { value },
+      });
+    }
+
+    fireEvent.click(screen.getByText("Save & Use"));
+    expect(helpers.saveAddress).toHaveBeenCalledWith(
+      expect.objectContaining({ country: "Qatar", zip: "" })
+    );
+    expect(mockOnSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ country: "Qatar", zip: "" })
+    );
+  });
+
   it("calls saveAddress and onSelect when valid new address is saved", async () => {
     (helpers.getSavedAddresses as jest.Mock)
       .mockReturnValueOnce([]) // first getSavedAddresses call
