@@ -259,6 +259,16 @@ describe("product-filter-helpers", () => {
       }
     );
 
+    it.each([
+      ["25 sats", "SAT"],
+      ["25 sat", "sats"],
+      ["25 SATS", "sats"],
+    ])("matches %s against a listing priced in %s", (query, currency) => {
+      expect(
+        productSatisfiesSearchFilter({ ...mockProduct, currency }, query)
+      ).toBe(true);
+    });
+
     it("does not match a price given in another currency", () => {
       expect(productSatisfiesSearchFilter(mockProduct, "25 eur")).toBe(false);
     });

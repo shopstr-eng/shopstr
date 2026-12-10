@@ -65,6 +65,12 @@ export const productSatisfiesLocationFilter = (
   return !selectedLocation || productData.location === selectedLocation;
 };
 
+// Listings store sats as "sats", "SATS" or "SAT".
+const normalizeSearchCurrency = (currency: string) => {
+  const lower = currency.toLowerCase();
+  return lower === "sat" ? "sats" : lower;
+};
+
 // Only a standalone identifier-shaped query uses NIP-19 lookup. Phrases
 // containing these prefixes should still use ordinary listing search.
 export const getNip19SearchType = (query: string) =>
@@ -152,7 +158,8 @@ export const productSatisfiesSearchFilter = (
       priceSearch &&
       Number(priceSearch[1]) === productData.price &&
       (!priceSearch[2] ||
-        priceSearch[2].toLowerCase() === productData.currency?.toLowerCase())
+        normalizeSearchCurrency(priceSearch[2]) ===
+          normalizeSearchCurrency(productData.currency ?? ""))
     ) {
       return true;
     }
