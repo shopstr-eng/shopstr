@@ -142,9 +142,18 @@ export const productSatisfiesSearchFilter = (
       return true;
     }
 
-    // Match numeric price
-    const numericSearch = parseFloat(normalizedSearch);
-    if (!isNaN(numericSearch) && productData.price === numericSearch) {
+    // Match the price only when the whole query is a number, optionally
+    // followed by the listing's currency ("25", "25 usd"). parseFloat alone
+    // read "3d printer" as 3.
+    const priceSearch = /^(\d+(?:\.\d+)?)\s*([a-z]{2,5})?$/i.exec(
+      normalizedSearch
+    );
+    if (
+      priceSearch &&
+      Number(priceSearch[1]) === productData.price &&
+      (!priceSearch[2] ||
+        priceSearch[2].toLowerCase() === productData.currency?.toLowerCase())
+    ) {
       return true;
     }
 
