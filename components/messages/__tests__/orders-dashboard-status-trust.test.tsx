@@ -64,7 +64,18 @@ jest.mock("@/components/utility-components/profile/profile-dropdown", () => ({
   ),
 }));
 jest.mock("@/components/utility-components/claim-button", () => () => null);
-jest.mock("@/components/display-product-modal", () => () => null);
+jest.mock(
+  "@/components/display-product-modal",
+  () =>
+    ({
+      productData,
+      showModal,
+    }: {
+      productData: { title: string };
+      showModal: boolean;
+    }) =>
+      showModal ? <div role="dialog">{productData.title}</div> : null
+);
 jest.mock(
   "@/components/utility-components/address-change-modal",
   () => () => null
@@ -97,6 +108,7 @@ function orderMessage(
     createdAt?: number;
     wrappedEventId?: string;
     orderId?: string;
+    productAddress?: string;
   } = {}
 ): NostrMessageEvent {
   messageCounter += 1;
@@ -104,7 +116,7 @@ function orderMessage(
     ["subject", options.subject ?? "order-info"],
     ["order", options.orderId ?? ORDER_ID],
     ["b", options.buyerTag ?? ALICE],
-    ["item", PRODUCT_ADDRESS],
+    ["item", options.productAddress ?? PRODUCT_ADDRESS],
   ];
   if (options.status) tags.push(["status", options.status]);
   return {
@@ -199,6 +211,84 @@ async function expectStatus(status: string) {
   // Let the participant-driven re-render and any persist calls settle.
   await waitFor(() => expect(screen.getByText(status)).toBeInTheDocument());
 }
+
+describe("OrdersDashboard listing previews", () => {
+  function listing(
+    identifier: string,
+    title: string,
+    createdAt: number
+  ): NostrEvent {
+    return finalizeEvent(
+      {
+        kind: 30402,
+        created_at: createdAt,
+        tags: [
+          ["d", identifier],
+          ["title", title],
+          ["price", "500", "sats"],
+        ],
+        content: "",
+      },
+      sellerKey
+    );
+  }
+
+  beforeEach(() => {
+    fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ orders: [], statuses: {} }),
+    });
+    global.fetch = fetchMock;
+  });
+
+  it.each([false, true])(
+    "opens the exact listing regardless of catalog order (reversed: %s)",
+    async (reverse) => {
+      const productEvents = [
+        listing("coffee", "Coffee", 1),
+        listing("coffee:dark", "Old Dark Roast", 2),
+        listing("coffee:dark", "Dark Roast", 3),
+      ];
+      if (reverse) productEvents.reverse();
+      renderDashboard(
+        ALICE,
+        [
+          orderMessage(ALICE, {
+            subject: "order-receipt",
+            productAddress: `30402:${BOB}:coffee:dark`,
+          }),
+        ],
+        { productEvents }
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Dark Roast x 1" })
+      );
+      expect(await screen.findByRole("dialog")).toHaveTextContent("Dark Roast");
+    }
+  );
+
+  it("shows the fallback without a product button when the exact listing is missing", async () => {
+    renderDashboard(
+      ALICE,
+      [
+        orderMessage(ALICE, {
+          subject: "order-receipt",
+          productAddress: `30402:${BOB}:coffee-dark`,
+        }),
+      ],
+      { productEvents: [listing("coffee", "Coffee", 1)] }
+    );
+
+    expect(
+      await screen.findByRole("cell", { name: "Unknown Product x 1" })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Coffee|Unknown Product/ })
+    ).not.toBeInTheDocument();
+  });
+});
 
 describe("OrdersDashboard status trust", () => {
   beforeEach(() => {
