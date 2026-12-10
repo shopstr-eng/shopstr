@@ -2703,7 +2703,9 @@ describe("db-service helpers", () => {
       }
     });
 
-    test("fetchAllProductsFromDb returns empty array on query error and releases client", async () => {
+    // An empty page tells the browser the catalogue has ended, so an error
+    // must not look like one.
+    test("fetchAllProductsFromDb rejects on query error and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
         .mockImplementation(() => undefined);
@@ -2720,14 +2722,12 @@ describe("db-service helpers", () => {
         };
 
         await withMockedDbService(client, async (mod) => {
-          await expect(mod.fetchAllProductsFromDb()).resolves.toEqual([]);
+          await expect(mod.fetchAllProductsFromDb()).rejects.toThrow(
+            "fetch products failed"
+          );
         });
 
         expect(client.release).toHaveBeenCalled();
-        expect(errorSpy).toHaveBeenCalledWith(
-          "Failed to fetch products from database:",
-          expect.any(Error)
-        );
       } finally {
         errorSpy.mockRestore();
       }
@@ -3378,6 +3378,69 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
+    // pg returns BIGINT columns as strings; Nostr events need a number, or
+    // verifyEvent and time comparisons fail for whoever reads them.
+    test.each<[string, (db: DbServiceModule) => Promise<unknown>]>([
+      ["fetchAllProductsFromDb", (db) => db.fetchAllProductsFromDb()],
+      ["fetchProductByIdFromDb", (db) => db.fetchProductByIdFromDb("event-1")],
+      [
+        "fetchProductByDTagAndPubkey",
+        (db) => db.fetchProductByDTagAndPubkey("listing-1", "seller-1"),
+      ],
+      [
+        "fetchProductByListingSlug",
+        (db) => db.fetchProductByListingSlug("listing-1"),
+      ],
+      ["fetchAllProfilesFromDb", (db) => db.fetchAllProfilesFromDb()],
+      [
+        "fetchShopProfileByPubkeyFromDb",
+        (db) => db.fetchShopProfileByPubkeyFromDb("seller-1"),
+      ],
+      [
+        "fetchAllWalletEventsFromDb",
+        (db) => db.fetchAllWalletEventsFromDb("seller-1"),
+      ],
+      [
+        "fetchRelevantReportsFromDb",
+        (db) => db.fetchRelevantReportsFromDb(["event-1"], []),
+      ],
+      [
+        "fetchCommunityByPubkeyAndIdentifier",
+        (db) => db.fetchCommunityByPubkeyAndIdentifier("seller-1", "c-1"),
+      ],
+    ])("%s returns created_at as a number", async (_, read) => {
+      const row = {
+        id: "event-1",
+        pubkey: "seller-1",
+        created_at: "1796880619",
+        kind: 30402,
+        tags: [
+          ["d", "listing-1"],
+          ["title", "listing-1"],
+        ],
+        content: "",
+        sig: "sig",
+      };
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          return /^\s*SELECT/i.test(text) && text.includes("created_at")
+            ? { rows: [row], rowCount: 1 }
+            : { rows: [], rowCount: 0 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (db) => {
+        const result = await read(db);
+        const events = (Array.isArray(result) ? result : [result]) as {
+          created_at: unknown;
+        }[];
+        expect(events.length).toBeGreaterThan(0);
+        for (const event of events) expect(event.created_at).toBe(1796880619);
+      });
+    });
+
     test("fetchAllProductsFromDb maps rows from the latest-product query", async () => {
       const client: MockDbClient = {
         query: jest.fn(async (q: QueryInput) => {
@@ -3388,7 +3451,8 @@ describe("db-service helpers", () => {
                 {
                   id: "product-1",
                   pubkey: "seller-1",
-                  created_at: 20,
+                  // pg returns BIGINT columns as strings.
+                  created_at: "20",
                   kind: 30402,
                   tags: [["d", "listing-1"]],
                   content: "product content",
@@ -5060,6 +5124,34 @@ describe("db-service helpers", () => {
             504
           );
           await expect(db.fetchAllProductsFromDb()).resolves.toHaveLength(500);
+        });
+      }
+    );
+
+    maybeItTc(
+      "fetchAllProductsFromDb pages equal-time listings in id order with numeric times",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          // Inserted out of id order, all at the same time.
+          await db.getDbPool().query(
+            `INSERT INTO product_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             VALUES
+               ('p-c', 'seller-1', 100, 30402, '[["d","c"]]', '', 'sig'),
+               ('p-a', 'seller-2', 100, 30402, '[["d","a"]]', '', 'sig'),
+               ('p-b', 'seller-3', 100, 30402, '[["d","b"]]', '', 'sig')`
+          );
+
+          const pages = [];
+          for (const offset of [0, 1, 2]) {
+            pages.push(...(await db.fetchAllProductsFromDb(1, offset)));
+          }
+          expect(pages.map((event) => event.id)).toEqual(["p-a", "p-b", "p-c"]);
+          expect(pages.map((event) => event.created_at)).toEqual([
+            100, 100, 100,
+          ]);
         });
       }
     );

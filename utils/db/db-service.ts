@@ -1620,12 +1620,13 @@ export async function fetchAllProductsFromDb(
     // Inner query: DISTINCT ON (pubkey, d_tag) with ORDER BY created_at DESC
     // selects the single newest event per listing address.
     // Outer query re-sorts by created_at DESC so callers get recent products
-    // first, then applies LIMIT/OFFSET for batched pagination.
+    // first, then applies LIMIT/OFFSET for batched pagination. The id
+    // tie-break keeps equal-time listings in the same order on every page.
     const result = await client.query(
       `SELECT pe.id, pe.pubkey, pe.created_at, pe.kind,
               pe.tags, pe.content, pe.sig
        FROM (${LATEST_PRODUCT_PER_LISTING_SQL}) pe
-       ORDER BY pe.created_at DESC
+       ORDER BY pe.created_at DESC, pe.id ASC
        LIMIT $1 OFFSET $2`,
       [limit, offset]
     );
@@ -1633,16 +1634,15 @@ export async function fetchAllProductsFromDb(
     return result.rows.map((row) => ({
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
       sig: row.sig,
     }));
-  } catch (error) {
-    console.error("Failed to fetch products from database:", error);
-    return [];
   } finally {
+    // Errors reach the caller: an empty page would tell the browser the
+    // catalogue has ended. The API route logs them and answers 500.
     if (client) {
       client.release();
     }
@@ -1786,7 +1786,7 @@ export async function fetchRelevantReportsFromDb(
     return result.rows.map((row) => ({
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3211,7 +3211,7 @@ export async function fetchAllProfilesFromDb(
     return result.rows.map((row) => ({
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3246,7 +3246,7 @@ export async function fetchAllWalletEventsFromDb(
     return result.rows.map((row) => ({
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3498,7 +3498,7 @@ export async function fetchProductByIdFromDb(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3540,7 +3540,7 @@ export async function fetchProductByDTagAndPubkey(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3611,7 +3611,7 @@ export async function fetchProductByListingSlug(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3645,7 +3645,7 @@ export async function fetchShopProfileByPubkeyFromDb(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3772,7 +3772,7 @@ export async function fetchCommunityByPubkeyAndIdentifier(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
