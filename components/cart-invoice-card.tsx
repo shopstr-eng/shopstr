@@ -1,3 +1,7 @@
+import HodlCartCheckout, {
+  type HodlCartItem,
+} from "@/components/hodl/hodl-cart-checkout";
+import { isHodlEscrowFeatureEnabled } from "@/utils/lightning/hodl-order-client";
 import {
   useCallback,
   useContext,
@@ -103,6 +107,10 @@ import { nip19 } from "nostr-tools";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import { NostrWebLNProvider } from "@getalby/sdk";
 import { formatWithCommas } from "./utility-components/display-monetary-info";
+import {
+  getCartLineDisplayAmounts,
+  toDisplayAmount,
+} from "@/utils/payments/display-amounts";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import SignInModal from "./sign-in/SignInModal";
 import FailureModal from "@/components/utility-components/failure-modal";
@@ -119,20 +127,38 @@ import {
   CombinedFormData,
   SavedAddress,
   ShopProfile,
+  TRANSACTION_TYPES,
 } from "@/utils/types/types";
 import { Controller } from "react-hook-form";
 import {
   buildShippingAdjustedProductTotals,
   cartHasMixedShippingWithPickup,
   computeSellerFreeShippingStatus,
+  computeWaivedShippingInSats,
   getCartShippingPredicate,
+  getCartUnitShippingCost,
   ProductTotalsInSats,
   sumProductTotalsInSats,
 } from "@/utils/cart-totals";
 import { mapWithConcurrency } from "@/utils/concurrency";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import {
+  CART_LISTINGS_CHANGED,
+  type CartListingUpdate,
+} from "@/utils/payments/cart-listing-updates";
 
 const CART_SHIPPING_CONVERSION_CONCURRENCY = 6;
+
+function removeCartItems(productIds: string[]) {
+  const idsToRemove = new Set(productIds);
+  const cart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, [], {
+    validate: Array.isArray,
+  });
+  const remainingItems = cart.filter((item) => !idsToRemove.has(item?.id));
+  if (remainingItems.length !== cart.length) {
+    storage.setJson(STORAGE_KEYS.CART, remainingItems);
+  }
+}
 
 export default function CartInvoiceCard({
   products,
@@ -143,7 +169,9 @@ export default function CartInvoiceCard({
   appliedDiscounts = {},
   discountCodes = {},
   shopProfiles,
+  freeShippingThresholdsInSats,
   onBackToCart,
+  onListingsChanged,
   setInvoiceIsPaid,
   setInvoiceGenerationFailed,
   setCashuPaymentSent,
@@ -157,7 +185,9 @@ export default function CartInvoiceCard({
   appliedDiscounts?: { [key: string]: number };
   discountCodes?: { [key: string]: string };
   shopProfiles?: Map<string, ShopProfile>;
+  freeShippingThresholdsInSats?: Record<string, number>;
   onBackToCart?: () => void;
+  onListingsChanged?: (updates: CartListingUpdate[]) => void;
   setInvoiceIsPaid: (invoiceIsPaid: boolean) => void;
   setInvoiceGenerationFailed: (invoiceGenerationFailed: boolean) => void;
   setCashuPaymentSent: (cashuPaymentSent: boolean) => void;
@@ -261,23 +291,7 @@ export default function CartInvoiceCard({
             ? String(p.selectedBulkOption)
             : undefined,
         }));
-        const anyFreeShipping = Object.values(sellerFreeShippingStatus).some(
-          (s) => s.qualifies
-        );
-        let originalShipping = 0;
-        if (anyFreeShipping) {
-          const sellersSeen = new Set<string>();
-          products.forEach((p) => {
-            if (sellersSeen.has(p.pubkey)) return;
-            sellersSeen.add(p.pubkey);
-            if (sellerFreeShippingStatus[p.pubkey]?.qualifies) {
-              const { highestShippingCost } = getConsolidatedShippingForSeller(
-                p.pubkey
-              );
-              originalShipping += highestShippingCost;
-            }
-          });
-        }
+        const freeShippingApplied = waivedShippingInSats > 0;
         storage.setSessionJson(STORAGE_KEYS.ORDER_SUMMARY, {
           productTitle: pendingOrderRef.current.productTitle,
           productImage: products[0]?.images?.[0] || "",
@@ -290,9 +304,9 @@ export default function CartInvoiceCard({
           sellerPubkey: pendingOrderRef.current.sellerPubkey,
           isCart: true,
           cartItems,
-          freeShippingApplied: anyFreeShipping,
-          originalShippingCost: anyFreeShipping
-            ? String(originalShipping)
+          freeShippingApplied,
+          originalShippingCost: freeShippingApplied
+            ? String(waivedShippingInSats)
             : undefined,
         });
       } catch {}
@@ -306,6 +320,7 @@ export default function CartInvoiceCard({
 
   const { isOpen, onOpen, onClose } = useDisclosure();
 
+  const [hodlItems, setHodlItems] = useState<HodlCartItem[] | null>(null);
   const [formType, setFormType] = useState<
     "shipping" | "contact" | "combined" | null
   >(null);
@@ -321,28 +336,18 @@ export default function CartInvoiceCard({
         quantities,
         appliedDiscounts,
         getShopProfileContent: (pubkey) => shopProfiles?.get(pubkey)?.content,
+        productTotalsInSats,
+        freeShippingThresholdsInSats,
       }),
-    [products, quantities, appliedDiscounts, shopProfiles]
+    [
+      products,
+      quantities,
+      appliedDiscounts,
+      shopProfiles,
+      productTotalsInSats,
+      freeShippingThresholdsInSats,
+    ]
   );
-
-  const getConsolidatedShippingForSeller = (
-    sellerPubkey: string
-  ): {
-    highestShippingProduct: ProductData | null;
-    highestShippingCost: number;
-  } => {
-    const sellerProducts = products.filter((p) => p.pubkey === sellerPubkey);
-    let highestShippingCost = 0;
-    let highestShippingProduct: ProductData | null = null;
-    sellerProducts.forEach((product) => {
-      const cost = product.shippingCost || 0;
-      if (cost > highestShippingCost) {
-        highestShippingCost = cost;
-        highestShippingProduct = product;
-      }
-    });
-    return { highestShippingProduct, highestShippingCost };
-  };
 
   // Shared with product-invoice-card via sendListingInquiry so the two
   // checkout inquiry flows (message text, retry policy, chat filing) can't
@@ -385,6 +390,7 @@ export default function CartInvoiceCard({
   const [currentProductTotalsInSats, setCurrentProductTotalsInSats] =
     useState<ProductTotalsInSats>(productTotalsInSats);
   const [totalCost, setTotalCost] = useState<number>(subtotalCost);
+  const [waivedShippingInSats, setWaivedShippingInSats] = useState(0);
 
   const {
     handleSubmit: handleFormSubmit,
@@ -401,10 +407,7 @@ export default function CartInvoiceCard({
   }, [shippingTypes]);
 
   const hasShippingPickupProducts = useMemo(() => {
-    return (
-      Object.values(shippingTypes).includes("Free/Pickup") ||
-      Object.values(shippingTypes).includes("Added Cost/Pickup")
-    );
+    return Object.values(shippingTypes).includes("Free/Pickup");
   }, [shippingTypes]);
 
   const hasMixedShippingWithPickup = useMemo(
@@ -829,7 +832,7 @@ export default function CartInvoiceCard({
    */
   const requestCartQuote = async (
     priceOnly: boolean
-  ): Promise<CartMintQuoteResponse> => {
+  ): Promise<CartMintQuoteResponse | null> => {
     const response = await fetch("/api/cart/mint-quote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -854,6 +857,16 @@ export default function CartInvoiceCard({
 
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
+      if (
+        onListingsChanged &&
+        response.status === 409 &&
+        payload.code === CART_LISTINGS_CHANGED &&
+        Array.isArray(payload.updates) &&
+        payload.updates.length > 0
+      ) {
+        onListingsChanged(payload.updates);
+        return null;
+      }
       throw new Error(
         typeof payload.error === "string"
           ? payload.error
@@ -917,7 +930,7 @@ export default function CartInvoiceCard({
 
   const onFormSubmit = async (
     data: { [x: string]: string },
-    paymentType?: "lightning" | "cashu" | "nwc"
+    paymentType?: "lightning" | "cashu" | "nwc" | "hodl"
   ) => {
     try {
       // totalCost is already in sats with discounts applied
@@ -1013,7 +1026,38 @@ export default function CartInvoiceCard({
         pickupLocation: pickupSummary || undefined,
       };
 
-      if (paymentType === "cashu") {
+      if (paymentType === "hodl") {
+        setHodlItems(
+          products.map((product) => ({
+            title: product.title,
+            params: {
+              productId: product.id,
+              quantity: quantities[product.id] ?? 1,
+              formType:
+                product.shippingType === "Free" ||
+                product.shippingType === "Added Cost" ||
+                (product.shippingType === "Free/Pickup" &&
+                  (formType === "shipping" ||
+                    shippingPickupPreference === "shipping"))
+                  ? "shipping"
+                  : "contact",
+              selectedSize: product.selectedSize,
+              selectedVolume: product.selectedVolume,
+              selectedWeight: product.selectedWeight,
+              selectedBulkOption: product.selectedBulkOption,
+              discountCode: discountCodes[product.pubkey],
+              fulfillment: {
+                address: addressTag,
+                pickupLocation: selectedPickupLocations[product.id],
+                contact: [data["Contact Type"], data.Contact, data.Instructions]
+                  .filter(Boolean)
+                  .join("\n"),
+                additionalInfo: data.Required,
+              },
+            },
+          }))
+        );
+      } else if (paymentType === "cashu") {
         await handleCashuPayment(price, paymentData);
       } else if (paymentType === "nwc") {
         await handleNWCPayment(price, paymentData);
@@ -1029,6 +1073,7 @@ export default function CartInvoiceCard({
   const resetCurrentProductTotals = () => {
     setCurrentProductTotalsInSats(productTotalsInSats);
     setTotalCost(subtotalCost);
+    setWaivedShippingInSats(0);
   };
 
   const buildShippingCostsInSats = async () => {
@@ -1046,18 +1091,22 @@ export default function CartInvoiceCard({
   ) => {
     try {
       const shippingCostsInSats = await buildShippingCostsInSats();
-      const updatedProductTotalsInSats = buildShippingAdjustedProductTotals({
+      const shippingParams = {
         products,
-        baseProductTotalsInSats: productTotalsInSats,
         quantities,
         shippingTypes,
         shippingCostsInSats,
         sellerFreeShippingStatus,
         shouldAddShipping,
+      };
+      const updatedProductTotalsInSats = buildShippingAdjustedProductTotals({
+        ...shippingParams,
+        baseProductTotalsInSats: productTotalsInSats,
       });
 
       setCurrentProductTotalsInSats(updatedProductTotalsInSats);
       setTotalCost(sumProductTotalsInSats(updatedProductTotalsInSats));
+      setWaivedShippingInSats(computeWaivedShippingInSats(shippingParams));
 
       return true;
     } catch (err) {
@@ -1143,6 +1192,7 @@ export default function CartInvoiceCard({
       validatePaymentData(invoiceAmount, data);
 
       const cartQuote = await requestCartQuote(false);
+      if (!cartQuote) return;
       const serverAmount = toCashuMintAmountSats(cartQuote.amount);
       // NWC pays automatically without showing the buyer an invoice, so a
       // silent server-side repricing above the displayed total must abort
@@ -1192,6 +1242,10 @@ export default function CartInvoiceCard({
 
       setShowInvoiceCard(true);
       const cartQuote = await requestCartQuote(false);
+      if (!cartQuote) {
+        setShowInvoiceCard(false);
+        return;
+      }
       const serverAmount = toCashuMintAmountSats(cartQuote.amount);
       applyServerPricing(cartQuote);
 
@@ -1262,6 +1316,7 @@ export default function CartInvoiceCard({
     serverBreakdown: { [productId: string]: number },
     paymentMintUrl: string
   ) {
+    const checkoutProductIds = Object.keys(serverBreakdown);
     let retryCount = 0;
     const maxRetries = 30; // Maximum 30 retries (about 1 minute)
 
@@ -1361,7 +1416,7 @@ export default function CartInvoiceCard({
                   "seller payment hand-off"
                 );
                 markMintQuoteClaimed(hash);
-                storage.setJson(STORAGE_KEYS.CART, []);
+                removeCartItems(checkoutProductIds);
                 setPaymentConfirmed(true);
                 setInvoiceIsPaid(true);
                 setQrCodeUrl(null);
@@ -1414,7 +1469,7 @@ export default function CartInvoiceCard({
                 lastErrorMessage:
                   "Mint reports quote ISSUED before local claim recorded proofs",
               });
-              storage.setJson(STORAGE_KEYS.CART, []);
+              removeCartItems(checkoutProductIds);
               setPaymentConfirmed(true);
               setQrCodeUrl(null);
               setFailureText(
@@ -1437,7 +1492,7 @@ export default function CartInvoiceCard({
             status: "failed_terminal",
             lastErrorMessage: "Quote ISSUED before local claim recorded proofs",
           });
-          storage.setJson(STORAGE_KEYS.CART, []);
+          removeCartItems(checkoutProductIds);
           setPaymentConfirmed(true);
           setQrCodeUrl(null);
           setFailureText(
@@ -1540,7 +1595,7 @@ export default function CartInvoiceCard({
       }
       const donationRecipientPubkey = getDonationRecipientPubkey();
       const donationPercentage = donationRecipientPubkey
-        ? sellerProfile?.content?.shopstr_donation ?? 2.1
+        ? (sellerProfile?.content?.shopstr_donation ?? 2.1)
         : 0;
       const { donationAmount, sellerAmount } = splitDonationAndSellerAmount(
         tokenAmount,
@@ -1853,19 +1908,15 @@ export default function CartInvoiceCard({
       const shouldUseShipping =
         formType === "shipping" ||
         (formType === "combined" &&
-          ((productShippingType !== "Free/Pickup" &&
-            productShippingType !== "Added Cost/Pickup") ||
-            ((productShippingType === "Free/Pickup" ||
-              productShippingType === "Added Cost/Pickup") &&
-              shippingPickupPreference === "shipping")));
+          (productShippingType !== "Free/Pickup" ||
+            shippingPickupPreference === "shipping"));
 
       const shouldUseContact =
         formType === "contact" ||
         (formType === "combined" &&
           (productShippingType === "N/A" ||
             productShippingType === "Pickup" ||
-            ((productShippingType === "Free/Pickup" ||
-              productShippingType === "Added Cost/Pickup") &&
+            (productShippingType === "Free/Pickup" &&
               shippingPickupPreference === "contact")));
 
       if (
@@ -1881,8 +1932,7 @@ export default function CartInvoiceCard({
         if (
           productShippingType === "Added Cost" ||
           productShippingType === "Free" ||
-          productShippingType === "Free/Pickup" ||
-          productShippingType === "Added Cost/Pickup"
+          productShippingType === "Free/Pickup"
         ) {
           // Add pickup location if available for this specific product
           const pickupLocation =
@@ -1950,8 +2000,7 @@ export default function CartInvoiceCard({
         shouldUseContact &&
         (productShippingType === "N/A" ||
           productShippingType === "Pickup" ||
-          productShippingType === "Free/Pickup" ||
-          productShippingType === "Added Cost/Pickup")
+          productShippingType === "Free/Pickup")
       ) {
         await sendInquiryDM(pubkey, title);
 
@@ -2033,7 +2082,7 @@ export default function CartInvoiceCard({
   const convertShippingToSats = async (
     product: ProductData
   ): Promise<number> => {
-    const shippingCost = product.shippingCost || 0;
+    const shippingCost = getCartUnitShippingCost(product);
 
     if (
       product.currency.toLowerCase() === "sats" ||
@@ -2102,6 +2151,7 @@ export default function CartInvoiceCard({
       // reprice the cart server-side first and refuse to spend materially
       // more than the buyer was shown.
       const cartQuote = await requestCartQuote(true);
+      if (!cartQuote) return;
       const serverAmount = toCashuMintAmountSats(cartQuote.amount);
       assertServerAmountWithinTolerance(serverAmount);
       applyServerPricing(cartQuote);
@@ -2152,7 +2202,7 @@ export default function CartInvoiceCard({
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
       storage.setJson(STORAGE_KEYS.HISTORY, [
         {
-          type: 5,
+          type: TRANSACTION_TYPES.PURCHASE,
           amount: serverAmount,
           date: Math.floor(Date.now() / 1000),
         },
@@ -2167,7 +2217,7 @@ export default function CartInvoiceCard({
         serverAmount.toString(),
         deletedEventIds
       );
-      storage.setJson(STORAGE_KEYS.CART, []);
+      removeCartItems(Object.keys(cartQuote.breakdown));
       setOrderConfirmed(true);
       setPaymentConfirmed(true);
       setCashuPaymentSent(true);
@@ -2183,10 +2233,10 @@ export default function CartInvoiceCard({
           (proof) => !consumedSecrets.has(proof.secret)
         );
         try {
-          localStorage.setItem(
-            "tokens",
-            JSON.stringify([...unaffectedProofs, ...error.recoverableProofs])
-          );
+          storage.setJson(STORAGE_KEYS.TOKENS, [
+            ...unaffectedProofs,
+            ...error.recoverableProofs,
+          ]);
         } catch (storageError) {
           console.warn(
             "[cart-invoice-card] failed to restore confirmed-unspent proofs to the local wallet:",
@@ -2643,19 +2693,31 @@ export default function CartInvoiceCard({
                   <div className="space-y-3">
                     {products.map((product) => {
                       const discount = appliedDiscounts[product.pubkey] || 0;
-                      const basePrice =
-                        (product.bulkPrice !== undefined
-                          ? product.bulkPrice
-                          : product.volumePrice !== undefined
-                            ? product.volumePrice
-                            : product.weightPrice !== undefined
-                              ? product.weightPrice
-                              : (product.price ?? 0)) *
-                        (quantities[product.id] || 1);
-                      const discountedPrice =
-                        discount > 0
-                          ? basePrice * (1 - discount / 100)
-                          : basePrice;
+                      const line = getCartLineDisplayAmounts({
+                        unitPrice:
+                          product.bulkPrice !== undefined
+                            ? product.bulkPrice
+                            : product.volumePrice !== undefined
+                              ? product.volumePrice
+                              : product.weightPrice !== undefined
+                                ? product.weightPrice
+                                : (product.price ?? 0),
+                        unitShippingCost: getCartUnitShippingCost(product),
+                        quantity: quantities[product.id] || 1,
+                        discountPercent: discount,
+                        currency: product.currency,
+                      });
+
+                      // Determine if shipping should be shown for this product
+                      const shouldShowShipping =
+                        !sellerFreeShippingStatus[product.pubkey]?.qualifies &&
+                        formType !== null &&
+                        getCartShippingPredicate({
+                          formType,
+                          hasMixedShippingWithPickup,
+                          shippingPickupPreference:
+                            shippingPickupPreference ?? undefined,
+                        })(shippingTypes[product.id]);
 
                       return (
                         <div
@@ -2675,7 +2737,10 @@ export default function CartInvoiceCard({
                                 discount > 0 ? "text-gray-500 line-through" : ""
                               }
                             >
-                              {formatWithCommas(basePrice, product.currency)}
+                              {formatWithCommas(
+                                line.productCost,
+                                product.currency
+                              )}
                             </span>
                           </div>
                           {discount > 0 && (
@@ -2690,9 +2755,7 @@ export default function CartInvoiceCard({
                                 <span>
                                   -
                                   {formatWithCommas(
-                                    Math.ceil(
-                                      ((basePrice * discount) / 100) * 100
-                                    ) / 100,
+                                    line.savings,
                                     product.currency
                                   )}
                                 </span>
@@ -2701,22 +2764,20 @@ export default function CartInvoiceCard({
                                 <span className="ml-2">Discounted price:</span>
                                 <span>
                                   {formatWithCommas(
-                                    discountedPrice,
+                                    line.discountedPrice,
                                     product.currency
                                   )}
                                 </span>
                               </div>
                             </>
                           )}
-                          {product.shippingCost! > 0 &&
-                            ((formType === "combined" &&
-                              shippingPickupPreference === "shipping") ||
-                              formType === "shipping") && (
+                          {shouldShowShipping &&
+                            getCartUnitShippingCost(product) > 0 && (
                               <div className="flex justify-between text-sm">
                                 <span className="ml-2">Shipping cost:</span>
                                 <span>
                                   {formatWithCommas(
-                                    product.shippingCost!,
+                                    line.shippingCost,
                                     product.currency
                                   )}
                                 </span>
@@ -2884,22 +2945,24 @@ export default function CartInvoiceCard({
                           : product.weightPrice !== undefined
                             ? product.weightPrice
                             : (product.price ?? 0);
-                    const basePrice =
-                      originalPrice * (quantities[product.id] || 1);
-                    const discountedPrice =
-                      discount > 0
-                        ? basePrice * (1 - discount / 100)
-                        : basePrice;
+                    const line = getCartLineDisplayAmounts({
+                      unitPrice: originalPrice,
+                      unitShippingCost: getCartUnitShippingCost(product),
+                      quantity: quantities[product.id] || 1,
+                      discountPercent: discount,
+                      currency: product.currency,
+                    });
 
                     // Determine if shipping should be shown for this product
-                    const productShippingType = shippingTypes[product.id];
                     const shouldShowShipping =
-                      formType === "shipping" ||
-                      (formType === "combined" &&
-                        (productShippingType === "Added Cost" ||
-                          productShippingType === "Free" ||
-                          (productShippingType === "Free/Pickup" &&
-                            shippingPickupPreference === "shipping")));
+                      !sellerFreeShippingStatus[product.pubkey]?.qualifies &&
+                      formType !== null &&
+                      getCartShippingPredicate({
+                        formType,
+                        hasMixedShippingWithPickup,
+                        shippingPickupPreference:
+                          shippingPickupPreference ?? undefined,
+                      })(shippingTypes[product.id]);
 
                     return (
                       <div
@@ -2915,7 +2978,10 @@ export default function CartInvoiceCard({
                         <div className="flex justify-between text-sm text-gray-500 dark:text-gray-400">
                           <span className="ml-2">Price:</span>
                           <span>
-                            {formatWithCommas(originalPrice, product.currency)}
+                            {formatWithCommas(
+                              toDisplayAmount(originalPrice, product.currency),
+                              product.currency
+                            )}
                           </span>
                         </div>
                         {quantities[product.id] &&
@@ -2931,7 +2997,10 @@ export default function CartInvoiceCard({
                                     : ""
                                 }
                               >
-                                {formatWithCommas(basePrice, product.currency)}
+                                {formatWithCommas(
+                                  line.productCost,
+                                  product.currency
+                                )}
                               </span>
                             </div>
                           )}
@@ -2947,9 +3016,7 @@ export default function CartInvoiceCard({
                               <span>
                                 -
                                 {formatWithCommas(
-                                  Math.ceil(
-                                    ((basePrice * discount) / 100) * 100
-                                  ) / 100,
+                                  line.savings,
                                   product.currency
                                 )}
                               </span>
@@ -2958,7 +3025,7 @@ export default function CartInvoiceCard({
                               <span className="ml-2">Discounted price:</span>
                               <span>
                                 {formatWithCommas(
-                                  discountedPrice,
+                                  line.discountedPrice,
                                   product.currency
                                 )}
                               </span>
@@ -2966,16 +3033,12 @@ export default function CartInvoiceCard({
                           </>
                         )}
                         {shouldShowShipping &&
-                          product.shippingCost! > 0 &&
-                          ((formType === "combined" &&
-                            shippingPickupPreference === "shipping") ||
-                            formType === "shipping") && (
+                          getCartUnitShippingCost(product) > 0 && (
                             <div className="flex justify-between text-sm">
                               <span className="ml-2">Shipping cost:</span>
                               <span>
                                 {formatWithCommas(
-                                  product.shippingCost! *
-                                    (quantities[product.id] || 1),
+                                  line.shippingCost,
                                   product.currency
                                 )}
                               </span>
@@ -3031,8 +3094,7 @@ export default function CartInvoiceCard({
                     </button>
                   </>
                 ) : uniqueShippingTypes.length === 1 &&
-                  (uniqueShippingTypes[0] === "Free/Pickup" ||
-                    uniqueShippingTypes[0] === "Added Cost/Pickup") ? (
+                  uniqueShippingTypes[0] === "Free/Pickup" ? (
                   <>
                     {/* All products have Free/Pickup - show shipping and contact options */}
                     <button
@@ -3199,7 +3261,18 @@ export default function CartInvoiceCard({
                 </h2>
               )}
 
+              {hodlItems && (
+                <HodlCartCheckout
+                  key={userPubkey}
+                  items={hodlItems}
+                  onFunded={(id) => removeCartItems([id])}
+                  onClose={() => {
+                    window.location.assign("/cart");
+                  }}
+                />
+              )}
               <form
+                hidden={hodlItems !== null}
                 onSubmit={handleFormSubmit((data) => onFormSubmit(data))}
                 className="space-y-6"
               >
@@ -3234,6 +3307,24 @@ export default function CartInvoiceCard({
                   >
                     Pay with Lightning: {formattedTotalCost}
                   </Button>
+
+                  {isHodlEscrowFeatureEnabled() && (
+                    <Button
+                      className={`${SHOPSTRBUTTONCLASSNAMES} w-full`}
+                      isDisabled={!isFormValid}
+                      onPress={() => {
+                        if (!isLoggedIn) {
+                          onOpen();
+                          return;
+                        }
+                        handleFormSubmit((data) =>
+                          onFormSubmit(data, "hodl")
+                        )();
+                      }}
+                    >
+                      Review Lightning Escrow
+                    </Button>
+                  )}
 
                   {hasTokensAvailable && (
                     <Button

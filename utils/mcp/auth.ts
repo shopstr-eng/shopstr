@@ -145,6 +145,17 @@ export async function initializeApiKeysTable(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS idx_mcp_idempotency_requests_expires_at
         ON mcp_idempotency_requests(expires_at);
+      CREATE TABLE IF NOT EXISTS mcp_lightning_payments (
+        order_id TEXT PRIMARY KEY REFERENCES mcp_orders(order_id),
+        quote_id TEXT NOT NULL,
+        mint_url TEXT NOT NULL,
+        amount_sats INTEGER NOT NULL,
+        product_address TEXT NOT NULL,
+        selected_specs JSONB,
+        seller_token TEXT,
+        claimed_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
     `);
 
     try {

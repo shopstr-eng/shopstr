@@ -40,6 +40,7 @@ import {
 import LocationDropdown from "./utility-components/dropdowns/location-dropdown";
 import ConfirmActionModal from "./utility-components/modals/confirm-action-modal";
 import { ProductContext, ProfileMapContext } from "../utils/context/context";
+import { PRODUCT_KIND } from "@/utils/db/product-deletions";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import {
   formatCurrentDateTimeLocalValue,
@@ -91,7 +92,7 @@ export default function ProductForm({
   } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
 
-  const { handleSubmit, control, reset, watch } = useForm({
+  const form = useForm({
     defaultValues: oldValues
       ? {
           "Product Name": oldValues.title,
@@ -103,7 +104,7 @@ export default function ProductForm({
           "Shipping Cost": oldValues.shippingCost,
           "Pickup Locations": oldValues.pickupLocations || [""],
           Category: oldValues.categories ? oldValues.categories.join(",") : "",
-          Quantity: oldValues.quantity ? String(oldValues.quantity) : "",
+          Quantity: String(oldValues.quantity ?? ""),
           Sizes: oldValues.sizes ? oldValues.sizes.join(",") : "",
           "Size Quantities": oldValues.sizeQuantities
             ? oldValues.sizeQuantities
@@ -132,11 +133,15 @@ export default function ProductForm({
         }
       : {
           Currency: "SAT",
+          Quantity: "",
           "Shipping Option": "N/A",
           Status: "active",
           "Pickup Locations": [""],
         },
   });
+
+  const { handleSubmit, control, reset, watch, setError, clearErrors } = form;
+  const quantityInput = watch("Quantity").trim();
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -163,6 +168,19 @@ export default function ProductForm({
   const onSubmit = async (data: {
     [x: string]: string | Map<string, number> | string[];
   }) => {
+    const enteredQuantity = String(data["Quantity"] ?? "").trim();
+    const quantity =
+      enteredQuantity === "" ? undefined : Number(enteredQuantity);
+    if (
+      quantity !== undefined &&
+      (!Number.isSafeInteger(quantity) || quantity < 0)
+    ) {
+      setShowOptionalTags(true);
+      setError("Quantity", { message: "Enter a whole number of 0 or more." });
+      return;
+    }
+    if (isFlashSale && quantity === 0) return;
+
     if (images.length === 0) {
       setImageError("At least one image is required.");
       return;
@@ -205,8 +223,8 @@ export default function ProductForm({
     });
     tags.push(["t", "shopstr"]);
 
-    if (data["Quantity"]) {
-      tags.push(["quantity", data["Quantity"].toString()]);
+    if (quantity !== undefined) {
+      tags.push(["quantity", String(quantity)]);
     }
 
     if (data["Sizes"]) {
@@ -289,7 +307,15 @@ export default function ProductForm({
         });
     }
 
-    const newListing = await PostListing(tags, signer!, isLoggedIn!, nostr!);
+    const isListingRevision =
+      oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
+    const newListing = await PostListing(
+      tags,
+      signer!,
+      isLoggedIn!,
+      nostr!,
+      isListingRevision ? oldValues.createdAt : undefined
+    );
 
     //Handle Flash Sale (Zapsnag) Publication
     if (isFlashSale) {
@@ -308,8 +334,8 @@ export default function ProductForm({
           content: finalContent,
         };
 
-        if (data["Quantity"]) {
-          flashSaleEvent.tags.push(["quantity", data["Quantity"].toString()]);
+        if (quantity !== undefined) {
+          flashSaleEvent.tags.push(["quantity", String(quantity)]);
         }
         if (images[0]) flashSaleEvent.tags.push(["image", images[0]]);
         await finalizeAndSendNostrEvent(signer!, nostr!, flashSaleEvent);
@@ -318,9 +344,12 @@ export default function ProductForm({
       }
     }
 
-    if (isEdit) {
-      if (handleDelete && oldValues?.id) {
-        handleDelete(oldValues.id);
+    if (oldValues?.id) {
+      if (isListingRevision) {
+        // The new event replaces the old version at the same address.
+        productEventContext.removeDeletedProductEvent(oldValues.id);
+      } else {
+        handleDelete?.(oldValues.id);
       }
     }
 
@@ -1106,6 +1135,7 @@ export default function ProductForm({
                 </span>
               </div>
               <Switch
+                aria-label="Post as Flash Sale"
                 isSelected={isFlashSale}
                 onValueChange={setIsFlashSale}
                 classNames={{
@@ -1114,6 +1144,13 @@ export default function ProductForm({
                 }}
               />
             </div>
+            {isFlashSale &&
+              quantityInput !== "" &&
+              Number(quantityInput) === 0 && (
+                <p role="alert" className="text-danger mt-2 text-sm">
+                  Turn off Flash Sale to save a listing with zero stock.
+                </p>
+              )}
 
             <div className="w-full max-w-xs">
               <Button
@@ -1133,9 +1170,6 @@ export default function ProductForm({
                 <Controller
                   name="Quantity"
                   control={control}
-                  rules={{
-                    min: { value: 1, message: "Quantity must be at least 1" },
-                  }}
                   render={({
                     field: { onChange, value },
                     fieldState: { error },
@@ -1148,14 +1182,16 @@ export default function ProductForm({
                           variant="flat"
                           autoFocus
                           type="number"
-                          min="1"
+                          min="0"
+                          step="1"
                           aria-label="Quantity"
                           label="Quantity"
                           labelPlacement="inside"
                           value={value}
-                          onChange={(e) =>
-                            onChange(parseInt(e.target.value) || 1)
-                          }
+                          onChange={(e) => {
+                            onChange(e.target.value);
+                            clearErrors("Quantity");
+                          }}
                           className="w-20"
                           isInvalid={isErrored}
                           errorMessage={errorMessage}

@@ -7,6 +7,8 @@ import {
   computeProductPricing,
   computeSellerFreeShippingStatus,
   getCartShippingPredicate,
+  getCartUnitShippingCost,
+  getFreeShippingThresholdsToConvert,
   ProductQuantities,
   ProductShippingTypes,
   ProductTotalsInSats,
@@ -27,9 +29,17 @@ import {
 } from "@/utils/db/db-service";
 import { toCashuMintAmountSats } from "@/utils/cashu/payment-amount";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
+import type { CartListingUpdate } from "@/utils/payments/cart-listing-updates";
 
 const MAX_CART_ITEMS = 50;
 const MAX_ITEM_QUANTITY = 10000;
+
+export class CartListingsChangedError extends Error {
+  constructor(public readonly updates: CartListingUpdate[]) {
+    super("A listing in your cart changed. Review your cart before paying.");
+    this.name = "CartListingsChangedError";
+  }
+}
 
 export type CartQuoteItemRequest = {
   productId?: string;
@@ -163,7 +173,8 @@ function parseShopProfileContent(
  * server total matches what the buyer saw by construction.
  */
 export async function computeCartPricing(
-  request: CartPricingRequest
+  request: CartPricingRequest,
+  { requireCurrentListings = false } = {}
 ): Promise<CartPricingResult> {
   if (
     request.formType !== "shipping" &&
@@ -180,30 +191,43 @@ export async function computeCartPricing(
     throw new PricingValidationError("Invalid shipping/pickup preference");
   }
 
-  const items = normalizeCartItems(request.items);
-
-  const resolved: Array<{
-    product: ProductData;
-    quantity: number;
-    unitPrice: number;
-    currency: string;
-  }> = [];
-
-  for (const item of items) {
+  const listings: { item: NormalizedCartItem; product: ProductData }[] = [];
+  for (const item of normalizeCartItems(request.items)) {
     const product = await resolveLatestListing(item.productId);
-    const unitPricing = computeListingUnitPricing(product, {
-      selectedSize: item.selectedSize,
-      selectedVolume: item.selectedVolume,
-      selectedWeight: item.selectedWeight,
-      selectedBulkOption: item.selectedBulkOption,
+    listings.push({ item, product });
+  }
+
+  if (requireCurrentListings) {
+    const updates = listings.flatMap(({ item, product }) => {
+      if (item.productId === product.id) return [];
+      if (!product.rawEvent)
+        throw new Error("Updated listing event is missing");
+      return [{ productId: item.productId, event: product.rawEvent }];
     });
-    resolved.push({
+    if (updates.length > 0) throw new CartListingsChangedError(updates);
+  }
+
+  const resolved = listings.map(({ item, product }) => {
+    const unitPricing = computeListingUnitPricing(product, item);
+    // computeListingUnitPricing only rejects sold-out listings, so the
+    // requested quantity is checked here. A selected size has its own stock;
+    // a missing stock value means unlimited. With a bulk tier, the quantity
+    // counts bundles, as in the MCP create-order route.
+    const availableStock = item.selectedSize
+      ? product.sizeQuantities?.get(item.selectedSize)
+      : product.quantity;
+    if (availableStock !== undefined && item.quantity > availableStock) {
+      throw new PricingValidationError(
+        `Insufficient stock for "${product.title}"`
+      );
+    }
+    return {
       product,
       quantity: item.quantity,
       unitPrice: unitPricing.unitPrice,
       currency: unitPricing.currency,
-    });
-  }
+    };
+  });
 
   const sellerPubkeys = Array.from(
     new Set(resolved.map((entry) => entry.product.pubkey))
@@ -249,7 +273,7 @@ export async function computeCartPricing(
 
     const priceSats = await convertCartAmountToSats(unitPrice, currency);
     const shippingSats = await convertCartAmountToSats(
-      product.shippingCost ?? 0,
+      getCartUnitShippingCost(product),
       currency
     );
     shippingCostsInSats[product.id] = shippingSats;
@@ -267,15 +291,46 @@ export async function computeCartPricing(
     baseProductTotalsInSats[product.id] = pricing.price;
   }
 
+  const freeShippingProducts = resolved.map((entry) => ({
+    id: entry.product.id,
+    pubkey: entry.product.pubkey,
+    price: entry.unitPrice,
+    currency: entry.currency,
+  }));
+  const getShopProfileContent = (pubkey: string) =>
+    shopProfileContents.get(pubkey);
+
+  const freeShippingThresholdsInSats: Record<string, number> = {};
+  for (const {
+    pubkey,
+    threshold,
+    currency,
+  } of getFreeShippingThresholdsToConvert({
+    products: freeShippingProducts,
+    getShopProfileContent,
+  })) {
+    try {
+      freeShippingThresholdsInSats[pubkey] = await convertCartAmountToSats(
+        threshold,
+        currency
+      );
+    } catch (error) {
+      // An unconvertible threshold (e.g. an unsupported currency in the
+      // seller's profile) means no free shipping, never a failed checkout.
+      console.warn(
+        `Could not convert free-shipping threshold for ${pubkey}:`,
+        error
+      );
+    }
+  }
+
   const sellerFreeShippingStatus = computeSellerFreeShippingStatus({
-    products: resolved.map((entry) => ({
-      id: entry.product.id,
-      pubkey: entry.product.pubkey,
-      price: entry.unitPrice,
-    })),
+    products: freeShippingProducts,
     quantities,
     appliedDiscounts,
-    getShopProfileContent: (pubkey) => shopProfileContents.get(pubkey),
+    getShopProfileContent,
+    productTotalsInSats: baseProductTotalsInSats,
+    freeShippingThresholdsInSats,
   });
 
   const breakdown = buildShippingAdjustedProductTotals({

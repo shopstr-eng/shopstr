@@ -78,5 +78,6 @@ export const parseCommunityEvent = (event: NostrEvent): Community | null => {
     moderators: Array.from(new Set([event.pubkey, ...moderators])),
     relays,
     relaysList: relays.all.length ? relays.all : undefined,
+    tags: event.tags,
   };
 };

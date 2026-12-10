@@ -1,6 +1,6 @@
-import { useEffect, useState, useContext } from "react";
-import { useRouter } from "next/router";
+import { useEffect, useState, useContext, useMemo } from "react";
 import Link from "next/link";
+import { useRouter } from "next/router";
 import {
   Button,
   Modal,
@@ -20,7 +20,10 @@ import {
   SHOPSTRBUTTONCLASSNAMES,
   ShippingOptionsType,
 } from "@/utils/STATIC-VARIABLES";
-import { ProductData } from "@/utils/parsers/product-parser-functions";
+import {
+  parseTags,
+  type ProductData,
+} from "@/utils/parsers/product-parser-functions";
 import CartInvoiceCard from "../../components/cart-invoice-card";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import currencySelection from "../../public/currencySelection.json";
@@ -34,56 +37,88 @@ import { isSellerP2pkEscrowActive } from "@/utils/cashu/p2pk-checkout";
 import { mapWithConcurrency } from "@/utils/concurrency";
 import {
   computeProductPricing,
+  computeSellerFreeShippingStatus,
+  getCartUnitShippingCost,
+  getFreeShippingThresholdsToConvert,
   ProductPricingResult,
 } from "@/utils/cart-totals";
 import { normalizeStoredProductImages } from "@/utils/images";
+import {
+  refreshCartListings,
+  type CartListingUpdate,
+} from "@/utils/payments/cart-listing-updates";
 
 const CART_PRICE_CONVERSION_CONCURRENCY = 6;
 
-interface QuantitySelectorProps {
-  value: number;
-  onDecrease: () => void;
-  onIncrease: () => void;
-  onChange: (newValue: number) => void;
-  min: number;
-  max: number;
+function getCartItemStock(product: ProductData): number | undefined {
+  if (
+    !product.selectedSize ||
+    (product.quantity !== undefined && product.quantity < 1)
+  ) {
+    return product.quantity;
+  }
+
+  if (product.sizeQuantities instanceof Map) {
+    return product.sizeQuantities.get(product.selectedSize);
+  }
+
+  // JSON storage drops the Map entries. The saved event still has the size tags.
+  return product.rawEvent
+    ? parseTags(product.rawEvent)?.sizeQuantities?.get(product.selectedSize)
+    : undefined;
 }
 
-function QuantitySelector({
-  value,
-  onDecrease,
-  onIncrease,
-  onChange,
-  min,
-  max,
-}: QuantitySelectorProps) {
+interface QuantitySelectorProps {
+  product: ProductData;
+  value: number;
+  onChange: (newValue: number) => void;
+}
+
+function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
+  const stock = useMemo(() => getCartItemStock(product), [product]);
+  if (stock === undefined) return null;
+
+  const max = Math.floor(stock);
+  if (max < 1) {
+    return <p className="mt-2 text-sm text-red-500">Out of stock</p>;
+  }
+
+  const changeQuantity = (next: number) =>
+    onChange(Math.min(Math.max(next, 1), max));
+
   return (
-    <div className="mt-2 flex items-center space-x-2 rounded-full px-2 py-1">
-      <button
-        onClick={onDecrease}
-        disabled={value <= min}
-        className="flex h-8 w-8 items-center justify-center rounded-full text-black disabled:opacity-50 dark:text-white"
-      >
-        <MinusIcon className="h-4 w-4" />
-      </button>
-      <input
-        type="number"
-        value={value}
-        onChange={(e) => {
-          const newVal = parseInt(e.target.value) || min;
-          onChange(Math.min(Math.max(newVal, min), max));
-        }}
-        min={min}
-        max={max}
-        className="w-12 rounded-md bg-white text-center text-gray-900 outline-none dark:bg-gray-800 dark:text-gray-100 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-      />
-      <button
-        onClick={onIncrease}
-        disabled={value >= max}
-        className="flex h-8 w-8 items-center justify-center rounded-full text-black disabled:opacity-50 dark:text-white"
-      >
-        <PlusIcon className="h-4 w-4" />
-      </button>
+    <div className="mt-2">
+      <p className="mb-2 text-sm text-green-600">{max} in stock</p>
+      <div className="mt-2 flex items-center space-x-2 rounded-full px-2 py-1">
+        <button
+          aria-label="Decrease quantity"
+          onClick={() => changeQuantity(value - 1)}
+          disabled={value <= 1}
+          className="flex h-8 w-8 items-center justify-center rounded-full text-black disabled:opacity-50 dark:text-white"
+        >
+          <MinusIcon className="h-4 w-4" />
+        </button>
+        <input
+          aria-label="Quantity"
+          type="number"
+          value={value}
+          onChange={(e) => changeQuantity(parseInt(e.target.value, 10) || 1)}
+          min={1}
+          max={max}
+          className="w-12 rounded-md bg-white text-center text-gray-900 outline-none dark:bg-gray-800 dark:text-gray-100 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        />
+        <button
+          aria-label="Increase quantity"
+          onClick={() => changeQuantity(value + 1)}
+          disabled={value >= max}
+          className="flex h-8 w-8 items-center justify-center rounded-full text-black disabled:opacity-50 dark:text-white"
+        >
+          <PlusIcon className="h-4 w-4" />
+        </button>
+      </div>
+      {value === max && max > 1 && (
+        <p className="mt-1 text-xs text-red-500">Maximum quantity reached</p>
+      )}
     </div>
   );
 }
@@ -127,10 +162,13 @@ export default function Component() {
   const [quantities, setQuantities] = useState<{ [key: string]: number }>(() =>
     initializeQuantities(products)
   );
-  const [hasReachedMax, setHasReachedMax] = useState<{
-    [key: string]: boolean;
-  }>(Object.fromEntries(products.map((product) => [product.id, false])));
   const [isBeingPaid, setIsBeingPaid] = useState(false);
+  const [listingUpdates, setListingUpdates] = useState<CartListingUpdate[]>([]);
+  const [listingReview, setListingReview] = useState<
+    ReturnType<typeof refreshCartListings>["needsReview"]
+  >(new Map());
+  const [cartUpdateMessage, setCartUpdateMessage] = useState("");
+  const [isRepricingCart, setIsRepricingCart] = useState(false);
   const [sfSellerPubkey, setSfSellerPubkey] = useState("");
   const [sfShopSlug, setSfShopSlug] = useState("");
   const [excludedItemCount, setExcludedItemCount] = useState(0);
@@ -175,26 +213,59 @@ export default function Component() {
     return nip19.npubEncode(pubkey);
   };
 
-  const getSellerSubtotalInCurrency = (sellerPubkey: string): number => {
-    const sellerProducts = productsBySeller[sellerPubkey] || [];
-    let total = 0;
-    for (const product of sellerProducts) {
-      const basePrice =
-        product.bulkPrice !== undefined
-          ? product.bulkPrice
-          : product.volumePrice !== undefined
-            ? product.volumePrice
-            : product.weightPrice !== undefined
-              ? product.weightPrice
-              : (product.price ?? 0);
-      const qty = quantities[product.id] || 1;
-      const discount = appliedDiscounts[product.pubkey] || 0;
-      const discountedPrice =
-        discount > 0 ? basePrice * (1 - discount / 100) : basePrice;
-      total += discountedPrice * qty;
-    }
-    return total;
-  };
+  const [freeShippingThresholdsInSats, setFreeShippingThresholdsInSats] =
+    useState<Record<string, number>>({});
+
+  // Thresholds in a different currency than the seller's products are
+  // compared in sats, matching the server-side cart pricing route.
+  useEffect(() => {
+    let cancelled = false;
+    const convertThresholds = async () => {
+      const converted: Record<string, number> = {};
+      const thresholds = getFreeShippingThresholdsToConvert({
+        products,
+        getShopProfileContent: (pubkey) =>
+          shopContext.shopData.get(pubkey)?.content,
+      });
+      for (const { pubkey, threshold, currency } of thresholds) {
+        const lower = currency.toLowerCase();
+        if (lower === "sats" || lower === "sat") {
+          converted[pubkey] = threshold;
+          continue;
+        }
+        if (!currencySelection.hasOwnProperty(currency.toUpperCase())) {
+          continue;
+        }
+        try {
+          converted[pubkey] = Math.round(
+            await getSatoshiValue({ amount: threshold, currency })
+          );
+        } catch (err) {
+          // Without a rate the seller simply doesn't qualify, so shipping is
+          // charged rather than silently waived.
+          console.warn("Failed to convert free-shipping threshold:", err);
+        }
+      }
+      if (!cancelled) setFreeShippingThresholdsInSats(converted);
+    };
+    convertThresholds();
+    return () => {
+      cancelled = true;
+    };
+  }, [products, shopContext.shopData]);
+
+  const sellerFreeShippingStatus = computeSellerFreeShippingStatus({
+    products: products.map((product) => ({
+      ...product,
+      price: product.price ?? 0,
+    })),
+    quantities,
+    appliedDiscounts,
+    getShopProfileContent: (pubkey) =>
+      shopContext.shopData.get(pubkey)?.content,
+    productTotalsInSats,
+    freeShippingThresholdsInSats,
+  });
 
   const router = useRouter();
 
@@ -356,6 +427,7 @@ export default function Component() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchSatPrices = async () => {
       const prices: { [key: string]: number | null } = {};
       const shipping: { [key: string]: number } = {};
@@ -402,12 +474,18 @@ export default function Component() {
         }
       }
 
-      setSatPrices(prices);
-      setSubtotal(subtotalAmount);
-      setProductTotalsInSats(totals);
+      if (!cancelled) {
+        setSatPrices(prices);
+        setSubtotal(subtotalAmount);
+        setProductTotalsInSats(totals);
+        setIsRepricingCart(false);
+      }
     };
 
     fetchSatPrices();
+    return () => {
+      cancelled = true;
+    };
   }, [products, quantities, appliedDiscounts]);
 
   useEffect(() => {
@@ -424,32 +502,78 @@ export default function Component() {
     setIsBeingPaid(!isBeingPaid);
   };
 
-  const handleQuantityChange = (id: string, newQuantity: number) => {
-    setQuantities((prev) => {
-      const product = products.find((p) => p.id === id);
-      if (!product || !product.quantity) return prev;
-      const maxQuantity = parseInt(String(product.quantity));
-      const finalQuantity = Math.min(Math.max(newQuantity, 1), maxQuantity);
-      setHasReachedMax((prevState) => ({
-        ...prevState,
-        [id]: finalQuantity === maxQuantity && maxQuantity !== 1,
-      }));
-      return {
-        ...prev,
-        [id]: finalQuantity,
-      };
-    });
+  const saveCart = (fullCart: ProductData[]) => {
+    storage.setJson(STORAGE_KEYS.CART, fullCart);
+    const visibleCart = sfSellerPubkey
+      ? fullCart.filter((product) => product.pubkey === sfSellerPubkey)
+      : fullCart;
+    setProducts(visibleCart);
+    setExcludedItemCount(fullCart.length - visibleCart.length);
+  };
+
+  const handleListingsChanged = (updates: CartListingUpdate[]) => {
+    setListingUpdates(updates);
+    setCartUpdateMessage(
+      "A listing in your cart changed. Review the updates before paying."
+    );
+    setIsBeingPaid(false);
+  };
+
+  const handleReviewListingUpdates = () => {
+    try {
+      const storedCart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
+      const refreshed = refreshCartListings(
+        storedCart,
+        listingUpdates,
+        quantities
+      );
+      saveCart(refreshed.products);
+      setQuantities(refreshed.quantities);
+      setListingReview(refreshed.needsReview);
+      setListingUpdates([]);
+      setIsRepricingCart(true);
+      setCartUpdateMessage(
+        refreshed.needsReview.size
+          ? "Check the items marked below before continuing."
+          : "Cart updated. Review the new details before paying."
+      );
+    } catch {
+      setCartUpdateMessage("Could not update your cart. Please try again.");
+    }
   };
 
   const handleRemoveFromCart = (productId: string) => {
     const cartContent = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
     if (cartContent.length > 0) {
-      const updatedCart = cartContent.filter(
-        (obj: ProductData) => obj.id !== productId
+      saveCart(cartContent.filter((product) => product.id !== productId));
+      const remainingUpdates = listingUpdates.filter(
+        (update) => update.productId !== productId
       );
-      setProducts(updatedCart);
-      storage.setJson(STORAGE_KEYS.CART, updatedCart);
+      if (remainingUpdates.length !== listingUpdates.length) {
+        setListingUpdates(remainingUpdates);
+        if (!remainingUpdates.length) setCartUpdateMessage("");
+      }
+      if (listingReview.has(productId)) {
+        const remainingReview = new Map(listingReview);
+        remainingReview.delete(productId);
+        setListingReview(remainingReview);
+        if (!remainingReview.size) setCartUpdateMessage("");
+      }
     }
+  };
+
+  const renderListingReview = (productId: string) => {
+    const review = listingReview.get(productId);
+    return (
+      review && (
+        <p className="mt-2 text-sm">
+          {review.message}{" "}
+          <Link href={review.href} className="underline">
+            View updated listing
+          </Link>
+        </p>
+      )
+    );
   };
 
   const handleApplyDiscount = async (pubkey: string) => {
@@ -575,7 +699,7 @@ export default function Component() {
   const convertShippingToSats = async (
     product: ProductData
   ): Promise<number> => {
-    const shippingCost = product.shippingCost ? product.shippingCost : 0;
+    const shippingCost = getCartUnitShippingCost(product);
     if (
       product.currency.toLowerCase() === "sats" ||
       product.currency.toLowerCase() === "sat"
@@ -618,9 +742,21 @@ export default function Component() {
             <div className="rounded-lg border-2 border-yellow-400 bg-yellow-50 p-3 text-sm text-yellow-800 dark:border-yellow-600 dark:bg-yellow-900/20 dark:text-yellow-200">
               {excludedItemCount} item(s) from other sellers are not shown
               because you are checking out from a storefront. Visit your{" "}
-              <Link href="/cart" className="font-bold underline">
+              <a
+                href="/cart"
+                className="font-bold underline"
+                onClick={() => {
+                  for (const key of [
+                    STORAGE_KEYS.SF_SELLER_PUBKEY,
+                    STORAGE_KEYS.SF_SHOP_SLUG,
+                  ]) {
+                    storage.removeSessionItem(key);
+                    storage.removeItem(key);
+                  }
+                }}
+              >
                 full cart
-              </Link>{" "}
+              </a>{" "}
               to see all items.
             </div>
           </div>
@@ -633,6 +769,16 @@ export default function Component() {
                   Shopping Cart
                 </h1>
               </div>
+              {cartUpdateMessage && (
+                <div className="mb-6 space-y-2 rounded-lg border border-yellow-500 p-4">
+                  <p role="status">{cartUpdateMessage}</p>
+                  {listingUpdates.length > 0 && (
+                    <Button onClick={handleReviewListingUpdates}>
+                      Review listing updates
+                    </Button>
+                  )}
+                </div>
+              )}
               {products.length > 0 ? (
                 <>
                   <div className="space-y-6">
@@ -686,42 +832,23 @@ export default function Component() {
                                       Bundle: {product.selectedBulkOption} units
                                     </p>
                                   )}
-                                  {product.quantity && (
-                                    <div className="mt-2">
-                                      <p className="mb-2 text-sm text-green-600">
-                                        {product.quantity} in stock
-                                      </p>
-                                      <QuantitySelector
-                                        value={quantities[product.id] || 1}
-                                        onDecrease={() =>
-                                          handleQuantityChange(
-                                            product.id,
-                                            (quantities[product.id] || 1) - 1
-                                          )
-                                        }
-                                        onIncrease={() =>
-                                          handleQuantityChange(
-                                            product.id,
-                                            (quantities[product.id] || 1) + 1
-                                          )
-                                        }
-                                        onChange={(newVal) =>
-                                          handleQuantityChange(
-                                            product.id,
-                                            newVal
-                                          )
-                                        }
-                                        min={1}
-                                        max={parseInt(String(product.quantity))}
-                                      />
-                                      {hasReachedMax[product.id] && (
-                                        <p className="mt-1 text-xs text-red-500">
-                                          Maximum quantity reached
-                                        </p>
-                                      )}
-                                    </div>
+                                  {product.selectedSize && (
+                                    <p className="text-sm">
+                                      Size {product.selectedSize}
+                                    </p>
                                   )}
+                                  <QuantitySelector
+                                    product={product}
+                                    value={quantities[product.id] || 1}
+                                    onChange={(quantity) =>
+                                      setQuantities((previous) => ({
+                                        ...previous,
+                                        [product.id]: quantity,
+                                      }))
+                                    }
+                                  />
                                   {renderP2pkCartBadge(product.pubkey)}
+                                  {renderListingReview(product.id)}
                                 </div>
                               </div>
                               <div className="mt-4 flex md:mt-0 md:items-center">
@@ -800,16 +927,14 @@ export default function Component() {
                             )}
                           </div>
                           {(() => {
-                            const shopProfile =
-                              shopContext.shopData.get(sellerPubkey);
-                            const threshold =
-                              shopProfile?.content?.freeShippingThreshold;
-                            const thresholdCurrency =
-                              shopProfile?.content?.freeShippingCurrency ||
-                              "USD";
-                            if (!threshold || threshold <= 0) return null;
-                            const sellerSubtotal =
-                              getSellerSubtotalInCurrency(sellerPubkey);
+                            const freeShippingStatus =
+                              sellerFreeShippingStatus[sellerPubkey];
+                            if (!freeShippingStatus) return null;
+                            const {
+                              threshold,
+                              currency: thresholdCurrency,
+                              sellerSubtotal,
+                            } = freeShippingStatus;
                             const progress = Math.min(
                               (sellerSubtotal / threshold) * 100,
                               100
@@ -818,7 +943,7 @@ export default function Component() {
                               threshold - sellerSubtotal,
                               0
                             );
-                            const isFreeShipping = sellerSubtotal >= threshold;
+                            const isFreeShipping = freeShippingStatus.qualifies;
                             const sellerName = getSellerName(sellerPubkey);
                             return (
                               <div className="bg-light-fg dark:bg-dark-fg rounded-lg border border-gray-300 p-4 shadow-sm dark:border-gray-700">
@@ -887,6 +1012,11 @@ export default function Component() {
                     <Button
                       className={SHOPSTRBUTTONCLASSNAMES}
                       onClick={toggleCheckout}
+                      isDisabled={
+                        isRepricingCart ||
+                        listingUpdates.length > 0 ||
+                        listingReview.size > 0
+                      }
                       size="lg"
                     >
                       Proceed To Checkout
@@ -932,7 +1062,9 @@ export default function Component() {
                   appliedDiscounts={appliedDiscounts}
                   discountCodes={discountCodes}
                   shopProfiles={shopContext.shopData}
+                  freeShippingThresholdsInSats={freeShippingThresholdsInSats}
                   onBackToCart={toggleCheckout}
+                  onListingsChanged={handleListingsChanged}
                   setInvoiceIsPaid={setInvoiceIsPaid}
                   setInvoiceGenerationFailed={setInvoiceGenerationFailed}
                   setCashuPaymentSent={setCashuPaymentSent}

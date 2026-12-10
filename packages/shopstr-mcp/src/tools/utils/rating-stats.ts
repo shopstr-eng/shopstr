@@ -46,15 +46,44 @@ export function calculateReputationStats(reviews: readonly ReviewResponse[]): {
     negativeReviewCount,
     trustLevel: determineTrustLevel(averageScore, numericScores.length),
     formula:
-      "Scores use kind 31555 rating tags, deduplicated to one review per unique reviewer pubkey per target. Each rating value is clamped to the 0..1 range; when a thumb rating is present it contributes 50% of the overall score and the remaining ratings split the other 50% (or 100% when thumb is absent). Reviewer pubkeys are freely creatable and not linked to verified purchases, and reviews are replaceable events that may have been edited after initial publication; no edit history is exposed.",
+      "Scores use kind 31555 rating tags, deduplicated to one review per unique reviewer pubkey per target; seller-wide summaries count each reviewer pubkey at most once per seller product and once for the seller itself. Each rating value is clamped to the 0..1 range. Reviews from Shopstr's old form (exactly thumb, value, quality, delivery and communication, each 0 or 1) count an unticked 0 as not rated. When a thumb rating is present it contributes 50% of the overall score and the remaining ratings split the other 50% (or 100% when thumb is absent). Reviewer pubkeys are freely creatable and not linked to verified purchases, and reviews are replaceable events that may have been edited after initial publication; no edit history is exposed.",
   };
 }
 
+// The old Shopstr review form always sent exactly these five categories, each
+// 0 or 1, and an unticked "Good X" box became a 0. Such a 0 means "not rated",
+// not "bad". The same rule as isLegacyFormReview in the Shopstr app
+// (utils/parsers/review-parser-functions.ts), so scores here match the site.
+export const LEGACY_FORM_CATEGORIES = [
+  "thumb",
+  "value",
+  "quality",
+  "delivery",
+  "communication",
+] as const;
+
+export function isLegacyFormReview(
+  entries: readonly (readonly [string, number])[]
+): boolean {
+  const ratings = new Map(entries);
+  return (
+    ratings.size === LEGACY_FORM_CATEGORIES.length &&
+    LEGACY_FORM_CATEGORIES.every(
+      (key) => ratings.get(key) === 0 || ratings.get(key) === 1
+    )
+  );
+}
+
 export function scoreReview(review: ReviewResponse): ReviewScore {
-  const entries = Object.entries(review.ratings)
+  const validEntries = Object.entries(review.ratings)
     .filter(([, value]) => Number.isFinite(value))
     .map(([key, value]) => [key, clamp01(value)] as const);
-  if (entries.length === 0) return { score: null, ratings: {} };
+  if (validEntries.length === 0) return { score: null, ratings: {} };
+
+  // The thumb is always kept.
+  const entries = isLegacyFormReview(validEntries)
+    ? validEntries.filter(([key, value]) => key === "thumb" || value !== 0)
+    : validEntries;
 
   const ratings = Object.fromEntries(entries);
   const thumb = ratings.thumb;

@@ -1,5 +1,9 @@
 "use client";
 
+import { hodlDisplayStatus } from "@/utils/lightning/hodl-fulfillment";
+import { updateHodlOrderFulfillment } from "@/utils/lightning/hodl-order-client";
+
+import { useHodlOrders } from "@/utils/hooks/use-hodl-orders";
 import { useEffect, useState, useContext, useRef } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { nip19 } from "nostr-tools";
@@ -13,19 +17,15 @@ import {
   Button,
 } from "@heroui/react";
 import {
-  HandThumbUpIcon,
-  HandThumbDownIcon,
-} from "@heroicons/react/24/outline";
-import {
   ChatsContext,
   ProductContext,
   ReviewsContext,
 } from "../../utils/context/context";
-import { NostrMessageEvent } from "../../utils/types/types";
+import type { NostrEvent, NostrMessageEvent } from "../../utils/types/types";
 import ShopstrSpinner from "../utility-components/shopstr-spinner";
-import FailureModal from "../utility-components/failure-modal";
 import { ProfileWithDropdown } from "@/components/utility-components/profile/profile-dropdown";
 import ClaimButton from "@/components/utility-components/claim-button";
+import HodlOrderActions from "@/components/hodl/hodl-order-actions";
 import DisplayProductModal from "@/components/display-product-modal";
 import AddressChangeModal from "@/components/utility-components/address-change-modal";
 import { getStoredBuyerP2pkEscrowRecords } from "@/utils/cashu/p2pk-escrow-records";
@@ -36,15 +36,20 @@ import {
   buildOrderGroupingKey,
   getOrderConsolidationKey,
   getOrderStatusLookupKeys,
+  readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
+  RETURN_REQUEST_LABELS,
+  RETURN_REQUEST_SUBJECT,
+  type OrderReturnRequest,
+  type ReturnRequestType,
 } from "@/utils/messages/order-message-utils";
 import { generateKeys } from "@/utils/nostr/key-utilities";
-import { publishReviewEvent } from "@/utils/nostr/nostr-helper-functions";
 import {
   constructGiftWrappedEvent,
   constructMessageSeal,
   constructMessageGiftWrap,
+  createGiftWrapEvent,
   sendGiftWrappedMessageEvent,
 } from "@/utils/nostr/gift-wrap";
 import {
@@ -52,8 +57,14 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
-import { calculateWeightedScore } from "@/utils/parsers/review-parser-functions";
+import { getOwnReviewScore } from "@/utils/parsers/product-reviews";
+import ReviewStars from "@/components/utility-components/review-stars";
+import ReviewFormModal from "./review-form-modal";
 import { createNip98AuthorizationHeader } from "@/utils/nostr/nip98-auth";
+import {
+  MAX_ORDER_ID_LENGTH,
+  MAX_ORDER_IDS_PER_REQUEST,
+} from "@/utils/orders/order-id-list";
 import {
   fetchOrderParticipants,
   type TrustedOrderParticipants,
@@ -95,12 +106,15 @@ interface OrderData {
   buyerPubkey: string;
   productAddress: string;
   amount: number;
+  hasSellerPayout?: boolean;
+  // Used to identify the latest message for status updates.
   timestamp: number;
+  orderCreatedAt: number;
   status: string;
   // Whether `status` came from a message whose sender may set it for the
   // order's trusted participants. Only trusted statuses are persisted.
   statusTrusted: boolean;
-  messageEvent: NostrMessageEvent;
+  messageEvent?: NostrMessageEvent;
   address?: string;
   pickupLocation?: string;
   selectedSize?: string;
@@ -108,6 +122,10 @@ interface OrderData {
   selectedWeight?: string;
   selectedBulkOption?: number;
   paymentToken?: string;
+  hodlPaymentHash?: string;
+  tracking?: string;
+  carrier?: string;
+  eta?: string;
   paymentMethod?: string;
   productTitle?: string;
   quantity?: number;
@@ -124,9 +142,8 @@ interface OrderData {
   isSubscription?: boolean;
   subscriptionFrequency?: string;
   subscriptionId?: string;
-  returnRequestSent?: boolean;
-  hasReturnRequest?: boolean;
-  returnRequestType?: string;
+  hasVerifiedParticipants?: boolean;
+  returnRequest?: OrderReturnRequest;
 }
 
 const OrdersDashboard = ({
@@ -155,6 +172,7 @@ const OrdersDashboard = ({
   const [showShippingModal, setShowShippingModal] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<OrderData | null>(null);
   const [isSendingShipping, setIsSendingShipping] = useState(false);
+  const [fulfillmentError, setFulfillmentError] = useState("");
 
   const randomNpubForSenderRef = useRef<string>("");
   const randomNsecForSenderRef = useRef<string>("");
@@ -163,17 +181,6 @@ const OrdersDashboard = ({
   const failedStatusPersistKeysRef = useRef<Set<string>>(new Set());
 
   const [showReviewModal, setShowReviewModal] = useState(false);
-  const [selectedThumb, setSelectedThumb] = useState<"up" | "down" | null>(
-    null
-  );
-  const [reviewOptions, setReviewOptions] = useState<Map<string, number>>(
-    new Map([
-      ["value", 0],
-      ["quality", 0],
-      ["delivery", 0],
-      ["communication", 0],
-    ])
-  );
 
   const [displayCurrency, setDisplayCurrency] = useState<"sats" | "USD">(
     "sats"
@@ -190,14 +197,18 @@ const OrdersDashboard = ({
   const [showReturnRequestModal, setShowReturnRequestModal] = useState(false);
   const [returnRequestOrder, setReturnRequestOrder] =
     useState<OrderData | null>(null);
-  const [returnRequestType, setReturnRequestType] = useState<
-    "return" | "refund" | "exchange"
-  >("return");
+  const [returnRequestType, setReturnRequestType] =
+    useState<ReturnRequestType>("return");
   const [returnRequestMessage, setReturnRequestMessage] = useState("");
+  const [returnRequestError, setReturnRequestError] = useState("");
   const [isSendingReturnRequest, setIsSendingReturnRequest] = useState(false);
-
-  const [showFailureModal, setShowFailureModal] = useState(false);
-  const [failureText, setFailureText] = useState("");
+  const [returnRequestSentToSeller, setReturnRequestSentToSeller] =
+    useState(false);
+  const returnRequestDeliveryRef = useRef<{
+    rumor: NostrMessageEvent;
+    sellerWrap: NostrEvent;
+    buyerWrap: NostrEvent;
+  } | null>(null);
 
   const {
     signer,
@@ -205,6 +216,10 @@ const OrdersDashboard = ({
     npub: userNPub,
   } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
+  const { orders: savedHodlOrders, error: hodlOrdersError } = useHodlOrders(
+    signer,
+    userPubkey
+  );
   const reviewsContext = useContext(ReviewsContext);
 
   const {
@@ -216,16 +231,6 @@ const OrdersDashboard = ({
       "Delivery Time": "",
       "Shipping Carrier": "",
       "Tracking Number": "",
-    },
-  });
-
-  const {
-    handleSubmit: handleReviewSubmit,
-    control: reviewControl,
-    reset: reviewReset,
-  } = useForm({
-    defaultValues: {
-      comment: "",
     },
   });
 
@@ -317,7 +322,7 @@ const OrdersDashboard = ({
       if (!chatsContext || chatsContext.isLoading) return;
 
       const orderIdSet = new Set<string>();
-      for (const entry of chatsContext.chatsMap) {
+      for (const entry of chatsContext?.chatsMap ?? []) {
         const chat = entry[1] as NostrMessageEvent[];
         for (const messageEvent of chat) {
           const tagsMap = new Map(
@@ -340,29 +345,47 @@ const OrdersDashboard = ({
         }
       }
 
-      if (orderIdSet.size > 0 && signer) {
-        try {
-          const body = JSON.stringify({ orderIds: Array.from(orderIdSet) });
-          const authHeader = await createNip98AuthorizationHeader(
-            signer,
-            `${window.location.origin}/api/db/get-order-statuses`,
-            "POST",
-            body
-          );
-          const response = await fetch("/api/db/get-order-statuses", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: authHeader,
-            },
-            body,
-          });
-          if (response.ok) {
-            const data = await response.json();
-            setCachedStatuses(data.statuses || {});
+      // Statuses are saved under order and message ids only. The lookup keys
+      // also include a local grouping key, whose NUL separator the database
+      // rejects, and one rejected id fails the whole request.
+      const orderIds = Array.from(orderIdSet).filter(
+        (id) => !id.includes("\0") && id.length <= MAX_ORDER_ID_LENGTH
+      );
+
+      if (orderIds.length > 0 && signer) {
+        const url = `${window.location.origin}/api/db/get-order-statuses`;
+        const loaded: Record<string, string> = {};
+
+        for (let i = 0; i < orderIds.length; i += MAX_ORDER_IDS_PER_REQUEST) {
+          try {
+            const body = JSON.stringify({
+              orderIds: orderIds.slice(i, i + MAX_ORDER_IDS_PER_REQUEST),
+            });
+            const authHeader = await createNip98AuthorizationHeader(
+              signer,
+              url,
+              "POST",
+              body
+            );
+            const response = await fetch("/api/db/get-order-statuses", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: authHeader,
+              },
+              body,
+            });
+            if (response.ok) {
+              const data = await response.json();
+              Object.assign(loaded, data.statuses);
+            }
+          } catch (err) {
+            console.error("Failed to load cached statuses:", err);
           }
-        } catch (err) {
-          console.error("Failed to load cached statuses:", err);
+        }
+
+        if (Object.keys(loaded).length > 0) {
+          setCachedStatuses((previous) => ({ ...previous, ...loaded }));
         }
       }
     }
@@ -378,6 +401,14 @@ const OrdersDashboard = ({
       for (const entry of chatsContext.chatsMap) {
         const chat = entry[1] as NostrMessageEvent[];
         for (const messageEvent of chat) {
+          if (
+            messageEvent.tags.some(
+              ([key, value]) =>
+                key === "subject" && value === RETURN_REQUEST_SUBJECT
+            )
+          ) {
+            continue;
+          }
           const orderTag = messageEvent.tags.find(
             (tag) => tag[0] === "order"
           )?.[1];
@@ -397,13 +428,15 @@ const OrdersDashboard = ({
 
   useEffect(() => {
     async function loadOrders() {
-      if (!chatsContext || chatsContext.isLoading) {
+      if (
+        (!chatsContext || chatsContext.isLoading) &&
+        savedHodlOrders.length === 0
+      )
         return;
-      }
 
       const ordersList: OrderData[] = [];
 
-      for (const entry of chatsContext.chatsMap) {
+      for (const entry of chatsContext?.chatsMap ?? []) {
         const chat = entry[1] as NostrMessageEvent[];
 
         for (const messageEvent of chat) {
@@ -432,8 +465,7 @@ const OrdersDashboard = ({
             const productAddress =
               tagsMap.get("a") || (itemTag ? itemTag[1] : "") || "";
             const quantity = itemTag && itemTag[2] ? parseInt(itemTag[2]) : 1;
-            const amountStr = tagsMap.get("amount") || "0";
-            const amount = parseFloat(amountStr);
+            const amountTag = tagsMap.get("amount") ?? "";
             // Status, buyer and seller come from the server's trusted
             // participant record, never from tags the sender wrote. Without
             // one, the message is shown but does not change the status.
@@ -498,6 +530,16 @@ const OrdersDashboard = ({
             if (paymentType === "ecash") {
               paymentToken = paymentProofValue || paymentReference;
             }
+            // Hold-invoice escrow carries no token — the sats sit in the
+            // invoice. The payment hash is the whole handle on the order, and
+            // it reaches both parties on this tag.
+            let hodlPaymentHash: string | undefined;
+            if (
+              paymentType === "hodl" &&
+              /^[0-9a-f]{64}$/i.test(paymentReference)
+            ) {
+              hodlPaymentHash = paymentReference.toLowerCase();
+            }
             const paymentTag = paymentType || "";
             const paymentProof = paymentProofValue;
 
@@ -528,21 +570,43 @@ const OrdersDashboard = ({
                 productPrice = productData?.price || 0;
               }
             }
-            const finalAmount = amount > 0 ? amount : productPrice * quantity;
+            // Seller payment messages carry sats. Other order messages can
+            // carry an amount in the listing's currency.
+            const isSellerPayment =
+              isSale &&
+              subject === "order-payment" &&
+              (paymentType === "ecash" || paymentType === "lightning") &&
+              Boolean(paymentReference) &&
+              messageEvent.tags.find((tag) => tag[0] === "p")?.[1] ===
+                merchantPubkey;
+            const amount = isSellerPayment
+              ? Number(amountTag)
+              : parseFloat(amountTag);
+            const hasSellerPayout =
+              isSellerPayment &&
+              /^[0-9]+$/.test(amountTag) &&
+              Number.isSafeInteger(amount) &&
+              amount > 0;
+            const hasAmount = isSellerPayment
+              ? hasSellerPayout
+              : Number.isFinite(amount) && amount > 0;
 
             const paymentMethod = resolveExplicitPaymentMethod(paymentType);
 
             ordersList.push({
               orderId,
+              orderCreatedAt: messageEvent.created_at,
               orderTag: orderTag || undefined,
               orderGroupKey,
               statusLookupKeys,
               buyerPubkey,
               productAddress,
-              amount: finalAmount,
+              amount: hasAmount ? amount : productPrice * quantity,
+              hasSellerPayout,
               timestamp: messageEvent.created_at,
               status,
               statusTrusted: trustedStatus !== null,
+              hasVerifiedParticipants: participants !== undefined,
               messageEvent,
               address,
               pickupLocation,
@@ -551,6 +615,7 @@ const OrdersDashboard = ({
               selectedWeight,
               selectedBulkOption,
               paymentToken,
+              hodlPaymentHash,
               paymentMethod,
               productTitle,
               quantity,
@@ -558,7 +623,7 @@ const OrdersDashboard = ({
               paymentProof,
               subject,
               isSale,
-              currency: productCurrency,
+              currency: hasSellerPayout ? "sats" : productCurrency,
               donationAmount,
               donationPercentage,
               sellerPubkey: merchantPubkey || undefined,
@@ -629,6 +694,11 @@ const OrdersDashboard = ({
           const mergedStatusLookupKeys = Array.from(
             new Set([...existing.statusLookupKeys, ...order.statusLookupKeys])
           );
+          const amountSource =
+            order.hasSellerPayout ||
+            (!existing.hasSellerPayout && order.amount > 0)
+              ? order
+              : existing;
 
           consolidatedOrdersMap.set(consolidationKey, {
             ...existing,
@@ -645,6 +715,7 @@ const OrdersDashboard = ({
             selectedBulkOption:
               order.selectedBulkOption || existing.selectedBulkOption,
             paymentToken: order.paymentToken || existing.paymentToken,
+            hodlPaymentHash: order.hodlPaymentHash || existing.hodlPaymentHash,
             paymentMethod:
               order.paymentMethod !== "Not specified"
                 ? order.paymentMethod
@@ -655,7 +726,9 @@ const OrdersDashboard = ({
                 : existing.productTitle,
             productAddress: order.productAddress || existing.productAddress,
             quantity: order.quantity || existing.quantity,
-            amount: order.amount || existing.amount,
+            amount: amountSource.amount,
+            currency: amountSource.currency,
+            hasSellerPayout: amountSource.hasSellerPayout,
             timestamp: Math.max(order.timestamp, existing.timestamp),
             subject:
               order.subject === "order-receipt"
@@ -667,8 +740,11 @@ const OrdersDashboard = ({
               order.timestamp > existing.timestamp
                 ? order.messageEvent
                 : existing.messageEvent,
+            orderCreatedAt: Math.min(
+              order.orderCreatedAt,
+              existing.orderCreatedAt
+            ),
             isSale: order.isSale ?? existing.isSale,
-            currency: order.currency || existing.currency,
             donationAmount: order.donationAmount ?? existing.donationAmount,
             donationPercentage:
               order.donationPercentage ?? existing.donationPercentage,
@@ -685,7 +761,58 @@ const OrdersDashboard = ({
         }
       }
 
-      const consolidatedOrders = Array.from(consolidatedOrdersMap.values());
+      // Bind HODL display data to the snapshot that was priced and saved before payment.
+      // A relay message alone cannot prove an invoice belongs to the claimed product.
+      const savedHashes = new Set(
+        savedHodlOrders.map((order) => order.paymentHash)
+      );
+      const consolidatedOrders = Array.from(
+        consolidatedOrdersMap.values()
+      ).filter(
+        (order) =>
+          !order.hodlPaymentHash || !savedHashes.has(order.hodlPaymentHash)
+      );
+      for (const saved of savedHodlOrders) {
+        const details = saved.details;
+        consolidatedOrders.push({
+          orderId: saved.paymentHash,
+          orderTag: saved.paymentHash,
+          orderGroupKey: saved.paymentHash,
+          statusLookupKeys: [saved.paymentHash],
+          buyerPubkey: saved.buyerPubkey,
+          sellerPubkey: saved.sellerPubkey,
+          productAddress: details?.productAddress ?? "",
+          productTitle: details?.productTitle ?? "Lightning escrow order",
+          amount: saved.amountSats,
+          quantity: details?.quantity ?? 1,
+          currency: "sats",
+          timestamp: saved.createdAt,
+          orderCreatedAt: saved.createdAt,
+          status: hodlDisplayStatus(saved.status, saved.fulfillmentStatus),
+          // HODL status comes from the server-side escrow record, not a
+          // relay message, so it is never re-persisted from this dashboard.
+          statusTrusted: false,
+          hasVerifiedParticipants: true,
+          tracking: saved.fulfillmentUpdates?.tracking,
+          carrier: saved.fulfillmentUpdates?.carrier,
+          eta: saved.fulfillmentUpdates?.eta,
+          hodlPaymentHash: saved.paymentHash,
+          paymentMethod: "hodl",
+          isSale: saved.sellerPubkey === userPubkey,
+          selectedSize: details?.selectedSize,
+          selectedVolume: details?.selectedVolume,
+          selectedWeight: details?.selectedWeight,
+          selectedBulkOption: details?.selectedBulkOption,
+          address: [
+            saved.fulfillmentUpdates?.address ?? details?.fulfillment?.address,
+            details?.fulfillment?.contact,
+            details?.fulfillment?.additionalInfo,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          pickupLocation: details?.fulfillment?.pickupLocation,
+        });
+      }
       const localEscrowRecords = await getStoredBuyerP2pkEscrowRecords(signer);
       for (const escrowRecord of localEscrowRecords) {
         const order = consolidatedOrders.find(
@@ -699,36 +826,32 @@ const OrdersDashboard = ({
           }
         }
       }
-      consolidatedOrders.sort((a, b) => b.timestamp - a.timestamp);
+      consolidatedOrders.sort((a, b) => b.orderCreatedAt - a.orderCreatedAt);
 
-      const returnRequestOrderIds = new Set<string>();
-      const returnRequestTypes = new Map<string, string>();
-      for (const entry of chatsContext.chatsMap) {
+      const ordersById = new Map(
+        consolidatedOrders.map((order) => [order.orderId, order])
+      );
+      for (const entry of chatsContext?.chatsMap ?? []) {
         const chat = entry[1] as NostrMessageEvent[];
         for (const messageEvent of chat) {
-          const tagsMap = new Map(
-            messageEvent.tags
-              .filter((tag): tag is [string, string] => tag.length === 2)
-              .map(([k, v]) => [k, v])
-          );
-          const subject = tagsMap.get("subject");
-          if (subject === "return-request") {
-            const orderId = tagsMap.get("order") || "";
-            if (orderId) {
-              returnRequestOrderIds.add(orderId);
-              const reqType = tagsMap.get("status") || "return";
-              returnRequestTypes.set(orderId, reqType);
-            }
+          const request = readReturnRequest(messageEvent);
+          if (!request) continue;
+          const order = ordersById.get(request.orderId);
+          if (
+            !order?.hasVerifiedParticipants ||
+            request.event.pubkey !== order.buyerPubkey ||
+            request.sellerPubkey !== order.sellerPubkey
+          ) {
+            continue;
           }
-        }
-      }
-      for (const order of consolidatedOrders) {
-        if (returnRequestOrderIds.has(order.orderId)) {
-          order.hasReturnRequest = true;
-          order.returnRequestType =
-            returnRequestTypes.get(order.orderId) || "return";
-          if (!order.isSale) {
-            order.returnRequestSent = true;
+          const current = order.returnRequest?.event;
+          if (
+            !current ||
+            request.event.created_at > current.created_at ||
+            (request.event.created_at === current.created_at &&
+              request.event.id < current.id)
+          ) {
+            order.returnRequest = request;
           }
         }
       }
@@ -756,7 +879,9 @@ const OrdersDashboard = ({
           userPubkey &&
           order.statusTrusted &&
           orderParticipants &&
-          canActorSetOrderStatus(userPubkey, orderParticipants, order.status)
+          canActorSetOrderStatus(userPubkey, orderParticipants, order.status) &&
+          order.messageEvent &&
+          !order.hodlPaymentHash
         ) {
           const statusPersistKey = `${order.orderId}:${
             order.messageEvent?.id ?? ""
@@ -776,7 +901,8 @@ const OrdersDashboard = ({
             const body = JSON.stringify({
               orderId: order.orderId,
               status: order.status,
-              messageId: order.messageEvent?.id,
+              messageId:
+                order.messageEvent?.wrappedEventId || order.messageEvent?.id,
             });
             createNip98AuthorizationHeader(
               signer!,
@@ -815,7 +941,10 @@ const OrdersDashboard = ({
     cachedStatuses,
     trustedParticipants,
     signer,
+    savedHodlOrders,
     userPubkey,
+    sellerOnly,
+    buyerOnly,
   ]);
 
   const convertToSats = (amount: number, currency: string): number => {
@@ -879,27 +1008,26 @@ const OrdersDashboard = ({
   };
 
   const getChartData = () => {
-    const valueByDate: { [key: string]: number } = {};
+    const valueByDate = new Map<number, number>();
 
     orders.forEach((order) => {
-      const date = new Date(order.timestamp * 1000).toLocaleDateString();
+      const date = new Date(order.orderCreatedAt * 1000);
+      const day = date.setHours(0, 0, 0, 0);
       const convertedAmount = getConvertedAmount(
         order.amount,
         order.currency || "sats"
       );
-      valueByDate[date] = (valueByDate[date] || 0) + convertedAmount;
+      valueByDate.set(day, (valueByDate.get(day) ?? 0) + convertedAmount);
     });
 
-    const sortedDates = Object.keys(valueByDate).sort(
-      (a, b) => new Date(a).getTime() - new Date(b).getTime()
-    );
+    const sortedDates = [...valueByDate.keys()].sort((a, b) => a - b);
 
     return {
-      labels: sortedDates,
+      labels: sortedDates.map((day) => new Date(day).toLocaleDateString()),
       datasets: [
         {
           label: displayCurrency === "sats" ? "Satoshi Value" : "USD Value",
-          data: sortedDates.map((date) => valueByDate[date]),
+          data: sortedDates.map((day) => valueByDate.get(day) ?? 0),
           borderColor: "rgb(147, 51, 234)",
           backgroundColor: "rgba(147, 51, 234, 0.5)",
           tension: 0.3,
@@ -955,6 +1083,7 @@ const OrdersDashboard = ({
   const handleOpenShippingModal = (order: OrderData) => {
     setSelectedOrder(order);
     shippingReset();
+    setFulfillmentError("");
     setShowShippingModal(true);
   };
 
@@ -968,6 +1097,7 @@ const OrdersDashboard = ({
     if (!selectedOrder || !signer || !nostr) return;
 
     setIsSendingShipping(true);
+    setFulfillmentError("");
 
     try {
       const decodedRandomPubkeyForSender = nip19.decode(
@@ -983,9 +1113,15 @@ const OrdersDashboard = ({
         randomNsecForReceiverRef.current
       );
 
-      const daysToAdd = parseInt(data["Delivery Time"]!);
+      const deliveryDelay = Number(data["Delivery Time"]);
+      if (!Number.isFinite(deliveryDelay) || deliveryDelay < 0)
+        throw new Error("Delivery estimate must be zero or more.");
       const currentTimestamp = Math.floor(Date.now() / 1000);
-      const futureTimestamp = currentTimestamp + daysToAdd * 24 * 60 * 60;
+      const futureTimestamp =
+        currentTimestamp +
+        Math.round(
+          deliveryDelay * (selectedOrder.hodlPaymentHash ? 60 : 24 * 60 * 60)
+        );
 
       const humanReadableDate = new Date(
         futureTimestamp * 1000
@@ -998,6 +1134,33 @@ const OrdersDashboard = ({
 
       const shippingCarrier = data["Shipping Carrier"];
       const trackingNumber = data["Tracking Number"];
+      if (selectedOrder.hodlPaymentHash) {
+        await updateHodlOrderFulfillment(
+          signer,
+          selectedOrder.hodlPaymentHash,
+          {
+            status: "shipped",
+            tracking: trackingNumber,
+            carrier: shippingCarrier,
+            eta: String(futureTimestamp),
+          }
+        );
+        setOrders((previous) =>
+          previous.map((order) =>
+            order.orderId === selectedOrder.orderId
+              ? {
+                  ...order,
+                  status: "shipped",
+                  tracking: trackingNumber,
+                  carrier: shippingCarrier,
+                  eta: String(futureTimestamp),
+                }
+              : order
+          )
+        );
+        handleCloseShippingModal();
+        return;
+      }
       const message =
         "Your order from " +
         userNPub +
@@ -1056,6 +1219,9 @@ const OrdersDashboard = ({
       const body = JSON.stringify({
         orderId: selectedOrder.orderId,
         status: "shipped",
+        messageId:
+          selectedOrder.messageEvent?.wrappedEventId ||
+          selectedOrder.messageEvent?.id,
       });
       const authHeader = await createNip98AuthorizationHeader(
         signer,
@@ -1077,7 +1243,11 @@ const OrdersDashboard = ({
 
       handleCloseShippingModal();
     } catch (error) {
-      console.error("Error sending shipping info:", error);
+      setFulfillmentError(
+        error instanceof Error
+          ? error.message
+          : "Shipping update failed. Please retry."
+      );
     } finally {
       setIsSendingShipping(false);
     }
@@ -1085,99 +1255,31 @@ const OrdersDashboard = ({
 
   const handleOpenReviewModal = (order: OrderData) => {
     setSelectedOrder(order);
-    setSelectedThumb(null);
-    setReviewOptions(
-      new Map([
-        ["value", 0],
-        ["quality", 0],
-        ["delivery", 0],
-        ["communication", 0],
-      ])
-    );
-    reviewReset();
     setShowReviewModal(true);
   };
 
   const handleCloseReviewModal = () => {
     setShowReviewModal(false);
     setSelectedOrder(null);
-    setSelectedThumb(null);
-    reviewReset();
   };
 
-  const onReviewSubmit = async (data: { [x: string]: string }) => {
-    if (!selectedOrder || !signer || !nostr || !selectedThumb) return;
-
-    try {
-      const productAddress = selectedOrder.productAddress;
-      if (!productAddress || !productAddress.includes(":")) {
-        console.error("Invalid product address for review");
-        return;
-      }
-
-      const addressParts = productAddress.split(":");
-      if (addressParts.length < 3) {
-        console.error("Malformed product address for review");
-        return;
-      }
-
-      const merchantPubkey = addressParts[1];
-      const dTag = addressParts[2];
-
-      if (!merchantPubkey || !dTag) {
-        console.error("Missing merchant pubkey or dTag for review");
-        return;
-      }
-
-      // Prevent sellers from reviewing their own products
-      if (merchantPubkey === userPubkey) {
-        console.error("Sellers cannot review their own products");
-        return;
-      }
-
-      const eventTags = [
-        ["d", `a:${productAddress}`],
-        ["rating", (selectedThumb === "up" ? 1 : 0).toString(), "thumb"],
-      ];
-      reviewOptions.forEach((value, key) => {
-        eventTags.push(["rating", value.toString(), key]);
-      });
-      const productReviewsData = new Map<string, string[][]>();
-      productReviewsData.set(userPubkey!, eventTags);
-      await publishReviewEvent(nostr, signer, data.comment!, eventTags);
-      reviewsContext.updateProductReviewsData(
-        merchantPubkey,
-        dTag,
-        productReviewsData
-      );
-      const merchantScoresMap = reviewsContext.merchantReviewsData;
-      if (!merchantScoresMap.has(merchantPubkey)) {
-        merchantScoresMap.set(merchantPubkey, []);
-      }
-      merchantScoresMap
-        .get(merchantPubkey)!
-        .push(calculateWeightedScore(eventTags));
-      reviewsContext.updateMerchantReviewsData(
-        merchantPubkey,
-        merchantScoresMap.get(merchantPubkey) || [
-          calculateWeightedScore(eventTags),
-        ]
-      );
-
-      const rating = calculateWeightedScore(eventTags);
-      setOrders((prevOrders) =>
-        prevOrders.map((order) =>
-          order.orderId === selectedOrder.orderId
-            ? { ...order, reviewRating: rating }
-            : order
-        )
-      );
-
-      handleCloseReviewModal();
-    } catch (error) {
-      console.error("Error submitting review:", error);
-    }
+  const handleReviewPublished = (orderId: string, score: number) => {
+    setOrders((prevOrders) =>
+      prevOrders.map((order) =>
+        order.orderId === orderId ? { ...order, reviewRating: score } : order
+      )
+    );
   };
+
+  // The buyer's own rating of the order's product: the one just posted, or
+  // their saved review, so it still shows after a reload.
+  const getOrderReviewScore = (order: OrderData) =>
+    order.reviewRating ??
+    getOwnReviewScore(
+      reviewsContext.productReviewsData,
+      order.productAddress,
+      userPubkey
+    );
 
   const canShowReviewButton = (order: OrderData) => {
     if (!order.productAddress || !order.productAddress.includes(":")) {
@@ -1202,12 +1304,15 @@ const OrdersDashboard = ({
   };
 
   const canShowReturnButton = (order: OrderData) => {
-    if (order.isSale) return false;
-    if (order.returnRequestSent) return false;
-    if (!order.productAddress || !order.productAddress.includes(":"))
+    if (
+      order.isSale ||
+      !order.hasVerifiedParticipants ||
+      order.buyerPubkey !== userPubkey ||
+      order.returnRequest ||
+      !order.productAddress.includes(":")
+    ) {
       return false;
-    const merchantPubkey = order.productAddress.split(":")[1];
-    if (merchantPubkey && merchantPubkey === userPubkey) return false;
+    }
     return (
       order.status === "completed" ||
       order.status === "shipped" ||
@@ -1218,7 +1323,7 @@ const OrdersDashboard = ({
   };
 
   const getDefaultReturnMessage = (
-    type: "return" | "refund" | "exchange",
+    type: ReturnRequestType,
     productTitle?: string
   ) => {
     const product = productTitle || "the product";
@@ -1244,113 +1349,84 @@ const OrdersDashboard = ({
   const handleCloseReturnRequestModal = () => {
     setShowReturnRequestModal(false);
     setReturnRequestOrder(null);
-    setReturnRequestType("return");
-    setReturnRequestMessage("");
+    setReturnRequestError("");
+    setReturnRequestSentToSeller(false);
+    returnRequestDeliveryRef.current = null;
   };
 
-  const handleReturnRequestTypeChange = (
-    type: "return" | "refund" | "exchange"
-  ) => {
+  const handleReturnRequestTypeChange = (type: ReturnRequestType) => {
     setReturnRequestType(type);
     setReturnRequestMessage(
       getDefaultReturnMessage(type, returnRequestOrder?.productTitle)
     );
+    returnRequestDeliveryRef.current = null;
   };
 
   const handleSubmitReturnRequest = async () => {
+    const message = returnRequestMessage.trim();
+    const sellerPubkey = returnRequestOrder?.sellerPubkey;
     if (
-      !returnRequestOrder ||
+      !returnRequestOrder?.hasVerifiedParticipants ||
+      !userPubkey ||
+      returnRequestOrder.buyerPubkey !== userPubkey ||
+      !sellerPubkey ||
       !signer ||
       !nostr ||
-      !returnRequestMessage.trim()
+      !message ||
+      isSendingReturnRequest
     )
       return;
 
     setIsSendingReturnRequest(true);
+    setReturnRequestError("");
+    let sentToSeller = returnRequestSentToSeller;
 
     try {
-      const decodedRandomPubkeyForSender = nip19.decode(
-        randomNpubForSenderRef.current
-      );
-      const decodedRandomPrivkeyForSender = nip19.decode(
-        randomNsecForSenderRef.current
-      );
-      const decodedRandomPubkeyForReceiver = nip19.decode(
-        randomNpubForReceiverRef.current
-      );
-      const decodedRandomPrivkeyForReceiver = nip19.decode(
-        randomNsecForReceiverRef.current
-      );
-
-      const sellerPubkey =
-        returnRequestOrder.sellerPubkey ||
-        returnRequestOrder.productAddress.split(":")[1];
-
-      if (!sellerPubkey) {
-        setFailureText("Could not determine seller for this order.");
-        setShowFailureModal(true);
-        return;
+      if (!returnRequestDeliveryRef.current) {
+        const rumor = await constructGiftWrappedEvent(
+          userPubkey,
+          sellerPubkey,
+          message,
+          RETURN_REQUEST_SUBJECT,
+          {
+            isOrder: true,
+            orderId: returnRequestOrder.orderId,
+            status: returnRequestType,
+          }
+        );
+        const payload = JSON.stringify(rumor);
+        const sellerWrap = await createGiftWrapEvent(payload, sellerPubkey, {
+          signer,
+        });
+        const buyerWrap = await createGiftWrapEvent(payload, userPubkey, {
+          signer,
+        });
+        returnRequestDeliveryRef.current = {
+          rumor: { ...rumor, sig: "", read: true },
+          sellerWrap,
+          buyerWrap,
+        };
       }
-
-      const typeLabel =
-        returnRequestType === "return"
-          ? "Return"
-          : returnRequestType === "refund"
-            ? "Refund"
-            : "Exchange";
-
-      const message = `${typeLabel} Request for order #${returnRequestOrder.orderId.slice(
-        0,
-        8
-      )}\nProduct: ${
-        returnRequestOrder.productTitle || "Unknown Product"
-      }\n\n${returnRequestMessage}`;
-
-      const giftWrappedMessageEvent = await constructGiftWrappedEvent(
-        decodedRandomPubkeyForSender.data as string,
-        sellerPubkey,
-        message,
-        "return-request",
-        {
-          productAddress: returnRequestOrder.productAddress,
-          type: 4,
-          isOrder: true,
-          orderId: returnRequestOrder.orderId,
-          buyerPubkey: userPubkey,
-          status: returnRequestType,
-        }
-      );
-
-      const sealedEvent = await constructMessageSeal(
-        signer,
-        giftWrappedMessageEvent,
-        decodedRandomPubkeyForSender.data as string,
-        sellerPubkey,
-        decodedRandomPrivkeyForSender.data as Uint8Array
-      );
-
-      const giftWrappedEvent = await constructMessageGiftWrap(
-        sealedEvent,
-        decodedRandomPubkeyForReceiver.data as string,
-        decodedRandomPrivkeyForReceiver.data as Uint8Array,
-        sellerPubkey
-      );
-
-      await sendGiftWrappedMessageEvent(nostr, giftWrappedEvent, signer);
-
-      setOrders((prevOrders) =>
-        prevOrders.map((order) =>
-          order.orderId === returnRequestOrder.orderId
-            ? { ...order, returnRequestSent: true, returnRequestType }
-            : order
-        )
-      );
-
+      const { rumor, sellerWrap, buyerWrap } = returnRequestDeliveryRef.current;
+      if (!sentToSeller) {
+        await sendGiftWrappedMessageEvent(nostr, sellerWrap, signer, {
+          requireRelayDelivery: true,
+        });
+        sentToSeller = true;
+        setReturnRequestSentToSeller(true);
+        chatsContext?.addNewlyCreatedMessageEvent(rumor, true);
+      }
+      await sendGiftWrappedMessageEvent(nostr, buyerWrap, signer, {
+        requireRelayDelivery: true,
+      });
       handleCloseReturnRequestModal();
     } catch (error) {
       console.error("Error sending return request:", error);
-      setFailureText("Failed to send return request. Please try again.");
-      setShowFailureModal(true);
+      setReturnRequestError(
+        sentToSeller
+          ? "Request sent. Your copy could not be saved. Please retry."
+          : "Delivery could not be confirmed. Please retry."
+      );
     } finally {
       setIsSendingReturnRequest(false);
     }
@@ -1358,6 +1434,7 @@ const OrdersDashboard = ({
 
   const handleOpenAddressChangeModal = (order: OrderData) => {
     setAddressChangeOrder(order);
+    setFulfillmentError("");
     setShowAddressChangeModal(true);
   };
 
@@ -1367,11 +1444,29 @@ const OrdersDashboard = ({
   };
 
   const onAddressChangeSubmit = async (newAddress: string) => {
-    if (!addressChangeOrder || !signer || !nostr) return;
+    if (!addressChangeOrder || !signer || !nostr) return false;
 
     setIsSendingAddressChange(true);
+    setFulfillmentError("");
 
     try {
+      if (addressChangeOrder.hodlPaymentHash) {
+        await updateHodlOrderFulfillment(
+          signer,
+          addressChangeOrder.hodlPaymentHash,
+          { address: newAddress }
+        );
+        setOrders((previous) =>
+          previous.map((order) =>
+            order.orderId === addressChangeOrder.orderId
+              ? { ...order, address: newAddress }
+              : order
+          )
+        );
+        handleCloseAddressChangeModal();
+        return true;
+      }
+
       const decodedRandomPubkeyForSender = nip19.decode(
         randomNpubForSenderRef.current
       );
@@ -1437,14 +1532,20 @@ const OrdersDashboard = ({
       );
 
       handleCloseAddressChangeModal();
+      return true;
     } catch (error) {
-      console.error("Error sending address change:", error);
+      setFulfillmentError(
+        error instanceof Error
+          ? error.message
+          : "Address update failed. Please retry."
+      );
+      return false;
     } finally {
       setIsSendingAddressChange(false);
     }
   };
 
-  if (isLoading || !chatsContext || chatsContext.isLoading) {
+  if (isLoading && !hodlOrdersError) {
     return (
       <div className="flex h-[66vh] items-center justify-center">
         <ShopstrSpinner />
@@ -1455,6 +1556,11 @@ const OrdersDashboard = ({
   return (
     <div className="bg-light-bg dark:bg-dark-bg max-w-[98vw] min-w-0 px-4 py-4 sm:py-6">
       <div className="mx-auto w-full max-w-full min-w-0">
+        {hodlOrdersError && (
+          <p role="alert" className="mb-4 text-red-500">
+            {hodlOrdersError}
+          </p>
+        )}
         <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <h1 className="text-light-text dark:text-dark-text text-3xl font-bold">
             {sellerOnly
@@ -1619,9 +1725,10 @@ const OrdersDashboard = ({
                   </tr>
                 ) : (
                   orders.map((order) => {
-                    const isNewOrder = chatsContext.newOrderIds.has(
-                      order.messageEvent.id
-                    );
+                    const isNewOrder =
+                      order.messageEvent &&
+                      chatsContext?.newOrderIds.has(order.messageEvent.id);
+                    const reviewScore = getOrderReviewScore(order);
                     return (
                       <tr
                         key={order.orderId}
@@ -1634,10 +1741,22 @@ const OrdersDashboard = ({
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           <div className="flex flex-col gap-1">
                             <span>{order.orderId.substring(0, 8)}...</span>
-                            {order.reviewRating !== undefined ? (
-                              <span className="text-shopstr-purple-light dark:text-shopstr-yellow-light text-xs underline">
-                                Rating: {order.reviewRating.toFixed(1)}
-                              </span>
+                            {reviewScore !== undefined ? (
+                              <div className="flex items-center gap-1">
+                                <ReviewStars
+                                  stars={reviewScore * 5}
+                                  label={`Your rating: ${(
+                                    reviewScore * 5
+                                  ).toFixed(1)} out of 5 stars`}
+                                  className="text-sm"
+                                />
+                                <span
+                                  aria-hidden="true"
+                                  className="text-light-text dark:text-dark-text text-xs font-medium"
+                                >
+                                  {(reviewScore * 5).toFixed(1)}
+                                </span>
+                              </div>
                             ) : canShowReviewButton(order) ? (
                               <button
                                 onClick={() => handleOpenReviewModal(order)}
@@ -1646,9 +1765,14 @@ const OrdersDashboard = ({
                                 Leave Review
                               </button>
                             ) : null}
-                            {order.returnRequestSent && !order.isSale ? (
+                            {order.returnRequest && !order.isSale ? (
                               <span className="text-xs text-orange-500">
-                                Return Requested
+                                {
+                                  RETURN_REQUEST_LABELS[
+                                    order.returnRequest.type
+                                  ]
+                                }{" "}
+                                Requested
                               </span>
                             ) : canShowReturnButton(order) ? (
                               <button
@@ -1725,30 +1849,37 @@ const OrdersDashboard = ({
                             >
                               {order.status}
                             </span>
-                            {order.isSale && order.status === "pending" && (
-                              <button
-                                onClick={() => handleOpenShippingModal(order)}
-                                className="text-shopstr-purple-light hover:text-shopstr-purple dark:text-shopstr-yellow-light dark:hover:text-shopstr-yellow cursor-pointer text-left text-xs underline"
-                              >
-                                Send Shipping Update
-                              </button>
-                            )}
-                            {order.hasReturnRequest && order.isSale && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700 dark:bg-orange-900 dark:text-orange-300">
-                                {(order.returnRequestType || "return")
-                                  .charAt(0)
-                                  .toUpperCase() +
-                                  (order.returnRequestType || "return").slice(
-                                    1
-                                  )}{" "}
-                                Request
-                              </span>
+                            {order.isSale &&
+                              (order.hodlPaymentHash
+                                ? order.status === "confirmed"
+                                : order.status === "pending") && (
+                                <button
+                                  onClick={() => handleOpenShippingModal(order)}
+                                  className="text-shopstr-purple-light hover:text-shopstr-purple dark:text-shopstr-yellow-light dark:hover:text-shopstr-yellow cursor-pointer text-left text-xs underline"
+                                >
+                                  Send Shipping Update
+                                </button>
+                              )}
+                            {order.returnRequest && order.isSale && (
+                              <details>
+                                <summary className="cursor-pointer rounded bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700 dark:bg-orange-900 dark:text-orange-300">
+                                  {
+                                    RETURN_REQUEST_LABELS[
+                                      order.returnRequest.type
+                                    ]
+                                  }{" "}
+                                  Request
+                                </summary>
+                                <p className="mt-1 max-w-sm text-xs wrap-break-word whitespace-pre-wrap">
+                                  {order.returnRequest.event.content}
+                                </p>
+                              </details>
                             )}
                           </div>
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {new Date(
-                            order.timestamp * 1000
+                            order.orderCreatedAt * 1000
                           ).toLocaleDateString()}
                         </td>
                         <td className="text-light-text dark:text-dark-text max-w-xs px-4 py-4 text-sm">
@@ -1759,16 +1890,21 @@ const OrdersDashboard = ({
                             >
                               {order.address || "N/A"}
                             </div>
-                            {order.address && !order.isSale && (
-                              <button
-                                onClick={() =>
-                                  handleOpenAddressChangeModal(order)
-                                }
-                                className="text-shopstr-purple-light hover:text-shopstr-purple dark:text-shopstr-yellow-light dark:hover:text-shopstr-yellow cursor-pointer text-left text-xs underline"
-                              >
-                                Change Address
-                              </button>
-                            )}
+                            {order.address &&
+                              !order.isSale &&
+                              (!order.hodlPaymentHash ||
+                                ["pending", "confirmed"].includes(
+                                  order.status
+                                )) && (
+                                <button
+                                  onClick={() =>
+                                    handleOpenAddressChangeModal(order)
+                                  }
+                                  className="text-shopstr-purple-light hover:text-shopstr-purple dark:text-shopstr-yellow-light dark:hover:text-shopstr-yellow cursor-pointer text-left text-xs underline"
+                                >
+                                  Change Address
+                                </button>
+                              )}
                           </div>
                         </td>
                         <td className="text-light-text dark:text-dark-text max-w-xs px-4 py-4 text-sm">
@@ -1796,9 +1932,19 @@ const OrdersDashboard = ({
                           })()}
                         </td>
                         <td className="px-4 py-4 text-sm">
-                          {order.paymentToken &&
-                          (order.subject !== "order-receipt" ||
-                            order.hasP2pkEscrowRecord) ? (
+                          {order.hodlPaymentHash ? (
+                            <HodlOrderActions
+                              paymentHash={order.hodlPaymentHash}
+                              isSale={!!order.isSale}
+                              shipment={
+                                order.tracking
+                                  ? `${order.carrier ?? ""}: ${order.tracking}`
+                                  : undefined
+                              }
+                            />
+                          ) : order.paymentToken &&
+                            (order.subject !== "order-receipt" ||
+                              order.hasP2pkEscrowRecord) ? (
                             <ClaimButton
                               token={order.paymentToken}
                               orderId={order.orderId}
@@ -1839,7 +1985,7 @@ const OrdersDashboard = ({
                             ? displayCurrency === "sats"
                               ? `${getConvertedAmount(
                                   order.donationAmount,
-                                  order.currency || "sats"
+                                  "sats"
                                 ).toLocaleString()} sats${
                                   order.donationPercentage !== undefined
                                     ? ` (${order.donationPercentage}%)`
@@ -1847,7 +1993,7 @@ const OrdersDashboard = ({
                                 }`
                               : `$${getConvertedAmount(
                                   order.donationAmount,
-                                  order.currency || "sats"
+                                  "sats"
                                 ).toLocaleString(undefined, {
                                   minimumFractionDigits: 2,
                                   maximumFractionDigits: 2,
@@ -1894,6 +2040,11 @@ const OrdersDashboard = ({
             Enter Shipping Details
           </ModalHeader>
           <form onSubmit={handleShippingSubmit(onShippingSubmit)}>
+            {fulfillmentError && (
+              <p role="alert" className="px-6 text-red-500">
+                {fulfillmentError}
+              </p>
+            )}
             <ModalBody>
               <Controller
                 name="Delivery Time"
@@ -1912,8 +2063,14 @@ const OrdersDashboard = ({
                   return (
                     <Input
                       autoFocus
-                      label="Expected Delivery Time (days)"
-                      placeholder="e.g. 3"
+                      label={
+                        selectedOrder?.hodlPaymentHash
+                          ? "Expected Delivery Time (minutes)"
+                          : "Expected Delivery Time (days)"
+                      }
+                      placeholder={
+                        selectedOrder?.hodlPaymentHash ? "e.g. 30" : "e.g. 3"
+                      }
                       variant="bordered"
                       isInvalid={isErrored}
                       errorMessage={errorMessage}
@@ -2007,162 +2164,22 @@ const OrdersDashboard = ({
           </form>
         </ModalContent>
       </Modal>
-      <Modal
-        backdrop="blur"
+      <ReviewFormModal
         isOpen={showReviewModal}
         onClose={handleCloseReviewModal}
-        classNames={{
-          body: "py-6",
-          backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
-          header: "border-b-[1px] border-[#292f46]",
-          footer: "border-t-[1px] border-[#292f46]",
-          closeButton: "hover:bg-black/5 active:bg-white/10",
+        productAddress={selectedOrder?.productAddress ?? ""}
+        onPublished={(score) => {
+          if (selectedOrder)
+            handleReviewPublished(selectedOrder.orderId, score);
         }}
-        scrollBehavior={"outside"}
-        size="2xl"
-      >
-        <ModalContent>
-          <ModalHeader className="text-light-text dark:text-dark-text flex flex-col gap-1">
-            Leave a Review
-          </ModalHeader>
-          <form onSubmit={handleReviewSubmit(onReviewSubmit)}>
-            <ModalBody>
-              <div className="mb-4 flex items-center justify-center gap-16">
-                <div className="flex items-center gap-3">
-                  <span className="text-light-text dark:text-dark-text">
-                    Good Overall
-                  </span>
-                  <HandThumbUpIcon
-                    className={`h-12 w-12 cursor-pointer rounded-lg border-2 p-2 transition-colors ${
-                      selectedThumb === "up"
-                        ? "border-green-500 text-green-500"
-                        : "border-light-text text-light-text dark:border-dark-text dark:text-dark-text hover:border-green-500 hover:text-green-500"
-                    }`}
-                    onClick={() => setSelectedThumb("up")}
-                  />
-                </div>
-                <div className="flex items-center gap-3">
-                  <HandThumbDownIcon
-                    className={`h-12 w-12 cursor-pointer rounded-lg border-2 p-2 transition-colors ${
-                      selectedThumb === "down"
-                        ? "border-red-500 text-red-500"
-                        : "border-light-text text-light-text dark:border-dark-text dark:text-dark-text hover:border-red-500 hover:text-red-500"
-                    }`}
-                    onClick={() => setSelectedThumb("down")}
-                  />
-                  <span className="text-light-text dark:text-dark-text">
-                    Bad Overall
-                  </span>
-                </div>
-              </div>
-
-              <div className="mb-4 flex flex-col gap-3">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={reviewOptions.get("value") === 1}
-                    onChange={(e) =>
-                      setReviewOptions((prev) => {
-                        const newMap = new Map(prev);
-                        newMap.set("value", e.target.checked ? 1 : 0);
-                        return newMap;
-                      })
-                    }
-                  />
-                  <span className="text-light-text dark:text-dark-text">
-                    Good Value
-                  </span>
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={reviewOptions.get("quality") === 1}
-                    onChange={(e) =>
-                      setReviewOptions((prev) => {
-                        const newMap = new Map(prev);
-                        newMap.set("quality", e.target.checked ? 1 : 0);
-                        return newMap;
-                      })
-                    }
-                  />
-                  <span className="text-light-text dark:text-dark-text">
-                    Good Quality
-                  </span>
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={reviewOptions.get("delivery") === 1}
-                    onChange={(e) =>
-                      setReviewOptions((prev) => {
-                        const newMap = new Map(prev);
-                        newMap.set("delivery", e.target.checked ? 1 : 0);
-                        return newMap;
-                      })
-                    }
-                  />
-                  <span className="text-light-text dark:text-dark-text">
-                    Quick Delivery
-                  </span>
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={reviewOptions.get("communication") === 1}
-                    onChange={(e) =>
-                      setReviewOptions((prev) => {
-                        const newMap = new Map(prev);
-                        newMap.set("communication", e.target.checked ? 1 : 0);
-                        return newMap;
-                      })
-                    }
-                  />
-                  <span className="text-light-text dark:text-dark-text">
-                    Good Communication
-                  </span>
-                </label>
-              </div>
-
-              <Controller
-                name="comment"
-                control={reviewControl}
-                rules={{ required: "A comment is required." }}
-                render={({ field, fieldState: { error } }) => (
-                  <div>
-                    <textarea
-                      {...field}
-                      className="border-light-fg bg-light-bg text-light-text dark:border-dark-fg dark:bg-dark-bg dark:text-dark-text w-full rounded-md border-2 p-2"
-                      rows={4}
-                      placeholder="Write your review comment here..."
-                    />
-                    {error && <p className="text-red-500">{error.message}</p>}
-                  </div>
-                )}
-              />
-            </ModalBody>
-            <ModalFooter>
-              <Button
-                color="danger"
-                variant="light"
-                onClick={handleCloseReviewModal}
-              >
-                Cancel
-              </Button>
-              <Button
-                className={SHOPSTRBUTTONCLASSNAMES}
-                type="submit"
-                isDisabled={!selectedThumb}
-              >
-                Leave Review
-              </Button>
-            </ModalFooter>
-          </form>
-        </ModalContent>
-      </Modal>
+      />
       <Modal
         backdrop="blur"
         isOpen={showReturnRequestModal}
         onClose={handleCloseReturnRequestModal}
+        hideCloseButton={isSendingReturnRequest}
+        isDismissable={!isSendingReturnRequest}
+        isKeyboardDismissDisabled={isSendingReturnRequest}
         classNames={{
           body: "py-6",
           backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
@@ -2179,6 +2196,7 @@ const OrdersDashboard = ({
           </ModalHeader>
           <ModalBody>
             <div className="flex flex-col gap-4">
+              {returnRequestError && <p role="alert">{returnRequestError}</p>}
               <div>
                 <p className="text-light-text dark:text-dark-text mb-1 text-sm font-semibold">
                   Order: {returnRequestOrder?.orderId?.substring(0, 8)}...
@@ -2196,24 +2214,35 @@ const OrdersDashboard = ({
                     <button
                       key={type}
                       onClick={() => handleReturnRequestTypeChange(type)}
+                      disabled={
+                        isSendingReturnRequest || returnRequestSentToSeller
+                      }
                       className={`rounded-lg border px-3 py-1.5 text-sm font-semibold transition-colors ${
                         returnRequestType === type
                           ? "border-shopstr-purple bg-shopstr-purple/10 text-shopstr-purple dark:border-shopstr-yellow dark:bg-shopstr-yellow/10 dark:text-shopstr-yellow"
                           : "hover:border-shopstr-purple border-gray-300 bg-transparent text-gray-600 dark:border-gray-600 dark:text-gray-400"
                       }`}
                     >
-                      {type.charAt(0).toUpperCase() + type.slice(1)}
+                      {RETURN_REQUEST_LABELS[type]}
                     </button>
                   ))}
                 </div>
               </div>
               <div>
-                <label className="text-light-text dark:text-dark-text mb-2 block text-sm font-semibold">
+                <label
+                  htmlFor="return-request-message"
+                  className="text-light-text dark:text-dark-text mb-2 block text-sm font-semibold"
+                >
                   Message to Seller
                 </label>
                 <textarea
+                  id="return-request-message"
                   value={returnRequestMessage}
-                  onChange={(e) => setReturnRequestMessage(e.target.value)}
+                  onChange={(e) => {
+                    setReturnRequestMessage(e.target.value);
+                    returnRequestDeliveryRef.current = null;
+                  }}
+                  disabled={isSendingReturnRequest || returnRequestSentToSeller}
                   rows={5}
                   className="bg-light-bg text-light-text focus:border-shopstr-purple dark:bg-dark-bg dark:text-dark-text dark:focus:border-shopstr-yellow w-full rounded-md border border-gray-300 p-3 text-sm focus:outline-none dark:border-gray-600"
                   placeholder="Describe the reason for your request..."
@@ -2225,9 +2254,10 @@ const OrdersDashboard = ({
             <Button
               color="danger"
               variant="light"
+              isDisabled={isSendingReturnRequest}
               onClick={handleCloseReturnRequestModal}
             >
-              Cancel
+              {returnRequestSentToSeller ? "Close" : "Cancel"}
             </Button>
             <Button
               className={SHOPSTRBUTTONCLASSNAMES}
@@ -2237,7 +2267,7 @@ const OrdersDashboard = ({
                 isSendingReturnRequest || !returnRequestMessage.trim()
               }
             >
-              Submit Request
+              {returnRequestSentToSeller ? "Save My Copy" : "Submit Request"}
             </Button>
           </ModalFooter>
         </ModalContent>
@@ -2250,14 +2280,7 @@ const OrdersDashboard = ({
         orderId={addressChangeOrder?.orderId}
         productTitle={addressChangeOrder?.productTitle}
         currentAddress={addressChangeOrder?.address}
-      />
-      <FailureModal
-        bodyText={failureText}
-        isOpen={showFailureModal}
-        onClose={() => {
-          setShowFailureModal(false);
-          setFailureText("");
-        }}
+        error={fulfillmentError}
       />
     </div>
   );

@@ -31,6 +31,7 @@ import {
 import { safeMeltProofs } from "@/utils/cashu/melt-retry-service";
 import { safeSwap } from "@/utils/cashu/swap-retry-service";
 import { sumProofAmounts } from "@/utils/cashu/proof-amount";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 import { formatWithCommas } from "../utility-components/display-monetary-info";
 import { CashuWalletContext } from "../../utils/context/context";
 import {
@@ -39,6 +40,15 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { NostrNIP46Signer } from "@/utils/nostr/signers/nostr-nip46-signer";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { recordPendingWalletMelt } from "@/utils/payments/pending-wallet-melts";
+
+// Invoices are case-insensitive and are often shown in uppercase or with a
+// "lightning:" prefix, for example when copied from a QR code.
+const normalizeInvoice = (invoice: string) =>
+  invoice
+    .trim()
+    .replace(/^lightning:/i, "")
+    .toLowerCase();
 
 const PayButton = () => {
   const [showPayModal, setShowPayModal] = useState(false);
@@ -72,12 +82,13 @@ const PayButton = () => {
   };
 
   const onPaySubmit = async (data: { [x: string]: string }) => {
-    const invoiceString = data["invoice"];
-    await handlePay(invoiceString!);
+    const invoiceString = normalizeInvoice(data["invoice"]!);
+    await handlePay(invoiceString);
   };
 
-  const calculateFee = async (invoice: string) => {
+  const calculateFee = async (input: string) => {
     setFeeReserveAmount("");
+    const invoice = normalizeInvoice(input);
     if (invoice && /^lnbc/.test(invoice)) {
       const mint = new CashuMint(mints[0]!);
       const wallet = new CashuWallet(mint);
@@ -110,6 +121,8 @@ const PayButton = () => {
       const meltQuote = await wallet.createMeltQuoteBolt11(invoiceString);
       const meltQuoteTotal =
         meltQuote.amount.toNumber() + meltQuote.fee_reserve.toNumber();
+      const ownerPubkey = await signer!.getPubKey();
+      if (!ownerPubkey) throw new Error("Signer returned no pubkey");
       const swapOutcome = await safeSwap(
         wallet,
         meltQuoteTotal,
@@ -123,6 +136,13 @@ const PayButton = () => {
         );
       }
       const { keep, send } = swapOutcome;
+      // Inputs for this mint are spent at the mint after a successful swap.
+      // Keep proofs for other mints/keysets; never leave the spent inputs in
+      // local storage after this point.
+      const proofsOutsideMint = tokens.filter(
+        (p: Proof) =>
+          !mintKeySetIds.some((keyset: MintKeyset) => keyset.id === p.id)
+      ) as Proof[];
       const deletedEventIds = [
         ...new Set([
           ...walletContext.proofEvents
@@ -152,8 +172,20 @@ const PayButton = () => {
       ];
       const meltOutcome = await safeMeltProofs(wallet, meltQuote, send);
       if (meltOutcome.status === "unpaid") {
-        // Mint never accepted the melt; original `send` proofs are unspent.
-        // Restore them to local storage and bail out.
+        // Mint never accepted the melt; swap outputs are still unspent.
+        // Persist keep+send over the spent inputs so a later prune cannot
+        // wipe the wallet down to empty (#700).
+        const restoredProofs = [...proofsOutsideMint, ...keep, ...send];
+        storage.setJson(STORAGE_KEYS.TOKENS, restoredProofs);
+        await publishProofEvent(
+          nostr!,
+          signer!,
+          mints[0]!,
+          [...keep, ...send],
+          "in",
+          sumProofAmounts([...keep, ...send]).toString(),
+          deletedEventIds
+        );
         throw new Error(
           meltOutcome.errorMessage ?? "Melt failed; payment not sent"
         );
@@ -162,16 +194,38 @@ const PayButton = () => {
         meltOutcome.status === "pending" ||
         meltOutcome.status === "unknown"
       ) {
-        // Mint may or may not pay. Quarantine the spent proofs locally
-        // (remove from balance) and surface an actionable error.
-        const remainingProofsAfterMelt = tokens.filter(
-          (p: Proof) =>
-            !mintKeySetIds?.some(
-              (keysetId: MintKeyset) => keysetId.id === p.id
-            ) || !send.some((s) => s.secret === p.secret)
-        ) as Proof[];
-        const quarantineProofArray = [...remainingProofsAfterMelt, ...keep];
-        storage.setJson(STORAGE_KEYS.TOKENS, quarantineProofArray);
+        // Keep change is spendable; quarantine `send` until the quote
+        // resolves. Persist the quarantined proofs before recording the
+        // pending melt so a storage failure cannot lose the proof of funds.
+        storage.setJson(STORAGE_KEYS.TOKENS, [
+          ...proofsOutsideMint,
+          ...keep,
+          ...send,
+        ]);
+        recordPendingWalletMelt({
+          meltQuoteId: meltOutcome.meltQuote.quote,
+          mintUrl: mints[0]!,
+          invoice: invoiceString,
+          ownerPubkey,
+          status: meltOutcome.status,
+          recoverableProofs: keep,
+          quarantinedProofs: send,
+          errorMessage: meltOutcome.errorMessage ?? "Melt outcome ambiguous",
+        });
+        // Once the pending melt record is durable, remove quarantined proofs
+        // from the spendable token set while retaining them in the record.
+        storage.setJson(STORAGE_KEYS.TOKENS, [...proofsOutsideMint, ...keep]);
+        if (keep.length > 0) {
+          await publishProofEvent(
+            nostr!,
+            signer!,
+            mints[0]!,
+            keep,
+            "in",
+            sumProofAmounts(keep).toString(),
+            deletedEventIds
+          );
+        }
         throw new Error(meltOutcome.errorMessage ?? "Melt outcome ambiguous");
       }
       const changeProofs = [...keep, ...meltOutcome.changeProofs];
@@ -194,7 +248,7 @@ const PayButton = () => {
       const transactionAmount = filteredTokenAmount - changeAmount;
       storage.setJson(STORAGE_KEYS.HISTORY, [
         {
-          type: 4,
+          type: TRANSACTION_TYPES.LIGHTNING_PAY,
           amount: transactionAmount,
           date: Math.floor(Date.now() / 1000),
         },
@@ -257,7 +311,7 @@ const PayButton = () => {
                   required: "A Lightning invoice is required.",
                   validate: (value) => {
                     return (
-                      /^lnbc/.test(value) ||
+                      /^lnbc/.test(normalizeInvoice(value)) ||
                       "The lightning invoice must start with 'lnbc'."
                     );
                   },

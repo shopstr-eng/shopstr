@@ -1,0 +1,59 @@
+/**
+ * @jest-environment node
+ */
+import { NextRequest } from "next/server";
+import { proxy } from "@/proxy";
+
+function run(host: string, path = "/") {
+  return proxy(new NextRequest(`http://${host}${path}`, { headers: { host } }));
+}
+
+function rewriteTarget(response: Response) {
+  return response.headers.get("x-middleware-rewrite");
+}
+
+describe("proxy host routing", () => {
+  it("rewrites a Shopstr subdomain to the shop page", () => {
+    const target = rewriteTarget(run("farm.shopstr.market", "/items"));
+    expect(target).toContain("/shop/farm/items");
+  });
+
+  it("redirects www to the bare domain", () => {
+    const response = run("www.shopstr.market", "/x");
+    expect(response.status).toBe(301);
+    expect(response.headers.get("location")).toContain("//shopstr.market/");
+  });
+
+  it("sends a custom domain to the custom domain page", () => {
+    const target = rewriteTarget(
+      run("shop.example.com", "/shop/farm/return-policy")
+    );
+    const url = new URL(target!);
+    expect(url.pathname).toBe("/shop/_custom-domain");
+    expect(url.searchParams.get("domain")).toBe("shop.example.com");
+    expect(url.searchParams.get("path")).toBe("/shop/farm/return-policy");
+  });
+
+  it("treats a custom domain that merely contains the Shopstr name as a custom domain", () => {
+    const target = rewriteTarget(run("myshopstr.market"));
+    expect(target).toContain("/shop/_custom-domain");
+    expect(target).toContain("domain=myshopstr.market");
+  });
+
+  it("treats a custom domain that contains replit as a custom domain", () => {
+    const target = rewriteTarget(run("replitfans.com"));
+    expect(target).toContain("/shop/_custom-domain");
+  });
+
+  it.each(["localhost:3000", "127.0.0.1:5000", "abc.picard.replit.dev"])(
+    "leaves the dev host %s alone",
+    (host) => {
+      expect(rewriteTarget(run(host))).toBeNull();
+    }
+  );
+
+  it("blocks other API routes on a custom domain", async () => {
+    const response = run("shop.example.com", "/api/db/fetch-messages");
+    expect(response.status).toBe(403);
+  });
+});

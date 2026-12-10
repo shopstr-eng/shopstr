@@ -27,6 +27,7 @@ import {
   publishProofEvent,
 } from "@/utils/nostr/nostr-helper-functions";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 import {
   Mint as CashuMint,
   Wallet as CashuWallet,
@@ -154,7 +155,11 @@ const SendButton = () => {
       }
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
       storage.setJson(STORAGE_KEYS.HISTORY, [
-        { type: 2, amount: numSats, date: Math.floor(Date.now() / 1000) },
+        {
+          type: TRANSACTION_TYPES.SEND,
+          amount: numSats,
+          date: Math.floor(Date.now() / 1000),
+        },
         ...history,
       ]);
       await publishProofEvent(

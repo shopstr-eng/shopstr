@@ -95,6 +95,32 @@ describe("ImageCarousel", () => {
     expect(image.className).not.toContain("h-full");
   });
 
+  describe("image loading", () => {
+    it("lazy loads every image by default", () => {
+      render(<ImageCarousel images={["1.jpg", "2.jpg", "3.jpg"]} />);
+      const images = screen.getAllByTestId("next-image");
+      images.forEach((image) => {
+        expect(image).toHaveAttribute("loading", "lazy");
+        expect(image).toHaveAttribute("decoding", "async");
+        expect(image).not.toHaveAttribute("fetchpriority");
+      });
+    });
+
+    it("skips the HeroUI preloader so lazy images can load", () => {
+      render(<ImageCarousel images={["1.jpg"]} />);
+      expect(screen.getByTestId("next-image")).toHaveAttribute("as", "img");
+    });
+
+    it("loads only the first image eagerly when priority is set", () => {
+      render(<ImageCarousel images={["1.jpg", "2.jpg"]} priority />);
+      const [first, second] = screen.getAllByTestId("next-image");
+      expect(first).toHaveAttribute("loading", "eager");
+      expect(first).toHaveAttribute("fetchpriority", "high");
+      expect(second).toHaveAttribute("loading", "lazy");
+      expect(second).not.toHaveAttribute("fetchpriority");
+    });
+  });
+
   it("passes showThumbs prop to the Carousel", () => {
     render(<ImageCarousel images={["image1.jpg"]} showThumbs={true} />);
     const props = JSON.parse(
@@ -115,6 +141,7 @@ describe("ImageCarousel", () => {
       );
       const button = getByRole("button");
       expect(button).toBeInTheDocument();
+      expect(button).toHaveAttribute("aria-label", "prev");
       fireEvent.click(button);
       expect(mockClickHandler).toHaveBeenCalled();
 
@@ -132,6 +159,7 @@ describe("ImageCarousel", () => {
       );
       const button = getByRole("button");
       expect(button).toBeInTheDocument();
+      expect(button).toHaveAttribute("aria-label", "next");
       fireEvent.click(button);
       expect(mockClickHandler).toHaveBeenCalled();
 
@@ -150,13 +178,54 @@ describe("ImageCarousel", () => {
       const indicator = getByRole("button");
       expect(indicator).toBeInTheDocument();
       expect(indicator.className).toContain("bg-blue-500");
+      expect(indicator).toHaveAttribute("aria-current", "true");
+      expect(indicator).toHaveAttribute("aria-label", "Image 1 of 2");
+      expect(indicator).toHaveAttribute("title", "Image 1 of 2");
 
       fireEvent.click(indicator);
-      expect(mockClickHandler).toHaveBeenCalled();
+      expect(mockClickHandler).toHaveBeenCalledTimes(1);
+
+      fireEvent.keyDown(indicator, { key: "Enter" });
+      expect(mockClickHandler).toHaveBeenCalledTimes(2);
+
+      fireEvent.keyDown(indicator, { key: " " });
+      expect(mockClickHandler).toHaveBeenCalledTimes(3);
+
+      fireEvent.keyDown(indicator, { key: "Escape" });
+      expect(mockClickHandler).toHaveBeenCalledTimes(3);
 
       rerender(<>{renderIndicator(mockClickHandler, false, 1, "item")}</>);
       const nonSelectedIndicator = getByRole("button");
       expect(nonSelectedIndicator.className).toContain("bg-gray-300");
+      expect(nonSelectedIndicator).not.toHaveAttribute("aria-current");
+      expect(nonSelectedIndicator).toHaveAttribute(
+        "aria-label",
+        "Image 2 of 2"
+      );
+    });
+
+    it("renderIndicator should include productTitle in accessible labels when provided", () => {
+      render(
+        <ImageCarousel
+          images={["1.jpg", "2.jpg"]}
+          productTitle="Vintage Camera"
+        />
+      );
+      const { renderIndicator } = MockCarousel.mock.calls[0][0];
+      const mockClickHandler = jest.fn();
+
+      const { getByRole } = render(
+        <>{renderIndicator(mockClickHandler, true, 0, "item")}</>
+      );
+      const indicator = getByRole("button");
+      expect(indicator).toHaveAttribute(
+        "aria-label",
+        "Vintage Camera — image 1 of 2"
+      );
+      expect(indicator).toHaveAttribute(
+        "title",
+        "Vintage Camera — image 1 of 2"
+      );
     });
   });
 });

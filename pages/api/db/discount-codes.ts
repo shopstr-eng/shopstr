@@ -29,8 +29,26 @@ export default async function handler(
     try {
       const { code, pubkey, discountPercentage, expiration } = req.body;
 
-      if (!code || !pubkey || !discountPercentage) {
+      if (
+        !code ||
+        !pubkey ||
+        discountPercentage === undefined ||
+        discountPercentage === null
+      ) {
         return res.status(400).json({ error: "Missing required fields" });
+      }
+
+      // Same range as the seller form and the discount_codes CHECK constraint,
+      // so a bad value is a 400 here instead of a database error and a 500.
+      if (
+        typeof discountPercentage !== "number" ||
+        !Number.isFinite(discountPercentage) ||
+        discountPercentage <= 0 ||
+        discountPercentage > 100
+      ) {
+        return res.status(400).json({
+          error: "discountPercentage must be greater than 0 and at most 100",
+        });
       }
 
       const signedEvent = extractSignedEventFromRequest(req);

@@ -40,6 +40,7 @@ import {
   type NIP46SignerCredentials,
 } from "@/utils/nostr/nip46-encryption";
 import { getDefaultRelays, withBlastr } from "./relay-config";
+import { countAcceptingRelays } from "./relay-results";
 export { getDefaultRelays, withBlastr };
 
 export const REPORT_TYPES = [
@@ -128,7 +129,8 @@ export async function PostListing(
   values: ProductFormValues,
   signer: NostrSigner,
   isLoggedIn: boolean,
-  nostr: NostrManager
+  nostr: NostrManager,
+  previousCreatedAt?: number
 ) {
   const { relays } = getLocalStorageData();
 
@@ -139,7 +141,11 @@ export async function PostListing(
 
   const summary = values.find(([key]) => key === "summary")?.[1] || "";
 
-  const created_at = Math.floor(Date.now() / 1000);
+  const now = Math.floor(Date.now() / 1000);
+  const created_at =
+    previousCreatedAt === undefined
+      ? now
+      : Math.max(now, Number(previousCreatedAt) + 1);
   const updatedValues = [...values, ["published_at", String(created_at)]];
 
   const event: EventTemplate = {
@@ -216,7 +222,7 @@ export async function publishReviewEvent(
   signer: NostrSigner,
   content: string,
   eventTags: string[][]
-) {
+): Promise<NostrEvent> {
   try {
     const reviewEvent: EventTemplate = {
       created_at: Math.floor(Date.now() / 1000),
@@ -224,18 +230,9 @@ export async function publishReviewEvent(
       kind: 31555,
       tags: eventTags,
     };
-    const signedEvent = await finalizeAndSendNostrEvent(
-      signer,
-      nostr,
-      reviewEvent
-    );
-
-    // Cache review event to database
-    if (signedEvent) {
-      await cacheEventToDatabase(signedEvent).catch((error) =>
-        console.error("Failed to cache review event to database:", error)
-      );
-    }
+    // Already cached to the DB by finalizeAndSendNostrEvent. Returned so the
+    // caller knows the new review's date and event id.
+    return await finalizeAndSendNostrEvent(signer, nostr, reviewEvent);
   } catch (error) {
     console.error(error);
     throw error;
@@ -576,6 +573,7 @@ export async function publishSpendingHistoryEvent(
 type FinalizeAndSendOptions = {
   waitForRelayPublish?: boolean;
   requireDurableCache?: boolean;
+  additionalRelays?: string[];
 };
 
 async function publishEventWithRetryTracking(
@@ -589,7 +587,10 @@ async function publishEventWithRetryTracking(
       await newPromiseWithTimeout(
         async (resolve, reject) => {
           try {
-            await nostr.publish(signedEvent, relayUrls);
+            const results = await nostr.publish(signedEvent, relayUrls);
+            if (countAcceptingRelays(results) === 0) {
+              throw new Error("No relay accepted the event.");
+            }
             resolve(undefined);
           } catch (err) {
             reject(err as Error);
@@ -632,7 +633,13 @@ export async function finalizeAndSendNostrEvent(
       await cacheEventToDatabase(signedEvent);
     }
 
-    const allWriteRelays = withBlastr([...writeRelays, ...relays]);
+    const allWriteRelays = withBlastr([
+      ...new Set([
+        ...writeRelays,
+        ...relays,
+        ...(options.additionalRelays ?? []),
+      ]),
+    ]);
 
     if (options.waitForRelayPublish === false) {
       void publishEventWithRetryTracking(

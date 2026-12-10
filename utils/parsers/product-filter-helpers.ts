@@ -1,11 +1,39 @@
 import { nip19 } from "nostr-tools";
 import { ProductData } from "./product-parser-functions";
 
+export interface SellerSearchContext {
+  profileData?: Map<
+    string,
+    {
+      content?: { name?: unknown; display_name?: unknown; nip05?: unknown };
+      nip05Verified?: boolean;
+    }
+  >;
+  shopData?: Map<string, { content?: { name?: unknown } }>;
+}
+
+const getSellerSearchFields = (
+  pubkey: string,
+  sellerContext?: SellerSearchContext
+): string[] => {
+  if (!sellerContext) return [];
+  const profile = sellerContext.profileData?.get(pubkey);
+  const content = profile?.content;
+  const shopName = sellerContext.shopData?.get(pubkey)?.content?.name;
+  return [
+    content?.name,
+    content?.display_name,
+    profile?.nip05Verified ? content?.nip05 : undefined,
+    shopName,
+  ].filter((v): v is string => typeof v === "string" && v.length > 0);
+};
+
 const escapeRegExp = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * Checks if a product satisfies the category filter.
+ * Checks if a product satisfies the category filter. A category matches only
+ * as a whole name, ignoring case, so "Art" does not match "Smart".
  * @param productData - The product to check.
  * @param selectedCategories - Set of selected category names.
  * @returns boolean
@@ -15,13 +43,13 @@ export const productSatisfiesCategoryFilter = (
   selectedCategories: Set<string>
 ) => {
   if (selectedCategories.size === 0) return true;
-  return Array.from(selectedCategories).some((selectedCategory) => {
-    const re = new RegExp(escapeRegExp(selectedCategory), "gi");
-    return productData?.categories?.some((category) => {
-      const match = category.match(re);
-      return match && match.length > 0;
-    });
-  });
+  const normalize = (category: string) => category.trim().toLowerCase();
+  const selected = new Set(Array.from(selectedCategories, normalize));
+  return Boolean(
+    productData?.categories?.some((category) =>
+      selected.has(normalize(category))
+    )
+  );
 };
 
 /**
@@ -37,25 +65,34 @@ export const productSatisfiesLocationFilter = (
   return !selectedLocation || productData.location === selectedLocation;
 };
 
+// Only a standalone identifier-shaped query uses NIP-19 lookup. Phrases
+// containing these prefixes should still use ordinary listing search.
+export const getNip19SearchType = (query: string) =>
+  /^(naddr|npub)1[a-z0-9]+$/.exec(query.trim())?.[1];
+
 /**
  * Checks if a product satisfies the search filter.
- * Supports Nip-19 addresses (naddr1, npub1) and text-based search in title/summary.
+ * Supports Nip-19 addresses (naddr1, npub1) and text-based search in title/summary/seller metadata.
  * Also supports numeric price matching.
  * @param productData - The product to check.
  * @param selectedSearch - The search query string.
+ * @param sellerContext - Optional seller profile/shop maps for matching seller names.
  * @returns boolean
  */
 export const productSatisfiesSearchFilter = (
   productData: ProductData,
-  selectedSearch: string
+  selectedSearch: string,
+  sellerContext?: SellerSearchContext
 ) => {
   const normalizedSearch = selectedSearch.trim();
 
   if (!normalizedSearch) return true;
   if (!productData.title) return false;
 
+  const nip19SearchType = getNip19SearchType(normalizedSearch);
+
   // Handle Nip-19 naddr search
-  if (normalizedSearch.includes("naddr1")) {
+  if (nip19SearchType === "naddr") {
     try {
       const parsedNaddr = nip19.decode(normalizedSearch);
       if (parsedNaddr.type === "naddr") {
@@ -71,7 +108,7 @@ export const productSatisfiesSearchFilter = (
   }
 
   // Handle Nip-19 npub search
-  if (normalizedSearch.includes("npub1")) {
+  if (nip19SearchType === "npub") {
     try {
       const parsedNpub = nip19.decode(normalizedSearch);
       if (parsedNpub.type === "npub") {
@@ -94,6 +131,15 @@ export const productSatisfiesSearchFilter = (
     if (productData.summary) {
       const summaryMatch = productData.summary.match(re);
       if (summaryMatch && summaryMatch.length > 0) return true;
+    }
+
+    // Match seller profile/shop metadata
+    if (
+      getSellerSearchFields(productData.pubkey, sellerContext).some((field) =>
+        re.test(field)
+      )
+    ) {
+      return true;
     }
 
     // Match numeric price
@@ -127,12 +173,17 @@ export const productSatisfiesAllFilters = (
     selectedCategories: Set<string>;
     selectedLocation: string;
     selectedSearch: string;
+    sellerContext?: SellerSearchContext;
   }
 ) => {
   return (
     productSatisfiesPriceFilter(productData) &&
     productSatisfiesCategoryFilter(productData, filters.selectedCategories) &&
     productSatisfiesLocationFilter(productData, filters.selectedLocation) &&
-    productSatisfiesSearchFilter(productData, filters.selectedSearch)
+    productSatisfiesSearchFilter(
+      productData,
+      filters.selectedSearch,
+      filters.sellerContext
+    )
   );
 };

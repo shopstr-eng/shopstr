@@ -14,50 +14,44 @@ jest.mock("next/router", () => ({
   useRouter: jest.fn(),
 }));
 
-jest.mock(
-  "@heroui/react",
-  () => ({
-    Modal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    ModalContent: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    ModalHeader: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    ModalBody: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    Dropdown: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    DropdownTrigger: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    DropdownMenu: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    DropdownItem: ({ children }: { children: ReactNode }) => (
-      <div>{children}</div>
-    ),
-    Button: ({
-      children,
-      onPress,
-      onClick,
-      isDisabled,
-    }: {
-      children: ReactNode;
-      onPress?: () => void;
-      onClick?: () => void;
-      isDisabled?: boolean;
-    }) => (
-      <button disabled={isDisabled} onClick={onPress || onClick}>
-        {children}
-      </button>
-    ),
-    useDisclosure: () => ({
-      isOpen: false,
-      onOpen: () => undefined,
-      onClose: () => undefined,
-    }),
+jest.mock("@heroui/react", () => ({
+  Modal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  ModalContent: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  ModalHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  ModalBody: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Dropdown: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DropdownTrigger: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  DropdownMenu: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  DropdownItem: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  Button: ({
+    children,
+    onPress,
+    onClick,
+    isDisabled,
+  }: {
+    children: ReactNode;
+    onPress?: () => void;
+    onClick?: () => void;
+    isDisabled?: boolean;
+  }) => (
+    <button disabled={isDisabled} onClick={onPress || onClick}>
+      {children}
+    </button>
+  ),
+  useDisclosure: () => ({
+    isOpen: false,
+    onOpen: () => undefined,
+    onClose: () => undefined,
   }),
-  { virtual: true }
-);
+}));
 
 jest.mock("@heroicons/react/24/outline", () => ({
   XCircleIcon: () => <svg data-testid="x-circle-icon" />,
@@ -75,6 +69,8 @@ jest.mock("@/utils/parsers/product-parser-functions", () => ({
     return {
       id: event.id,
       pubkey: event.pubkey,
+      d: event.tags.find((tag: string[]) => tag[0] === "d")?.[1],
+      currency: event.tags.find((tag: string[]) => tag[0] === "currency")?.[1],
       title,
       summary:
         event.tags.find((tag: string[]) => tag[0] === "summary")?.[1] || "",
@@ -110,6 +106,30 @@ jest.mock(
       );
     }
 );
+
+jest.mock("@/components/utility-components/product-card", () => ({
+  __esModule: true,
+  default: ({ productData }: { productData: { title: string } }) => (
+    <div data-testid="product-card">{productData.title}</div>
+  ),
+}));
+
+jest.mock("@/components/product-reviews", () => ({
+  __esModule: true,
+  default: ({
+    merchantPubkey,
+    productDTag,
+  }: {
+    merchantPubkey: string;
+    productDTag?: string;
+  }) => (
+    <div
+      data-testid="product-reviews"
+      data-merchant-pubkey={merchantPubkey}
+      data-product-d-tag={productDTag}
+    />
+  ),
+}));
 
 jest.mock("@/components/storefront/storefront-theme-wrapper", () => ({
   __esModule: true,
@@ -155,12 +175,14 @@ function createEvent({
   summary = "",
   pubkey = "a".repeat(64),
   dTag = "listing-d-tag",
+  currency,
 }: {
   id: string;
   title: string;
   summary?: string;
   pubkey?: string;
   dTag?: string;
+  currency?: string;
 }): NostrEvent {
   return {
     id,
@@ -172,6 +194,7 @@ function createEvent({
       ["title", title],
       ["summary", summary],
       ["image", "https://example.com/listing.png"],
+      ...(currency ? [["currency", currency]] : []),
     ],
     content: "",
     sig: "f".repeat(128),
@@ -185,18 +208,24 @@ const defaultOgMeta = {
   url: `/listing/${relayHintedIdentifier}`,
 };
 
-function renderListingPage({
-  initialProductEvent,
-  productEvents,
-  isLoading,
-  signerPubkey = "f".repeat(64),
-}: {
+type ListingPageTreeOptions = {
   initialProductEvent: NostrEvent | null;
   productEvents: NostrEvent[];
   isLoading: boolean;
   signerPubkey?: string;
-}) {
-  return render(
+};
+
+function renderListingPage(options: ListingPageTreeOptions) {
+  return render(listingPageTree(options));
+}
+
+function listingPageTree({
+  initialProductEvent,
+  productEvents,
+  isLoading,
+  signerPubkey = "f".repeat(64),
+}: ListingPageTreeOptions) {
+  return (
     <SignerContext.Provider
       value={{
         pubkey: signerPubkey,
@@ -291,6 +320,84 @@ describe("Listing page direct-load reconciliation", () => {
     expect(
       screen.getByRole("button", { name: /\+ Follow/i })
     ).toBeInTheDocument();
+  });
+
+  test("does not render product reviews on zapsnag product pages", () => {
+    const zapsnagEvent: NostrEvent = {
+      id: "zapsnag-event",
+      pubkey: "b".repeat(64),
+      created_at: 1710000000,
+      kind: 1,
+      tags: [],
+      content: "zapsnag listing",
+      sig: "f".repeat(128),
+    };
+
+    mockParseZapsnagNote.mockReturnValue({
+      id: zapsnagEvent.id,
+      pubkey: zapsnagEvent.pubkey,
+      d: "zapsnag",
+      title: "Zapsnag Listing",
+      summary: "Flash sale",
+      images: ["https://example.com/zapsnag.png"],
+    } as ProductData);
+
+    renderListingPage({
+      initialProductEvent: zapsnagEvent,
+      productEvents: [],
+      isLoading: true,
+    });
+
+    expect(screen.getByText("Zapsnag Listing")).toBeInTheDocument();
+    expect(screen.queryByTestId("product-reviews")).not.toBeInTheDocument();
+  });
+
+  test("renders product reviews for the listing below the related products", async () => {
+    const sellerPubkey = "a".repeat(64);
+    const laptopEvent = createEvent({
+      id: "laptop-event-id",
+      title: "Lenovo Laptop",
+      dTag: "laptop",
+      currency: "USD",
+    });
+    const printerEvent = createEvent({
+      id: "printer-event-id",
+      title: "Lenovo Printer",
+      dTag: "printer",
+      currency: "USD",
+    });
+
+    routerState = {
+      ...routerState,
+      query: { productId: ["Lenovo-Laptop"] },
+    };
+
+    renderListingPage({
+      initialProductEvent: null,
+      productEvents: [laptopEvent, printerEvent],
+      isLoading: false,
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("checkout-card")).toHaveTextContent(
+        "Lenovo Laptop"
+      )
+    );
+
+    const relatedHeading = screen.getByRole("heading", {
+      name: "Products you may like",
+    });
+    const reviews = screen.getByTestId("product-reviews");
+    expect(reviews).toHaveAttribute("data-merchant-pubkey", sellerPubkey);
+    expect(reviews).toHaveAttribute("data-product-d-tag", "laptop");
+    expect(
+      relatedHeading.compareDocumentPosition(reviews) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("checkout-card").compareDocumentPosition(reviews) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
   });
 
   test("keeps the SSR-seeded listing visible for relay-hinted naddr routes after hydration", async () => {
@@ -427,5 +534,131 @@ describe("Listing page direct-load reconciliation", () => {
     );
     expect(screen.getByTestId("shopstr-spinner")).toBeInTheDocument();
     expect(screen.queryByText("Cold Load Listing")).not.toBeInTheDocument();
+  });
+
+  test("does not redirect back to the previous listing when navigating between listings", async () => {
+    const laptopEvent = createEvent({
+      id: "laptop-event-id",
+      title: "Lenovo Laptop",
+      dTag: "laptop",
+    });
+    const printerEvent = createEvent({
+      id: "printer-event-id",
+      title: "Lenovo Printer",
+      dTag: "printer",
+    });
+    const productEvents = [laptopEvent, printerEvent];
+
+    routerState = {
+      ...routerState,
+      query: { productId: ["Lenovo-Laptop"] },
+    };
+
+    const { rerender } = renderListingPage({
+      initialProductEvent: null,
+      productEvents,
+      isLoading: false,
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("checkout-card")).toHaveTextContent(
+        "Lenovo Laptop"
+      )
+    );
+
+    // Client-side navigation to a related listing keeps this page mounted.
+    routerState = {
+      ...routerState,
+      query: { productId: ["Lenovo-Printer"] },
+    };
+
+    rerender(
+      listingPageTree({
+        initialProductEvent: null,
+        productEvents,
+        isLoading: false,
+      })
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("checkout-card")).toHaveTextContent(
+        "Lenovo Printer"
+      )
+    );
+    expect(routerState.replace).not.toHaveBeenCalledWith(
+      "/listing/Lenovo-Laptop",
+      undefined,
+      expect.anything()
+    );
+  });
+
+  test("starts each listing at the top, including the first one shown", async () => {
+    const laptopEvent = createEvent({
+      id: "laptop-event-id",
+      title: "Lenovo Laptop",
+      dTag: "laptop",
+    });
+    const printerEvent = createEvent({
+      id: "printer-event-id",
+      title: "Lenovo Printer",
+      dTag: "printer",
+    });
+    const productEvents = [laptopEvent, printerEvent];
+    // The app scrolls <body>, not the window (see styles/globals.css).
+    const bodyScrollTopSetter = jest.spyOn(document.body, "scrollTop", "set");
+
+    try {
+      routerState = {
+        ...routerState,
+        query: { productId: ["Lenovo-Laptop"] },
+      };
+
+      const { rerender } = renderListingPage({
+        initialProductEvent: null,
+        productEvents,
+        isLoading: false,
+      });
+
+      await waitFor(() =>
+        expect(screen.getByTestId("checkout-card")).toHaveTextContent(
+          "Lenovo Laptop"
+        )
+      );
+      // Arriving from another page (e.g. a scrolled marketplace feed) must
+      // not keep that page's scroll position.
+      expect(bodyScrollTopSetter).toHaveBeenCalledWith(0);
+      bodyScrollTopSetter.mockClear();
+
+      // Re-rendering the same listing leaves the reader's position alone.
+      rerender(
+        listingPageTree({
+          initialProductEvent: null,
+          productEvents,
+          isLoading: false,
+        })
+      );
+      expect(bodyScrollTopSetter).not.toHaveBeenCalled();
+
+      routerState = {
+        ...routerState,
+        query: { productId: ["Lenovo-Printer"] },
+      };
+      rerender(
+        listingPageTree({
+          initialProductEvent: null,
+          productEvents,
+          isLoading: false,
+        })
+      );
+
+      await waitFor(() =>
+        expect(screen.getByTestId("checkout-card")).toHaveTextContent(
+          "Lenovo Printer"
+        )
+      );
+      expect(bodyScrollTopSetter).toHaveBeenCalledWith(0);
+    } finally {
+      bodyScrollTopSetter.mockRestore();
+    }
   });
 });

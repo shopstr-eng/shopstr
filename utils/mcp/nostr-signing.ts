@@ -16,8 +16,10 @@ import {
 import { NostrEvent } from "@/utils/types/types";
 import { cacheEvent, cacheEventStrict } from "@/utils/db/db-service";
 import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
+import { countAcceptingRelays } from "@/utils/nostr/relay-results";
 
 const ALGORITHM = "aes-256-gcm";
+const AUTH_TAG_BYTES = 16;
 
 export const MCP_RELAY_ALLOWLIST = new Set([
   "wss://relay.damus.io",
@@ -66,10 +68,12 @@ export function decryptNsec(encryptedData: string): string {
   if (!ivHex || !authTagHex || !encrypted) {
     throw new Error("Invalid encrypted nsec format");
   }
+  // Without the expected length, a shortened tag would be accepted.
   const decipher = createDecipheriv(
     ALGORITHM,
     key,
-    Uint8Array.from(Buffer.from(ivHex, "hex"))
+    Uint8Array.from(Buffer.from(ivHex, "hex")),
+    { authTagLength: AUTH_TAG_BYTES }
   );
   decipher.setAuthTag(Uint8Array.from(Buffer.from(authTagHex, "hex")));
   let decrypted = decipher.update(encrypted, "hex", "utf8");
@@ -141,13 +145,125 @@ export class McpRelayManager {
     return [...this.relayUrls];
   }
 
-  async publish(event: NostrEvent): Promise<void> {
-    await Promise.allSettled(this.pool.publish(this.relayUrls, event as any));
+  /**
+   * Resolves with the number of relays that accepted the event. It does not
+   * reject when every relay fails, so callers have to check the count.
+   */
+  async publish(event: NostrEvent): Promise<number> {
+    const results = await Promise.allSettled(
+      this.pool.publish(this.relayUrls, event as any)
+    );
+    return countAcceptingRelays(results);
   }
 
   close(): void {
     this.pool.close(this.relayUrls);
   }
+}
+
+/** What happened to an event on the relay side. */
+export type RelayDelivery = {
+  relayDelivered: boolean;
+  queuedForRetry: boolean;
+};
+
+/**
+ * Adds an event to its owner's retry queue, which the web app republishes from.
+ * Returns whether it was queued. Never throws: the event is already saved in
+ * the database.
+ */
+export async function queueFailedRelayPublish(
+  event: NostrEvent,
+  ownerPubkey: string,
+  relays: string[]
+): Promise<boolean> {
+  try {
+    const { trackFailedRelayPublishRecord } =
+      await import("@/utils/db/db-service");
+    return await trackFailedRelayPublishRecord({
+      eventId: event.id,
+      ownerPubkey,
+      event,
+      relays,
+    });
+  } catch (error) {
+    console.error("Failed to track failed relay publish:", error);
+    return false;
+  }
+}
+
+/**
+ * Signs and caches an event, then publishes it. Besides the event it returns
+ * what happened on the relay side, so a caller can tell an agent whether the
+ * event reached a relay or is only waiting in the retry queue.
+ */
+export async function signAndPublishEventWithDelivery(
+  signer: McpNostrSigner,
+  eventTemplate: EventTemplate,
+  relayManager?: McpRelayManager,
+  options: {
+    waitForRelayPublish?: boolean;
+    requireDurableCache?: boolean;
+  } = {}
+): Promise<{ event: NostrEvent; delivery: RelayDelivery }> {
+  const signedEvent = signer.sign(eventTemplate);
+
+  if (options.requireDurableCache) {
+    await cacheEventStrict(signedEvent);
+  } else {
+    await cacheEvent(signedEvent);
+  }
+
+  const manager = relayManager || new McpRelayManager();
+  const delivery: RelayDelivery = {
+    relayDelivered: false,
+    queuedForRetry: false,
+  };
+  const publish = async () => {
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const publishPromise = manager.publish(signedEvent);
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error("Relay publish timeout")),
+          21000
+        );
+      });
+      const accepted = await Promise.race([publishPromise, timeoutPromise]);
+      if (accepted === 0) {
+        throw new Error("No relay accepted the event");
+      }
+      delivery.relayDelivered = true;
+    } catch (error) {
+      console.warn(
+        "MCP relay publish timed out or failed, but event is saved to database:",
+        error
+      );
+      delivery.queuedForRetry = await queueFailedRelayPublish(
+        signedEvent,
+        signedEvent.pubkey,
+        manager.getRelayUrls()
+      );
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (!relayManager) {
+        manager.close();
+      }
+    }
+  };
+
+  if (options.waitForRelayPublish === false) {
+    void publish();
+    return { event: signedEvent, delivery };
+  }
+
+  try {
+    await publish();
+  } catch {
+    // publish() handles all relay failures.
+  }
+
+  return { event: signedEvent, delivery: { ...delivery } };
 }
 
 export async function signAndPublishEvent(
@@ -159,61 +275,11 @@ export async function signAndPublishEvent(
     requireDurableCache?: boolean;
   } = {}
 ): Promise<NostrEvent> {
-  const signedEvent = signer.sign(eventTemplate);
-
-  if (options.requireDurableCache) {
-    await cacheEventStrict(signedEvent);
-  } else {
-    await cacheEvent(signedEvent);
-  }
-
-  const manager = relayManager || new McpRelayManager();
-  const publish = async () => {
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const publishPromise = manager.publish(signedEvent);
-      const timeoutPromise = new Promise<void>((_, reject) => {
-        timeoutId = setTimeout(
-          () => reject(new Error("Relay publish timeout")),
-          21000
-        );
-      });
-      await Promise.race([publishPromise, timeoutPromise]);
-    } catch (error) {
-      console.warn(
-        "MCP relay publish timed out or failed, but event is saved to database:",
-        error
-      );
-      try {
-        const { trackFailedRelayPublishRecord } =
-          await import("@/utils/db/db-service");
-        await trackFailedRelayPublishRecord({
-          eventId: signedEvent.id,
-          ownerPubkey: signedEvent.pubkey,
-          event: signedEvent,
-          relays: manager.getRelayUrls(),
-        });
-      } catch (trackError) {
-        console.error("Failed to track failed relay publish:", trackError);
-      }
-    } finally {
-      if (timeoutId) clearTimeout(timeoutId);
-      if (!relayManager) {
-        manager.close();
-      }
-    }
-  };
-
-  if (options.waitForRelayPublish === false) {
-    void publish();
-    return signedEvent;
-  }
-
-  try {
-    await publish();
-  } catch {
-    // publish() handles all relay failures.
-  }
-
-  return signedEvent;
+  const { event } = await signAndPublishEventWithDelivery(
+    signer,
+    eventTemplate,
+    relayManager,
+    options
+  );
+  return event;
 }

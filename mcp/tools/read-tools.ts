@@ -1,6 +1,10 @@
 import { z } from "zod/v4";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getDbPool } from "@/utils/db/db-service";
+import {
+  fetchProductByDTagAndPubkey,
+  fetchProductByIdFromDb,
+  getDbPool,
+} from "@/utils/db/db-service";
 import { buildPricingBlock } from "@/utils/parsers/product-tag-helpers";
 import {
   parseProductEvent,
@@ -89,7 +93,10 @@ function rowToNostrEvent(row: DbEventRow): NostrEvent {
   };
 }
 
+// With `sellerPubkey`, the limit applies to that seller's listings only, so
+// they are found however many newer listings other sellers have.
 async function fetchAllProductsFromDbStrict(
+  sellerPubkey?: string,
   limit = 500,
   offset = 0
 ): Promise<NostrEvent[]> {
@@ -107,25 +114,44 @@ async function fetchAllProductsFromDbStrict(
          FROM product_events p,
          LATERAL (
            SELECT COALESCE(
-             (SELECT elem->>'1'
+             (SELECT elem->>1
               FROM jsonb_array_elements(p.tags) elem
-              WHERE elem->>'0' = 'd'
+              WHERE elem->>0 = 'd'
               LIMIT 1),
              p.id
            ) AS d_tag
          ) d
          WHERE p.kind = 30402
+           ${sellerPubkey ? "AND p.pubkey = $3" : ""}
          ORDER BY p.pubkey, d.d_tag, p.created_at DESC
        ) pe
        ORDER BY pe.created_at DESC
        LIMIT $1 OFFSET $2`,
-      [limit, offset]
+      sellerPubkey ? [limit, offset, sellerPubkey] : [limit, offset]
     );
 
     return result.rows.map(rowToNostrEvent);
   } finally {
     if (client) client.release();
   }
+}
+
+// Looks one listing up by event id, whatever its age (the product list query
+// only covers the newest listings). As in that query, a superseded revision is
+// not returned.
+async function fetchCurrentProductByIdStrict(
+  productId: string
+): Promise<NostrEvent | null> {
+  const requested = await fetchProductByIdFromDb(productId, { rethrow: true });
+  if (!requested) return null;
+
+  const dTag = getTagValue(requested.tags, "d");
+  if (dTag === undefined) return requested;
+
+  const latest = await fetchProductByDTagAndPubkey(dTag, requested.pubkey, {
+    rethrow: true,
+  });
+  return latest && latest.id !== requested.id ? null : requested;
 }
 
 async function fetchAllProfilesFromDbStrict(): Promise<NostrEvent[]> {
@@ -348,12 +374,11 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
     async ({ productId }) => {
       const startTime = Date.now();
       try {
-        const events = await withTimeout(
-          fetchAllProductsFromDbStrict(),
+        const event = await withTimeout(
+          fetchCurrentProductByIdStrict(productId),
           DB_TIMEOUT_MS,
-          "fetchAllProductsFromDb"
+          "get_product_details DB fetch"
         );
-        const event = events.find((e) => e.id === productId);
 
         if (!event) {
           return {
@@ -478,7 +503,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         [profileEvents, productEvents, reviewEvents] = await withTimeout(
           Promise.all([
             fetchAllProfilesFromDbStrict(),
-            fetchAllProductsFromDbStrict(),
+            fetchAllProductsFromDbStrict(pubkey),
             fetchReviewsFromDbStrict(),
           ]),
           DB_TIMEOUT_MS,
@@ -799,7 +824,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         const [profileEvents, productEvents] = await withTimeout(
           Promise.all([
             fetchAllProfilesFromDbStrict(),
-            fetchAllProductsFromDbStrict(),
+            fetchAllProductsFromDbStrict(resolvedPubkey),
           ]),
           DB_TIMEOUT_MS,
           "get_storefront profiles+products fetch"

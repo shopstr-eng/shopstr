@@ -9,8 +9,11 @@ export const ProfileAvatar = ({
   baseClassname,
   descriptionClassname,
   wrapperClassname,
+  avatarSize,
 }: {
   pubkey: string;
+  // The HeroUI avatar size. Defaults to HeroUI's own (md).
+  avatarSize?: "sm" | "md" | "lg";
   description?: string;
   descriptionClassname?: string;
   baseClassname?: string;
@@ -45,6 +48,7 @@ export const ProfileAvatar = ({
     <User
       avatarProps={{
         src: pfp,
+        ...(avatarSize ? { size: avatarSize } : {}),
       }}
       className={"transition-transform"}
       classNames={{

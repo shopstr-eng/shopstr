@@ -17,6 +17,7 @@ import {
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import { ProfileWithDropdown } from "@/components/utility-components/profile/profile-dropdown";
 import SignInModal from "@/components/sign-in/SignInModal";
+import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import {
   ShopProfile,
   StorefrontConfig,
@@ -28,6 +29,7 @@ import {
 import { POLICY_SLUGS, getDefaultPolicies } from "@/utils/storefront-policies";
 import { getNavTextColor } from "@/utils/storefront-colors";
 import { getStorefrontCartQuantity } from "@/utils/storefront-cart";
+import { useLocalStorageSubscription } from "@/utils/hooks/useLocalStorageSubscription";
 import { nip19 } from "nostr-tools";
 import { sanitizeUrl } from "@braintree/sanitize-url";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
@@ -61,14 +63,37 @@ const DEFAULT_COLORS: StorefrontColorScheme = {
 interface StorefrontLayoutProps {
   shopPubkey: string;
   currentPage?: string;
+  customDomainPath?: string;
   initialSlug?: string;
   initialShopConfig?: Record<string, unknown> | null;
   initialCreatedAt?: number;
 }
 
+function getCustomDomainPage(path: string, shopSlug: string): string | null {
+  const pathname = path.replace(/\/$/, "");
+  const shopPath = `/shop/${shopSlug}`;
+  if (path === "/" || (shopSlug && pathname === shopPath)) return "";
+
+  // Existing storefront links include the shop prefix.
+  const subpath =
+    shopSlug && pathname.startsWith(`${shopPath}/`)
+      ? pathname.slice(shopPath.length)
+      : pathname;
+  const encodedPage = /^\/([^/]+)$/.exec(subpath)?.[1];
+  if (!encodedPage) return null;
+
+  try {
+    const page = decodeURIComponent(encodedPage);
+    return /[/\\]/.test(page) ? null : page;
+  } catch {
+    return null;
+  }
+}
+
 export default function StorefrontLayout({
   shopPubkey,
-  currentPage,
+  currentPage: shopRoutePage,
+  customDomainPath,
   initialSlug,
   initialShopConfig,
   initialCreatedAt = 0,
@@ -85,7 +110,12 @@ export default function StorefrontLayout({
   const [shop, setShop] = useState<ShopProfile | undefined>();
   const [storefront, setStorefront] = useState<StorefrontConfig>({});
   const [colors, setColors] = useState<StorefrontColorScheme>(DEFAULT_COLORS);
-  const [cartQuantity, setCartQuantity] = useState(0);
+  const cartQuantity = useLocalStorageSubscription(
+    STORAGE_KEYS.CART,
+    () => getStorefrontCartQuantity(shopPubkey),
+    0,
+    [shopPubkey]
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Track the created_at of the DB-seeded config so the relay override
@@ -159,6 +189,17 @@ export default function StorefrontLayout({
   }, [colors]);
 
   const shopSlug = storefront.shopSlug || initialSlug || "";
+  const isCustomDomain = customDomainPath !== undefined;
+  const builtInPage = isCustomDomain ? undefined : shopRoutePage;
+  const currentPage = isCustomDomain
+    ? getCustomDomainPage(customDomainPath, shopSlug)
+    : shopRoutePage;
+  const isCustomDomainSubpage = isCustomDomain && currentPage !== "";
+  const isWaitingForShopProfile =
+    !shop &&
+    (initialShopConfig != null ||
+      shopMapContext.isLoading ||
+      shopMapContext.shopData.has(shopPubkey));
   const navTextColor = getNavTextColor(colors.secondary);
 
   useEffect(() => {
@@ -171,15 +212,6 @@ export default function StorefrontLayout({
       storage.setItem(STORAGE_KEYS.SF_SHOP_SLUG, shopSlug);
     }
   }, [shopPubkey, shopSlug]);
-
-  useEffect(() => {
-    const sync = () => {
-      setCartQuantity(getStorefrontCartQuantity(shopPubkey));
-    };
-    sync();
-    const interval = setInterval(sync, 1000);
-    return () => clearInterval(interval);
-  }, [shopPubkey]);
 
   const sellerProducts = useMemo(() => {
     if (!shopPubkey || !productContext.productEvents.length) return [];
@@ -197,24 +229,43 @@ export default function StorefrontLayout({
   const pictureUrl =
     shop?.content?.ui?.picture || profile?.content?.picture || "";
 
+  const [bannerError, setBannerError] = useState(false);
+  const [pictureError, setPictureError] = useState(false);
+
+  useEffect(() => {
+    setBannerError(false);
+  }, [bannerUrl]);
+
+  useEffect(() => {
+    setPictureError(false);
+  }, [pictureUrl]);
+
+  const safeBannerUrl = bannerUrl ? sanitizeUrl(bannerUrl) : "";
+  const showBanner = Boolean(
+    safeBannerUrl && safeBannerUrl !== "about:blank" && !bannerError
+  );
+  const safePictureUrl = pictureUrl ? sanitizeUrl(pictureUrl) : "";
+  const canShowPicture = Boolean(
+    safePictureUrl && safePictureUrl !== "about:blank" && !pictureError
+  );
+  const shopInitial = (Array.from(shopName.trim())[0] ?? "").toUpperCase();
+
   const fontHeading = storefront.fontHeading || "";
   const fontBody = storefront.fontBody || "";
   const googleFontsUrl = buildGoogleFontsUrl(fontHeading, fontBody);
 
-  const hasSections = storefront.sections && storefront.sections.length > 0;
   const hasNav = storefront.navLinks && storefront.navLinks.length > 0;
   const hasFooter = !!storefront.footer;
 
+  const customPage = currentPage
+    ? storefront.pages?.find((page) => page.slug === currentPage)
+    : undefined;
   const activeSections = useMemo(() => {
-    if (currentPage && storefront.pages) {
-      const page = storefront.pages.find((p) => p.slug === currentPage);
-      if (page) return page.sections.filter((s) => s.enabled !== false);
-    }
-    if (storefront.sections) {
-      return storefront.sections.filter((s) => s.enabled !== false);
-    }
-    return [];
-  }, [currentPage, storefront.pages, storefront.sections]);
+    const sections =
+      customPage?.sections ??
+      (isCustomDomainSubpage ? [] : storefront.sections);
+    return sections?.filter((section) => section.enabled !== false) ?? [];
+  }, [customPage, isCustomDomainSubpage, storefront.sections]);
 
   const policyPageData = useMemo(() => {
     if (!currentPage) return null;
@@ -345,7 +396,11 @@ export default function StorefrontLayout({
     ? storefront.footer!
     : { showPoweredBy: true };
 
-  const homeHref = shopSlug ? `/shop/${shopSlug}` : "/marketplace";
+  const homeHref = isCustomDomain
+    ? "/"
+    : shopSlug
+      ? `/shop/${shopSlug}`
+      : "/marketplace";
 
   const themedCss = `
     body.sf-active [data-overlay-container] .border-black { border-color: var(--sf-secondary) !important; }
@@ -398,11 +453,12 @@ export default function StorefrontLayout({
         >
           <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-2 md:px-6">
             <Link href={homeHref} className="flex items-center gap-2">
-              {pictureUrl && (
+              {canShowPicture && (
                 <img
-                  src={sanitizeUrl(pictureUrl)}
+                  src={safePictureUrl}
                   alt={shopName}
                   className="h-8 w-8 rounded-full object-cover"
+                  onError={() => setPictureError(true)}
                 />
               )}
               <span
@@ -600,7 +656,11 @@ export default function StorefrontLayout({
           )}
         </nav>
 
-        {currentPage === "order-confirmation" ? (
+        {isCustomDomainSubpage && isWaitingForShopProfile ? (
+          <div className="flex min-h-screen items-center justify-center pt-14">
+            <ShopstrSpinner />
+          </div>
+        ) : builtInPage === "order-confirmation" ? (
           <div className="pt-14">
             <StorefrontOrderConfirmation
               colors={colors}
@@ -609,15 +669,15 @@ export default function StorefrontLayout({
               shopPubkey={shopPubkey}
             />
           </div>
-        ) : currentPage === "my-listings" ? (
+        ) : builtInPage === "my-listings" ? (
           <div className="pt-14">
             <StorefrontMyListings shopPubkey={shopPubkey} colors={colors} />
           </div>
-        ) : currentPage === "orders" ? (
+        ) : builtInPage === "orders" ? (
           <div className="pt-14">
             <StorefrontOrders colors={colors} />
           </div>
-        ) : currentPage === "wallet" ? (
+        ) : builtInPage === "wallet" ? (
           <div className="pt-14">
             {showWallet ? (
               <StorefrontWallet colors={colors} />
@@ -638,7 +698,7 @@ export default function StorefrontLayout({
               </div>
             )}
           </div>
-        ) : currentPage === "community" ? (
+        ) : builtInPage === "community" ? (
           <div className="pt-14">
             {showCommunity ? (
               <StorefrontCommunity
@@ -668,7 +728,7 @@ export default function StorefrontLayout({
           <div className="pt-14">
             <StorefrontPolicyPage policy={policyPageData} colors={colors} />
           </div>
-        ) : hasSections && activeSections.length > 0 ? (
+        ) : customPage || activeSections.length > 0 ? (
           <div className="pt-14">
             {activeSections.map((section) => (
               <SectionRenderer
@@ -681,6 +741,13 @@ export default function StorefrontLayout({
                 products={sellerProducts}
               />
             ))}
+          </div>
+        ) : isCustomDomainSubpage ? (
+          <div className="flex min-h-screen flex-col items-center justify-center py-24 text-center">
+            <h2 className="font-heading text-2xl font-bold">Page Not Found</h2>
+            <Link href={homeHref} className="mt-2 text-sm underline">
+              Back to Shop
+            </Link>
           </div>
         ) : (
           <>
@@ -700,12 +767,13 @@ export default function StorefrontLayout({
 
             {landingStyle === "classic" && (
               <div className="pt-14">
-                {bannerUrl && (
+                {showBanner && (
                   <div className="w-full">
                     <img
-                      src={sanitizeUrl(bannerUrl)}
+                      src={safeBannerUrl}
                       alt={`${shopName} Banner`}
                       className="h-[200px] w-full object-cover md:h-[280px]"
+                      onError={() => setBannerError(true)}
                     />
                   </div>
                 )}
@@ -714,13 +782,30 @@ export default function StorefrontLayout({
                   style={{ borderColor: colors.primary + "33" }}
                 >
                   <div className="mx-auto flex max-w-6xl items-center gap-6">
-                    {pictureUrl && (
+                    {canShowPicture ? (
                       <img
-                        src={sanitizeUrl(pictureUrl)}
+                        src={safePictureUrl}
                         alt={shopName}
                         className="h-20 w-20 rounded-full border-4 object-cover"
                         style={{ borderColor: colors.primary }}
+                        onError={() => setPictureError(true)}
                       />
+                    ) : (
+                      pictureUrl &&
+                      shopInitial && (
+                        <div
+                          role="img"
+                          aria-label={shopName}
+                          className="flex h-20 w-20 items-center justify-center rounded-full border-4 text-2xl font-bold"
+                          style={{
+                            borderColor: colors.primary,
+                            backgroundColor: colors.primary + "22",
+                            color: "var(--sf-text)",
+                          }}
+                        >
+                          {shopInitial}
+                        </div>
+                      )
                     )}
                     <div>
                       <h1
@@ -748,13 +833,30 @@ export default function StorefrontLayout({
               <div className="px-6 pt-20 pb-4">
                 <div className="mx-auto max-w-6xl">
                   <div className="flex items-center gap-4">
-                    {pictureUrl && (
+                    {canShowPicture ? (
                       <img
-                        src={sanitizeUrl(pictureUrl)}
+                        src={safePictureUrl}
                         alt={shopName}
                         className="h-12 w-12 rounded-full object-cover"
                         style={{ borderColor: colors.primary }}
+                        onError={() => setPictureError(true)}
                       />
+                    ) : (
+                      pictureUrl &&
+                      shopInitial && (
+                        <div
+                          role="img"
+                          aria-label={shopName}
+                          className="flex h-12 w-12 items-center justify-center rounded-full border-2 text-lg font-bold"
+                          style={{
+                            borderColor: colors.primary,
+                            backgroundColor: colors.primary + "22",
+                            color: "var(--sf-text)",
+                          }}
+                        >
+                          {shopInitial}
+                        </div>
+                      )
                     )}
                     <h1
                       className="font-heading text-2xl font-bold"

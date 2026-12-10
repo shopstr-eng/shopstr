@@ -113,10 +113,51 @@ export const resolveExplicitPaymentMethod = (paymentTag?: string) => {
       return "Cashu";
     case "lightning":
       return "Lightning";
+    case "hodl":
+      return "Lightning Escrow";
     default:
       return paymentTag.charAt(0).toUpperCase() + paymentTag.slice(1);
   }
 };
+
+export const RETURN_REQUEST_SUBJECT = "return-request";
+
+export const RETURN_REQUEST_LABELS = {
+  return: "Return",
+  refund: "Refund",
+  exchange: "Exchange",
+} as const;
+
+export type ReturnRequestType = keyof typeof RETURN_REQUEST_LABELS;
+
+export type OrderReturnRequest = {
+  orderId: string;
+  sellerPubkey: string;
+  type: ReturnRequestType;
+  event: NostrMessageEvent;
+};
+
+export function readReturnRequest(
+  event: NostrMessageEvent
+): OrderReturnRequest | null {
+  const tags = buildTagMap(event);
+  const orderId = tags.get("order");
+  const sellerPubkey = tags.get("p");
+  const type = tags.get("status");
+  if (
+    event.kind !== 14 ||
+    tags.get("subject") !== RETURN_REQUEST_SUBJECT ||
+    !orderId ||
+    !sellerPubkey ||
+    !event.content.trim() ||
+    !event.id ||
+    !Number.isFinite(event.created_at) ||
+    (type !== "return" && type !== "refund" && type !== "exchange")
+  ) {
+    return null;
+  }
+  return { orderId, sellerPubkey, type, event };
+}
 
 export type ShippingInfo = {
   tracking: string;

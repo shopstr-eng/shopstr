@@ -1,5 +1,6 @@
 import {
   calculateTotalCost,
+  getEffectiveShippingCost,
   type ShippingOptionsType,
 } from "@/utils/parsers/product-tag-helpers";
 import {
@@ -127,8 +128,12 @@ export const parseTags = (
     productFormat: product.productFormat,
     visibility: product.visibility,
     ...(product.shippingType && { shippingType: product.shippingType }),
+    // A free or pickup listing can still carry a cost in its shipping tag,
+    // which must not be charged.
     ...(product.shippingCost !== undefined && {
-      shippingCost: product.shippingCost,
+      shippingCost:
+        getEffectiveShippingCost(product.shippingType, product.shippingCost) ??
+        product.shippingCost,
     }),
     subscription: product.subscription,
     totalCost: 0,

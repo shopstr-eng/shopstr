@@ -588,6 +588,62 @@ describe("discount/total display (currentPrice/appliedDiscount)", () => {
     expect(within(totalRow).getByText("800 SATS")).toBeInTheDocument();
   });
 
+  it("shows the shipping cost once on the Lightning invoice when a discount applies", async () => {
+    renderProductInvoiceCard(
+      {
+        price: 800,
+        currency: "SATS",
+        totalCost: 900,
+        shippingType: "Added Cost",
+        shippingCost: 100,
+      },
+      { originalPrice: 1000, discountPercentage: 20 }
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Online order with shipping/i })
+    );
+    fillShippingForm({
+      Name: "Ada Lovelace",
+      Address: "123 Main St",
+      City: "Metropolis",
+      "Postal Code": "12345",
+      "State/Province": "NY",
+      Country: "USA",
+    });
+    mockFetchJsonOnce(makeMintQuoteResponse());
+    const payButton = screen.getByRole("button", {
+      name: /Pay with Lightning:/,
+    });
+    await waitFor(() => expect(payButton).toBeEnabled());
+
+    fireEvent.click(payButton);
+
+    expect(
+      await screen.findByRole("heading", { name: "Lightning Invoice" })
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Shipping cost:")).toHaveLength(1);
+    const totalRow = screen.getByText("Total:").closest("div")!;
+    expect(within(totalRow).getByText("900 SATS")).toBeInTheDocument();
+  });
+
+  it("shows the whole-sat amounts that are charged", () => {
+    // 10% off 999 sats leaves 899.1, which is charged as 900.
+    renderProductInvoiceCard(makeDigitalProduct({ price: 899.1 }), {
+      originalPrice: 999,
+      discountPercentage: 10,
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Online order|Digital|Contact/i })
+    );
+
+    const totalRow = screen.getByText("Total:").closest("div")!;
+    expect(within(totalRow).getByText("900 SATS")).toBeInTheDocument();
+    expect(
+      screen.getByText("Discounted price:").closest("div")
+    ).toHaveTextContent("900 SATS");
+    expect(screen.queryByText(/899\.1|99\.9/)).not.toBeInTheDocument();
+  });
+
   it("uses the originalPrice prop over productData.price when both are present", () => {
     renderProductInvoiceCard(
       { price: 500, totalCost: 500 },
@@ -1527,6 +1583,11 @@ describe("payment-confirmed session summary", () => {
     await waitFor(() => expect(setInvoiceIsPaid).toHaveBeenCalledWith(true), {
       timeout: 8000,
     });
+    // The summary is written by an effect after the paymentConfirmed render
+    // commits, which can land after setInvoiceIsPaid is observed.
+    await waitFor(() =>
+      expect(sessionStorage.getItem("orderSummary")).not.toBeNull()
+    );
 
     const summary = JSON.parse(sessionStorage.getItem("orderSummary")!);
     expect(summary.productTitle).toBe(productData.title);
