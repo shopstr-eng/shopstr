@@ -1,3 +1,4 @@
+import { isProductDiscoverable } from "@/utils/parsers/product-filter-helpers";
 import { Button, Image, useDisclosure } from "@heroui/react";
 import SignInModal from "@/components/sign-in/SignInModal";
 import {
@@ -21,7 +22,7 @@ import { resolveMarketplaceStats } from "@/utils/marketplace-stats";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import Link from "next/link";
 import { nip19 } from "nostr-tools";
-import { NostrEvent } from "@/utils/types/types";
+import { dedupeProductEvents } from "@/utils/nostr/product-events";
 
 export default function Landing() {
   const router = useRouter();
@@ -29,7 +30,6 @@ export default function Landing() {
   const [isSellerFlow, setIsSellerFlow] = useState(false);
   const productEventContext = useContext(ProductContext);
 
-  const [parsedProducts, setParsedProducts] = useState<ProductData[]>([]);
   const [listingCount, setListingCount] = useState<number | null>(null);
   const [sellerCount, setSellerCount] = useState<number | null>(null);
   const productEventsLength = productEventContext.productEvents.length;
@@ -81,21 +81,20 @@ export default function Landing() {
     }
   }, [router.pathname, signerContext.isLoggedIn]);
 
-  useEffect(() => {
-    const parsedProductsArray: ProductData[] = [];
-    const products = productEventContext.productEvents;
-    products.forEach((product: NostrEvent) => {
-      const parsedProduct = parseTags(product) as ProductData;
-      if (
-        parsedProduct.images.length > 0 &&
-        parsedProduct.currency &&
-        !parsedProduct.contentWarning
-      ) {
-        parsedProductsArray.push(parsedProduct);
-      }
-    });
-    setParsedProducts(parsedProductsArray);
-  }, [productEventContext.productEvents]);
+  const parsedProducts = useMemo(
+    () =>
+      dedupeProductEvents(productEventContext.productEvents)
+        .map(parseTags)
+        .filter(
+          (product): product is ProductData =>
+            !!product &&
+            isProductDiscoverable(product) &&
+            product.images.length > 0 &&
+            !!product.currency &&
+            !product.contentWarning
+        ),
+    [productEventContext.productEvents]
+  );
 
   return (
     <div className="bg-light-bg from-light-bg to-light-fg dark:bg-dark-bg dark:from-dark-bg dark:to-dark-fg min-h-screen w-full bg-gradient-to-b">

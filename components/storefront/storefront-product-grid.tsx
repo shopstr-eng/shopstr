@@ -1,5 +1,6 @@
 import { StorefrontColorScheme } from "@/utils/types/types";
-import { ProductData } from "@/utils/parsers/product-parser-functions";
+import type { ProductData } from "@/utils/parsers/product-parser-functions";
+import { isProductDiscoverable } from "@/utils/parsers/product-filter-helpers";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
 import { useState } from "react";
@@ -8,6 +9,7 @@ import { getNavTextColor } from "@/utils/storefront-colors";
 
 interface StorefrontProductGridProps {
   products: ProductData[];
+  limit?: number;
   layout: "grid" | "list" | "featured";
   colors: StorefrontColorScheme;
 }
@@ -16,26 +18,27 @@ const ITEMS_PER_PAGE = 24;
 
 export default function StorefrontProductGrid({
   products,
+  limit,
   layout,
   colors,
 }: StorefrontProductGridProps) {
   const [currentPage, setCurrentPage] = useState(1);
 
-  const totalPages = Math.ceil(products.length / ITEMS_PER_PAGE);
-  const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-  const visibleProducts = products.slice(
+  const publicProducts = products.filter(isProductDiscoverable);
+  const catalog = limit ? publicProducts.slice(0, limit) : publicProducts;
+  const totalPages = Math.ceil(catalog.length / ITEMS_PER_PAGE);
+  const page = Math.min(currentPage, totalPages || 1);
+  const startIndex = (page - 1) * ITEMS_PER_PAGE;
+  const visibleProducts = catalog.slice(
     startIndex,
     startIndex + ITEMS_PER_PAGE
   );
 
-  const featuredProduct =
-    layout === "featured" && products.length > 0 ? products[0] : null;
+  const featuredProduct = layout === "featured" ? catalog[0] : undefined;
   const remainingProducts =
-    featuredProduct && currentPage === 1
-      ? visibleProducts.slice(1)
-      : visibleProducts;
+    featuredProduct && page === 1 ? visibleProducts.slice(1) : visibleProducts;
 
-  if (products.length === 0) {
+  if (catalog.length === 0) {
     return (
       <div id="products" className="py-16 text-center">
         <p className="text-lg opacity-50">No products available yet.</p>
@@ -123,7 +126,7 @@ export default function StorefrontProductGrid({
         <div className="mt-8 flex justify-center">
           <Pagination
             total={totalPages}
-            page={currentPage}
+            page={page}
             onChange={setCurrentPage}
             showControls
             classNames={{

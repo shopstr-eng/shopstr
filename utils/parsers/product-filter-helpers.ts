@@ -1,5 +1,9 @@
 import { nip19 } from "nostr-tools";
-import { ProductData } from "./product-parser-functions";
+import type { ProductData } from "./product-parser-functions";
+
+export const isProductDiscoverable = (
+  product: Pick<ProductData, "visibility">
+) => product.visibility !== "hidden";
 
 export interface SellerSearchContext {
   profileData?: Map<

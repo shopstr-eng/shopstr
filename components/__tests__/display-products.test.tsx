@@ -123,6 +123,7 @@ const buildDisplayProducts = ({
   firstDegreeFollowsLength = 0,
   addNewlyCreatedProductEvent = jest.fn(),
   removeDeletedProductEvent = jest.fn(),
+  isMyListings = false,
   wotFilter,
   followsLoading = false,
 }: {
@@ -138,6 +139,7 @@ const buildDisplayProducts = ({
   firstDegreeFollowsLength?: number;
   addNewlyCreatedProductEvent?: jest.Mock;
   removeDeletedProductEvent?: jest.Mock;
+  isMyListings?: boolean;
   wotFilter?: boolean;
   followsLoading?: boolean;
 }) => (
@@ -195,6 +197,7 @@ const buildDisplayProducts = ({
                     selectedCategories={new Set()}
                     selectedLocation=""
                     selectedSearch={selectedSearch}
+                    isMyListings={isMyListings}
                     wotFilter={wotFilter}
                   />
                 </ProductContext.Provider>
@@ -234,6 +237,65 @@ describe("DisplayProducts search filtering", () => {
       ok: true,
       json: jest.fn().mockResolvedValue({ supported_nips: [1, 11, 50] }),
     }) as unknown as typeof global.fetch;
+  });
+
+  it("hides the latest hidden revision even if a relay returns an older public one", async () => {
+    const publicListing: NostrEvent = {
+      id: "old-coffee",
+      pubkey: "viewer-pubkey",
+      created_at: 10,
+      kind: 30402,
+      tags: [
+        ["d", "coffee"],
+        ["title", "Coffee beans"],
+        ["price", "10", "USD"],
+        ["image", "https://example.com/coffee.png"],
+      ],
+      content: "",
+      sig: "relay-signature",
+    };
+    const hidden = {
+      ...publicListing,
+      id: "hidden-coffee",
+      created_at: 11,
+      tags: [...publicListing.tags, ["visibility", "hidden"]],
+    };
+    const nostr = { fetch: jest.fn().mockResolvedValue([publicListing]) };
+    const { rerender } = renderDisplayProducts({
+      nostr,
+      productEvents: [publicListing, hidden],
+    });
+    await waitFor(() => expect(nostr.fetch).toHaveBeenCalled());
+    expect(await screen.findByText("No products found...")).toBeInTheDocument();
+    expect(screen.queryByText("Coffee beans")).not.toBeInTheDocument();
+
+    rerender(
+      buildDisplayProducts({
+        nostr,
+        productEvents: [publicListing, hidden],
+        isMyListings: true,
+      })
+    );
+    expect(
+      await screen.findByTestId("product-hidden-coffee")
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("product-old-coffee")).not.toBeInTheDocument();
+
+    const preorder = {
+      ...publicListing,
+      id: "preorder-coffee",
+      created_at: 12,
+      tags: [...publicListing.tags, ["visibility", "pre-order"]],
+    };
+    rerender(
+      buildDisplayProducts({
+        nostr,
+        productEvents: [hidden, preorder],
+      })
+    );
+    expect(
+      await screen.findByTestId("product-preorder-coffee")
+    ).toBeInTheDocument();
   });
 
   it("matches literal special characters in search queries", async () => {
