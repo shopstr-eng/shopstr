@@ -6,6 +6,7 @@ const verifyNip98RequestMock = jest.fn();
 const registerHodlEscrowOrderMock = jest.fn();
 const fetchProductByIdFromDbMock = jest.fn();
 const fetchProductByDTagAndPubkeyMock = jest.fn();
+const fetchShopProfileByPubkeyFromDbMock = jest.fn();
 const validateDiscountCodeMock = jest.fn();
 const getSatoshiValueMock = jest.fn();
 const createHoldInvoiceMock = jest.fn();
@@ -37,6 +38,8 @@ jest.mock("@/utils/db/db-service", () => {
       fetchProductByIdFromDbMock(...args),
     fetchProductByDTagAndPubkey: (...args: unknown[]) =>
       fetchProductByDTagAndPubkeyMock(...args),
+    fetchShopProfileByPubkeyFromDb: (...args: unknown[]) =>
+      fetchShopProfileByPubkeyFromDbMock(...args),
     validateDiscountCode: (...args: unknown[]) =>
       validateDiscountCodeMock(...args),
   };
@@ -165,6 +168,7 @@ describe("/api/db/register-hodl-order", () => {
       pubkey: BUYER_PUBKEY,
     });
     setListing(makeProductEvent());
+    fetchShopProfileByPubkeyFromDbMock.mockResolvedValue(null);
     validateDiscountCodeMock.mockResolvedValue({
       valid: true,
       discount_percentage: 10,
@@ -554,6 +558,38 @@ describe("/api/db/register-hodl-order", () => {
       expect(createHoldInvoiceMock).toHaveBeenCalledWith(
         expect.objectContaining({ amountSats: 42 })
       );
+    });
+
+    it("waives shipping when registering a qualifying single-listing hold invoice", async () => {
+      const env = jest.replaceProperty(process, "env", {
+        ...process.env,
+        NEXT_PUBLIC_HODL_ALLOW_SHIPPING: "true",
+      });
+      try {
+        setListing(
+          makeProductEvent({
+            extraTags: [["shipping", "Added Cost", "10", "sats"]],
+          })
+        );
+        fetchShopProfileByPubkeyFromDbMock.mockResolvedValue({
+          content: JSON.stringify({
+            freeShippingThreshold: 42,
+            freeShippingCurrency: "sats",
+          }),
+        });
+        const res = createResponse();
+        await handler(
+          createRequest({ ...validBody, formType: "shipping" }),
+          res as unknown as Parameters<typeof handler>[1]
+        );
+
+        expect(res.statusCode).toBe(201);
+        expect(createHoldInvoiceMock).toHaveBeenCalledWith(
+          expect.objectContaining({ amountSats: 42 })
+        );
+      } finally {
+        env.restore();
+      }
     });
 
     it("rejects a tampered amount and creates no invoice or row", async () => {
