@@ -2528,13 +2528,60 @@ describe("db-service helpers", () => {
         await mod.deleteDiscountCode("summer20", "merchant-1");
       });
 
-      const codeParams = client.query.mock.calls.map(
-        ([q, params]: [QueryInput, unknown[] | undefined]) =>
-          (typeof q === "object" && "values" in q
+      const calls = client.query.mock.calls.map(
+        ([q, params]: [QueryInput, unknown[] | undefined]) => ({
+          text: typeof q === "string" ? q : q.text || "",
+          code: (typeof q === "object" && "values" in q
             ? (q as { values: unknown[] }).values
-            : params)?.[0]
+            : params)?.[0],
+        })
       );
-      expect(codeParams).toEqual(["SUMMER20", "SUMMER20", "SUMMER20"]);
+      const codeQueries = calls.filter((c) =>
+        c.text.includes("discount_codes")
+      );
+      expect(codeQueries.map((c) => c.code)).toEqual([
+        "SUMMER20",
+        "SUMMER20",
+        "SUMMER20",
+        "SUMMER20",
+      ]);
+      // Codes saved in lower case before normalization still match, and
+      // adding a code replaces an older spelling inside one transaction.
+      expect(calls.map((c) => c.text.split(/\s+/)[0])).toEqual([
+        "BEGIN",
+        "DELETE",
+        "INSERT",
+        "COMMIT",
+        "SELECT",
+        "DELETE",
+      ]);
+      expect(codeQueries[0]!.text).toContain(
+        "UPPER(code) = $1 AND pubkey = $2 AND code <> $1"
+      );
+      expect(codeQueries[2]!.text).toContain("WHERE UPPER(code) = $1");
+      expect(codeQueries[3]!.text).toContain("WHERE UPPER(code) = $1");
+    });
+
+    test("addDiscountCode rolls back when the insert fails", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          if (text.includes("INSERT INTO discount_codes")) {
+            throw new Error("insert failed");
+          }
+          return { rows: [], rowCount: 0 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.addDiscountCode("summer20", "merchant-1", 20)
+        ).rejects.toThrow("insert failed");
+      });
+
+      expect(client.query).toHaveBeenLastCalledWith("ROLLBACK");
+      expect(client.release).toHaveBeenCalled();
     });
 
     test("validateDiscountCode returns invalid for expired discount code", async () => {

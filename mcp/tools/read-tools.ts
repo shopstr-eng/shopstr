@@ -211,7 +211,8 @@ async function validateDiscountCodeStrict(
     }>(
       `SELECT discount_percentage, expiration
        FROM discount_codes
-       WHERE code = $1 AND pubkey = $2`,
+       WHERE UPPER(code) = $1 AND pubkey = $2
+       ORDER BY (code = $1) DESC LIMIT 1`,
       [normalizeDiscountCode(code), pubkey]
     );
 

@@ -3293,8 +3293,17 @@ export async function addDiscountCode(
   const dbPool = getDbPool();
   let client;
 
+  const normalizedCode = normalizeDiscountCode(code);
+
   try {
     client = await dbPool.connect();
+    await client.query("BEGIN");
+    // Codes saved before normalization may be in another case; replace them
+    // so the seller does not end up with two spellings of the same code.
+    await client.query(
+      `DELETE FROM discount_codes WHERE UPPER(code) = $1 AND pubkey = $2 AND code <> $1`,
+      [normalizedCode, pubkey]
+    );
     const query = {
       text: `INSERT INTO discount_codes (code, pubkey, discount_percentage, expiration)
              VALUES ($1, $2, $3, $4)
@@ -3302,14 +3311,22 @@ export async function addDiscountCode(
                discount_percentage = EXCLUDED.discount_percentage,
                expiration = EXCLUDED.expiration`,
       values: [
-        normalizeDiscountCode(code),
+        normalizedCode,
         pubkey,
         discountPercentage,
         expiration ?? null,
       ] as any[],
     };
     await client.query(query);
+    await client.query("COMMIT");
   } catch (error) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Failed to rollback transaction:", rollbackError);
+      }
+    }
     console.error("Failed to add discount code:", error);
     throw error;
   } finally {
@@ -3363,7 +3380,10 @@ export async function validateDiscountCode(
   try {
     client = await dbPool.connect();
     const result = await client.query(
-      `SELECT discount_percentage, expiration FROM discount_codes WHERE code = $1 AND pubkey = $2`,
+      // UPPER(code) also matches codes saved in lower case before normalization.
+      `SELECT discount_percentage, expiration FROM discount_codes
+       WHERE UPPER(code) = $1 AND pubkey = $2
+       ORDER BY (code = $1) DESC LIMIT 1`,
       [normalizeDiscountCode(code), pubkey]
     );
 
@@ -3403,7 +3423,7 @@ export async function deleteDiscountCode(
   try {
     client = await dbPool.connect();
     await client.query(
-      `DELETE FROM discount_codes WHERE code = $1 AND pubkey = $2`,
+      `DELETE FROM discount_codes WHERE UPPER(code) = $1 AND pubkey = $2`,
       [normalizeDiscountCode(code), pubkey]
     );
   } catch (error) {
