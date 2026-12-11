@@ -6,6 +6,7 @@ import { NostrEvent } from "../types/types";
 import { selectPreferredReplaceableEvent } from "../nostr/replaceable-events";
 import { getConfiguredArbiterNostrPubkey } from "../nostr/arbiter-pubkey";
 import { findListingBySlug } from "../url-slugs";
+import { normalizeDiscountCode } from "../discount-code";
 import {
   PRODUCT_KIND,
   buildProductAddress,
@@ -3292,18 +3293,40 @@ export async function addDiscountCode(
   const dbPool = getDbPool();
   let client;
 
+  const normalizedCode = normalizeDiscountCode(code);
+
   try {
     client = await dbPool.connect();
+    await client.query("BEGIN");
+    // Codes saved before normalization may be in another case; replace them
+    // so the seller does not end up with two spellings of the same code.
+    await client.query(
+      `DELETE FROM discount_codes WHERE UPPER(code) = $1 AND pubkey = $2 AND code <> $1`,
+      [normalizedCode, pubkey]
+    );
     const query = {
       text: `INSERT INTO discount_codes (code, pubkey, discount_percentage, expiration)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (code, pubkey) DO UPDATE SET
                discount_percentage = EXCLUDED.discount_percentage,
                expiration = EXCLUDED.expiration`,
-      values: [code, pubkey, discountPercentage, expiration ?? null] as any[],
+      values: [
+        normalizedCode,
+        pubkey,
+        discountPercentage,
+        expiration ?? null,
+      ] as any[],
     };
     await client.query(query);
+    await client.query("COMMIT");
   } catch (error) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Failed to rollback transaction:", rollbackError);
+      }
+    }
     console.error("Failed to add discount code:", error);
     throw error;
   } finally {
@@ -3357,8 +3380,11 @@ export async function validateDiscountCode(
   try {
     client = await dbPool.connect();
     const result = await client.query(
-      `SELECT discount_percentage, expiration FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code.trim(), pubkey]
+      // UPPER(code) also matches codes saved in lower case before normalization.
+      `SELECT discount_percentage, expiration FROM discount_codes
+       WHERE UPPER(code) = $1 AND pubkey = $2
+       ORDER BY (code = $1) DESC LIMIT 1`,
+      [normalizeDiscountCode(code), pubkey]
     );
 
     if (result.rows.length === 0) {
@@ -3397,8 +3423,8 @@ export async function deleteDiscountCode(
   try {
     client = await dbPool.connect();
     await client.query(
-      `DELETE FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code, pubkey]
+      `DELETE FROM discount_codes WHERE UPPER(code) = $1 AND pubkey = $2`,
+      [normalizeDiscountCode(code), pubkey]
     );
   } catch (error) {
     console.error("Failed to delete discount code:", error);
