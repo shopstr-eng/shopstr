@@ -3,6 +3,10 @@ import { motion, AnimatePresence } from "framer-motion";
 import { XMarkIcon, TruckIcon } from "@heroicons/react/24/outline";
 import { ShopProfile } from "@/utils/types/types";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
+import {
+  computeSellerFreeShippingStatus,
+  getFreeShippingThresholdsToConvert,
+} from "@/utils/cart-totals";
 
 interface SellerProgress {
   sellerPubkey: string;
@@ -28,40 +32,44 @@ export default function FreeShippingNotification({
   const sellerProgresses = useMemo(() => {
     if (!isVisible) return [];
 
-    const sellerTotals = new Map<string, number>();
-    for (const item of cart) {
-      const effectivePrice =
-        item.bulkPrice ??
-        item.volumePrice ??
-        item.weightPrice ??
-        item.price ??
-        0;
-      const prev = sellerTotals.get(item.pubkey) || 0;
-      sellerTotals.set(item.pubkey, prev + effectivePrice);
-    }
+    const getShopProfileContent = (pubkey: string) =>
+      shopData.get(pubkey)?.content;
+
+    // A seller whose threshold is in another currency than one of their cart
+    // items can only be compared after converting both to sats, which the
+    // cart does. Skip them here rather than compare raw numbers in different
+    // currencies.
+    const sellersNeedingConversion = new Set(
+      getFreeShippingThresholdsToConvert({
+        products: cart,
+        getShopProfileContent,
+      }).map(({ pubkey }) => pubkey)
+    );
+
+    const statusBySeller = computeSellerFreeShippingStatus({
+      products: cart
+        .filter((item) => !sellersNeedingConversion.has(item.pubkey))
+        .map((item) => ({ ...item, price: item.price ?? 0 })),
+      quantities: {},
+      appliedDiscounts: {},
+      getShopProfileContent,
+    });
 
     const progresses: SellerProgress[] = [];
-    for (const [pubkey, total] of sellerTotals.entries()) {
-      const shop = shopData.get(pubkey);
-      if (
-        shop &&
-        shop.content.freeShippingThreshold &&
-        shop.content.freeShippingThreshold > 0
-      ) {
-        const threshold = shop.content.freeShippingThreshold;
-        const currency = shop.content.freeShippingCurrency || "USD";
-        const percentage = Math.min((total / threshold) * 100, 100);
-        const amountAway = Math.max(threshold - total, 0);
-        progresses.push({
-          sellerPubkey: pubkey,
-          sellerName: shop.content.name || "",
-          currentTotal: total,
-          threshold,
-          currency,
-          percentage,
-          amountAway,
-        });
-      }
+    for (const [pubkey, status] of Object.entries(statusBySeller)) {
+      progresses.push({
+        sellerPubkey: pubkey,
+        sellerName: shopData.get(pubkey)?.content.name || "",
+        currentTotal: status.sellerSubtotal,
+        threshold: status.threshold,
+        currency: status.currency,
+        percentage: status.qualifies
+          ? 100
+          : Math.min((status.sellerSubtotal / status.threshold) * 100, 100),
+        amountAway: status.qualifies
+          ? 0
+          : Math.max(status.threshold - status.sellerSubtotal, 0),
+      });
     }
 
     return progresses;
@@ -113,7 +121,7 @@ export default function FreeShippingNotification({
                 )}
                 {progress.amountAway > 0 ? (
                   <p className="mb-1 text-xs text-gray-600 dark:text-gray-400">
-                    ${progress.amountAway.toFixed(2)} {progress.currency} away
+                    {progress.amountAway.toFixed(2)} {progress.currency} away
                     from free shipping!
                   </p>
                 ) : (
