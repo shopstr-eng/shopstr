@@ -76,6 +76,9 @@ interface QuantitySelectorProps {
 
 function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
   const stock = useMemo(() => getCartItemStock(product), [product]);
+  // Lets the buyer empty the field while typing a new number. Without it,
+  // clearing "1" put "1" straight back, so typing "3" gave "13".
+  const [draft, setDraft] = useState<string | null>(null);
   if (stock === undefined) return null;
 
   const max = Math.floor(stock);
@@ -101,8 +104,16 @@ function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
         <input
           aria-label="Quantity"
           type="number"
-          value={value}
-          onChange={(e) => changeQuantity(parseInt(e.target.value, 10) || 1)}
+          value={draft ?? value}
+          onChange={(e) => {
+            if (e.target.value === "") {
+              setDraft("");
+              return;
+            }
+            setDraft(null);
+            changeQuantity(parseInt(e.target.value, 10) || 1);
+          }}
+          onBlur={() => setDraft(null)}
           min={1}
           max={max}
           className="w-12 rounded-md bg-white text-center text-gray-900 outline-none dark:bg-gray-800 dark:text-gray-100 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"

@@ -5,6 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import CartInvoiceCard from "@/components/cart-invoice-card";
 import CartPage from "@/pages/cart";
@@ -142,6 +143,28 @@ it.each([
 
   expect(await screen.findByText("Out of stock")).toBeInTheDocument();
   expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+});
+
+it("lets a buyer clear the quantity and type a new one", async () => {
+  storeListing([["quantity", "20"]]);
+  render(<CartPage />);
+
+  const quantity = await screen.findByRole("spinbutton");
+  await userEvent.clear(quantity);
+  expect(quantity).toHaveValue(null);
+  await userEvent.type(quantity, "3");
+  expect(quantity).toHaveValue(3);
+  expect((await openCheckout()).quantities.shirt).toBe(3);
+});
+
+it("restores the quantity when the field is left empty", async () => {
+  storeListing([["quantity", "20"]]);
+  render(<CartPage />);
+
+  const quantity = await screen.findByRole("spinbutton");
+  await userEvent.clear(quantity);
+  await userEvent.tab();
+  expect(quantity).toHaveValue(1);
 });
 
 it("uses the listing quantity for items without a selected size", async () => {
