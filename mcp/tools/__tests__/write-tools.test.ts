@@ -29,7 +29,10 @@ import {
   signAndPublishEventWithDelivery,
 } from "@/utils/mcp/nostr-signing";
 import { registerWriteTools } from "@/mcp/tools/write-tools";
-import { fetchProductByIdFromDb } from "@/utils/db/db-service";
+import {
+  fetchProductByIdFromDb,
+  fetchProductByDTagAndPubkey,
+} from "@/utils/db/db-service";
 
 jest.mock("@/utils/mcp/auth", () => ({
   getAgentSigner: jest.fn(),
@@ -51,6 +54,10 @@ jest.mock("@/utils/mcp/nostr-signing", () => ({
 jest.mock("@/utils/db/db-service", () => ({
   cacheEvent: jest.fn(),
   fetchProductByIdFromDb: jest.fn(),
+  fetchProductByDTagAndPubkey: jest.fn(async (dTag: string) => ({
+    tags: [["d", dTag]],
+    content: "",
+  })),
   getDbPool: jest.fn(),
   fetchAllMessagesFromDb: jest.fn(),
   fetchCachedEvents: jest.fn(),
@@ -1012,6 +1019,68 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
         expect(signAndPublishEvent).not.toHaveBeenCalled();
       }
     );
+
+    const listing = {
+      content: "Fresh from the farm",
+      tags: [
+        ["d", "milk"],
+        ["title", "Raw milk"],
+        ["summary", "Fresh from the farm"],
+        ["price", "12", "USD"],
+        ["image", "https://example.com/milk.jpg"],
+        ["shipping", "Added Cost", "5", "USD"],
+        ["t", "dairy"],
+      ],
+    };
+
+    async function publishedUpdate(args: Record<string, unknown>) {
+      jest
+        .mocked(fetchProductByDTagAndPubkey)
+        .mockResolvedValueOnce(listing as any);
+      await getCallback()({ dTag: "milk", ...args });
+      return jest.mocked(signAndPublishEvent).mock.calls[0]![1] as any;
+    }
+
+    it("keeps the fields that were not passed", async () => {
+      const template = await publishedUpdate({ price: "15" });
+
+      expect(template.content).toBe("Fresh from the farm");
+      expect(template.tags).toEqual(
+        expect.arrayContaining([
+          ["title", "Raw milk"],
+          ["price", "15", "USD"],
+          ["image", "https://example.com/milk.jpg"],
+          ["shipping", "Added Cost", "5", "USD"],
+          ["t", "dairy"],
+        ])
+      );
+      expect(
+        (template.tags as string[][]).filter((t) => t[0] === "price")
+      ).toHaveLength(1);
+    });
+
+    it("replaces a list field, including with an empty list", async () => {
+      const template = await publishedUpdate({
+        images: [],
+        shippingOption: "Free",
+      });
+      const names = (template.tags as string[][]).map((t) => t[0]);
+
+      expect(names).not.toContain("image");
+      expect(template.tags).toEqual(
+        expect.arrayContaining([["shipping", "Free", "0", "USD"]])
+      );
+    });
+
+    it("refuses a d-tag it cannot find, without publishing", async () => {
+      jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce(null);
+
+      const result = await getCallback()({ dTag: "missing", price: "1" });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toBe("Listing not found");
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
 
     it("always includes the d tag even when no other fields are provided", async () => {
       const tool = getCallback();
