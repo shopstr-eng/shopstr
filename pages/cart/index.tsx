@@ -498,17 +498,25 @@ export default function Component() {
     setShippingTypes(shippingTypeMap);
   }, [products]);
 
-  const toggleCheckout = () => {
-    setIsBeingPaid(!isBeingPaid);
-  };
-
-  const saveCart = (fullCart: ProductData[]) => {
-    storage.setJson(STORAGE_KEYS.CART, fullCart);
+  const updateVisibleCart = (fullCart: ProductData[]) => {
     const visibleCart = sfSellerPubkey
       ? fullCart.filter((product) => product.pubkey === sfSellerPubkey)
       : fullCart;
     setProducts(visibleCart);
     setExcludedItemCount(fullCart.length - visibleCart.length);
+  };
+
+  const toggleCheckout = () => {
+    if (isBeingPaid) {
+      const savedCart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
+      updateVisibleCart(normalizeStoredProductImages(savedCart));
+    }
+    setIsBeingPaid(!isBeingPaid);
+  };
+
+  const saveCart = (fullCart: ProductData[]) => {
+    storage.setJson(STORAGE_KEYS.CART, fullCart);
+    updateVisibleCart(fullCart);
   };
 
   const handleListingsChanged = (updates: CartListingUpdate[]) => {

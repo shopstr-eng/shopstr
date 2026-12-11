@@ -152,6 +152,14 @@ import {
 } from "@/utils/payments/cart-listing-updates";
 
 const CART_SHIPPING_CONVERSION_CONCURRENCY = 6;
+const REVIEW_REMAINING_CART =
+  "Some items were already paid. Go back to your cart to review the remaining items.";
+
+class PartialCartSwapError extends Error {
+  constructor(readonly recoverableProofs: Proof[]) {
+    super(REVIEW_REMAINING_CART);
+  }
+}
 
 function removeCartItems(productIds: string[]) {
   const idsToRemove = new Set(productIds);
@@ -261,6 +269,12 @@ export default function CartInvoiceCard({
   }, [cancelInvoicePolling]);
 
   const [orderConfirmed, setOrderConfirmed] = useState(false);
+  const paidCartItemIds = useRef(new Set<string>());
+
+  const completeCartItem = (productId: string) => {
+    paidCartItemIds.current.add(productId);
+    removeCartItems([productId]);
+  };
 
   const pendingOrderRef = useRef<{
     orderId: string;
@@ -936,6 +950,11 @@ export default function CartInvoiceCard({
     data: { [x: string]: string },
     paymentType?: "lightning" | "cashu" | "nwc" | "hodl"
   ) => {
+    if (products.some((product) => paidCartItemIds.current.has(product.id))) {
+      setFailureText(REVIEW_REMAINING_CART);
+      setShowFailureModal(true);
+      return;
+    }
     try {
       // totalCost is already in sats with discounts applied
       const price = totalCost;
@@ -1412,7 +1431,6 @@ export default function CartInvoiceCard({
                   "seller payment hand-off"
                 );
                 markMintQuoteClaimed(hash);
-                removeCartItems(checkoutProductIds);
                 setPaymentConfirmed(true);
                 setInvoiceIsPaid(true);
                 setQrCodeUrl(null);
@@ -1420,9 +1438,14 @@ export default function CartInvoiceCard({
               } catch (handoffError) {
                 const unresolvedPayout =
                   isUnresolvedSellerLightningPayoutError(handoffError);
-                const proofsToRecover = unresolvedPayout
-                  ? handoffError.recoverableProofs
-                  : proofs;
+                const partiallyPaid = paidCartItemIds.current.size > 0;
+                const proofsToRecover =
+                  unresolvedPayout ||
+                  handoffError instanceof PartialCartSwapError
+                    ? handoffError.recoverableProofs
+                    : partiallyPaid
+                      ? []
+                      : proofs;
                 if (proofsToRecover.length > 0) {
                   await recoverProofsToBuyerWallet(
                     nostr!,
@@ -1439,13 +1462,17 @@ export default function CartInvoiceCard({
                 setFailureText(
                   unresolvedPayout
                     ? handoffError.message
-                    : isTimeoutError(handoffError)
-                      ? "Your payment was received but delivery to the seller timed out. Your sats have been credited to your wallet — please try the order again."
-                      : "Your payment was received but couldn't be delivered to the seller. Your sats have been credited to your wallet — please try the order again."
+                    : partiallyPaid
+                      ? isTimeoutError(handoffError)
+                        ? "Some items were paid. Check Orders and Wallet before trying another payment."
+                        : REVIEW_REMAINING_CART
+                      : isTimeoutError(handoffError)
+                        ? "Your payment was received but delivery to the seller timed out. Your sats have been credited to your wallet — please try the order again."
+                        : "Your payment was received but couldn't be delivered to the seller. Your sats have been credited to your wallet — please try the order again."
                 );
                 setShowFailureModal(true);
                 console.warn(
-                  "[cart-invoice-card] seller hand-off failed; proofs recovered to buyer wallet:",
+                  "[cart-invoice-card] seller hand-off failed:",
                   handoffError
                 );
                 break;
@@ -1631,6 +1658,12 @@ export default function CartInvoiceCard({
           }
         );
         if (swapOutcome.status !== "swapped") {
+          if (
+            swapOutcome.status === "unswapped" &&
+            paidCartItemIds.current.size > 0
+          ) {
+            throw new PartialCartSwapError(remainingProofs);
+          }
           throw new Error(
             swapOutcome.errorMessage ??
               `Seller-payout swap did not complete (${swapOutcome.status})`
@@ -1701,6 +1734,7 @@ export default function CartInvoiceCard({
           sellerProofs
         );
         if (payoutOutcome.status === "completed") {
+          completeCartItem(product.id);
           const { meltAmount, changeProofs, changeAmount } = payoutOutcome;
           // Add pickup location if available for this specific product
           const pickupLocation =
@@ -1869,6 +1903,7 @@ export default function CartInvoiceCard({
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
           });
+          completeCartItem(product.id);
         }
       }
 
@@ -2068,6 +2103,9 @@ export default function CartInvoiceCard({
           donationPercentageValue: donationPercentage,
         });
       }
+      if (!paidCartItemIds.current.has(product.id)) {
+        completeCartItem(product.id);
+      }
     }
 
     return remainingProofs;
@@ -2132,6 +2170,7 @@ export default function CartInvoiceCard({
       | {
           currentTokens: Proof[];
           filteredProofs: Proof[];
+          deletedEventIds: string[];
         }
       | undefined;
     try {
@@ -2163,10 +2202,6 @@ export default function CartInvoiceCard({
       const filteredProofs = (currentTokens as Proof[]).filter((p: Proof) =>
         mintKeySetIds?.some((keysetId: MintKeyset) => keysetId.id === p.id)
       );
-      cashuPaymentContext = {
-        currentTokens: currentTokens as Proof[],
-        filteredProofs,
-      };
       const deletedEventIds = [
         ...new Set([
           ...walletContext.proofEvents
@@ -2180,6 +2215,11 @@ export default function CartInvoiceCard({
             .map((event) => event.id),
         ]),
       ];
+      cashuPaymentContext = {
+        currentTokens: currentTokens as Proof[],
+        filteredProofs,
+        deletedEventIds,
+      };
       const changeProofs = await sendTokens(
         wallet,
         filteredProofs,
@@ -2215,13 +2255,13 @@ export default function CartInvoiceCard({
         serverAmount.toString(),
         deletedEventIds
       );
-      removeCartItems(Object.keys(cartQuote.breakdown));
       setOrderConfirmed(true);
       setPaymentConfirmed(true);
       setCashuPaymentSent(true);
     } catch (error) {
+      const unresolvedPayout = isUnresolvedSellerLightningPayoutError(error);
       if (
-        isUnresolvedSellerLightningPayoutError(error) &&
+        (unresolvedPayout || error instanceof PartialCartSwapError) &&
         cashuPaymentContext
       ) {
         const consumedSecrets = new Set(
@@ -2235,6 +2275,20 @@ export default function CartInvoiceCard({
             ...unaffectedProofs,
             ...error.recoverableProofs,
           ]);
+          if (error instanceof PartialCartSwapError) {
+            const spent =
+              sumProofAmounts(cashuPaymentContext.filteredProofs) -
+              sumProofAmounts(error.recoverableProofs);
+            await publishProofEvent(
+              nostr!,
+              signer!,
+              mints[0]!,
+              error.recoverableProofs,
+              "out",
+              String(spent),
+              cashuPaymentContext.deletedEventIds
+            );
+          }
         } catch (storageError) {
           console.warn(
             "[cart-invoice-card] failed to restore confirmed-unspent proofs to the local wallet:",
@@ -2242,6 +2296,9 @@ export default function CartInvoiceCard({
           );
         }
         setFailureText(error.message);
+        setShowFailureModal(true);
+      } else if (paidCartItemIds.current.size > 0) {
+        setFailureText(REVIEW_REMAINING_CART);
         setShowFailureModal(true);
       }
       setCashuPaymentFailed(true);
