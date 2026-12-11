@@ -43,6 +43,7 @@ import {
 } from "@cashu/cashu-ts";
 import { safeMeltProofs } from "@/utils/cashu/melt-retry-service";
 import { safeSwap } from "@/utils/cashu/swap-retry-service";
+import { recordPendingWalletMelt } from "@/utils/payments/pending-wallet-melts";
 import { TRANSACTION_TYPES } from "@/utils/types/types";
 import { formatWithCommas } from "./display-monetary-info";
 import {
@@ -623,6 +624,52 @@ export default function ClaimButton({
     }
   };
 
+  const persistWalletProofs = async (
+    proofsToSave: Proof[],
+    snapshot = getLocalStorageData()
+  ) => {
+    const existingSecrets = new Set(
+      snapshot.tokens.map((storedProof: Proof) => storedProof.secret)
+    );
+    const uniqueProofs = proofsToSave.filter(
+      (proof) => !existingSecrets.has(proof.secret)
+    );
+    storage.setJson(STORAGE_KEYS.TOKENS, [...snapshot.tokens, ...uniqueProofs]);
+
+    if (uniqueProofs.length === 0) return;
+
+    if (!snapshot.mints.includes(tokenMint)) {
+      const updatedMints = [...snapshot.mints, tokenMint];
+      storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
+      if (cashuPrivkey) {
+        await publishWalletEvent(
+          nostr!,
+          signer!,
+          { cashuPubkey, cashuPrivkey },
+          { mints: updatedMints }
+        );
+      }
+    }
+
+    const savedAmount = sumProofAmounts(uniqueProofs);
+    storage.setJson(STORAGE_KEYS.HISTORY, [
+      {
+        type: TRANSACTION_TYPES.RECEIVE,
+        amount: savedAmount,
+        date: Math.floor(Date.now() / 1000),
+      },
+      ...snapshot.history,
+    ]);
+    await publishProofEvent(
+      nostr!,
+      signer!,
+      tokenMint,
+      uniqueProofs,
+      "in",
+      savedAmount.toString()
+    );
+  };
+
   const redeem = async () => {
     setOpenClaimTypeModal(false);
     setOpenRedemptionModal(false);
@@ -640,6 +687,10 @@ export default function ClaimButton({
           invoicePaymentRequest
         );
         if (meltQuote) {
+          const ownerPubkey = userPubkey || (await signer?.getPubKey?.());
+          if (!ownerPubkey) {
+            throw new Error("Signer returned no pubkey");
+          }
           const meltQuoteTotal =
             meltQuote.amount.toNumber() + meltQuote.fee_reserve.toNumber();
           const swapOutcome = await safeSwap(wallet, meltQuoteTotal, proofs, {
@@ -656,6 +707,56 @@ export default function ClaimButton({
           }
           const { keep, send } = swapOutcome;
           const meltOutcome = await safeMeltProofs(wallet, meltQuote, send);
+          if (meltOutcome.status === "unpaid") {
+            await persistWalletProofs([...keep, ...send]);
+            setIsRedeemed(true);
+            throw new Error(
+              meltOutcome.errorMessage ?? "Melt failed; payment not sent"
+            );
+          }
+          if (
+            meltOutcome.status === "pending" ||
+            meltOutcome.status === "unknown"
+          ) {
+            const snapshot = getLocalStorageData();
+            const existingSecrets = new Set(
+              snapshot.tokens.map((storedProof: Proof) => storedProof.secret)
+            );
+            const uniqueKeep = keep.filter(
+              (proof) => !existingSecrets.has(proof.secret)
+            );
+            const uniqueSend = send.filter(
+              (proof) => !existingSecrets.has(proof.secret)
+            );
+            // Persist all swapped proofs before writing the pending melt record
+            // so a storage failure cannot drop proofs.
+            storage.setJson(STORAGE_KEYS.TOKENS, [
+              ...snapshot.tokens,
+              ...uniqueKeep,
+              ...uniqueSend,
+            ]);
+            recordPendingWalletMelt({
+              meltQuoteId:
+                meltOutcome.meltQuote?.quote ??
+                meltQuote.quote ??
+                invoicePaymentRequest,
+              mintUrl: tokenMint,
+              invoice: invoicePaymentRequest,
+              ownerPubkey,
+              status: meltOutcome.status,
+              recoverableProofs: keep,
+              quarantinedProofs: send,
+              errorMessage:
+                meltOutcome.errorMessage ?? "Melt outcome ambiguous",
+            });
+            // Once the pending melt record is durable, quarantine `send` out
+            // of spendable tokens while persisting spendable `keep` proofs.
+            await persistWalletProofs(uniqueKeep, snapshot);
+            setIsRedeemed(true);
+            throw new Error(
+              meltOutcome.errorMessage ?? "Melt outcome ambiguous"
+            );
+          }
           if (meltOutcome.status !== "paid") {
             throw new Error(
               meltOutcome.errorMessage ??

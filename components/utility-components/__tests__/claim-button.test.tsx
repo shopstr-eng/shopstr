@@ -41,6 +41,8 @@ import {
 } from "@/utils/nostr/dispute-records";
 import { updateDisputeStatusWithSigner } from "@/utils/cashu/p2pk-escrow-records";
 import { hashEscrowToken } from "@/utils/cashu/escrow-order-commitment";
+import { STORAGE_KEYS } from "@/utils/storage";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 
 jest.setTimeout(15000);
 
@@ -1352,5 +1354,234 @@ describe("ClaimButton — dispute escrow", () => {
     } finally {
       process.env.NEXT_PUBLIC_ARBITER_NOSTR_PUBKEY = originalArbiterPubkey;
     }
+  });
+});
+
+describe("ClaimButton — redeem melt failure recovery", () => {
+  const existingProof = {
+    id: "keyset1",
+    amount: 50,
+    secret: "existing-secret",
+    C: "C_existing",
+  };
+  const keepProof = {
+    id: "keyset1",
+    amount: 2,
+    secret: "new-keep-secret",
+    C: "C_keep",
+  };
+  const sendProof = {
+    id: "keyset1",
+    amount: 98,
+    secret: "new-send-secret",
+    C: "C_send",
+  };
+
+  beforeEach(() => {
+    mockGetLocalStorageData.mockReturnValue({
+      mints: [],
+      tokens: [existingProof],
+      history: [],
+    });
+    MockCashuWallet.mockImplementation(() =>
+      makeMockWallet({
+        createMeltQuoteBolt11: jest.fn().mockResolvedValue({
+          quote: "melt-quote-1",
+          amount: { toNumber: () => 95 },
+          fee_reserve: { toNumber: () => 3 },
+        }),
+      })
+    );
+    mockSafeSwap.mockResolvedValue({
+      status: "swapped",
+      keep: [keepProof],
+      send: [sendProof],
+    });
+  });
+
+  test("persists keep and send proofs to wallet when melt is unpaid", async () => {
+    mockSafeMeltProofs.mockResolvedValue({
+      status: "unpaid",
+      meltQuote: { quote: "melt-quote-1" },
+      changeProofs: [],
+      errorMessage: "No route found",
+    });
+
+    renderClaimButton("cashuAtoken", { profileLud16: "seller@getalby.com" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+
+    expect(Storage.prototype.setItem).toHaveBeenCalledWith(
+      STORAGE_KEYS.TOKENS,
+      JSON.stringify([existingProof, keepProof, sendProof])
+    );
+    expect(Storage.prototype.setItem).toHaveBeenCalledWith(
+      STORAGE_KEYS.MINTS,
+      JSON.stringify(["https://testmint.com"])
+    );
+    expect(mockPublishWalletEvent).toHaveBeenCalledWith(
+      mockNostr,
+      mockSigner,
+      { cashuPubkey: CASHU_PUBKEY, cashuPrivkey: CASHU_PRIVKEY },
+      { mints: ["https://testmint.com"] }
+    );
+    expect(Storage.prototype.setItem).toHaveBeenCalledWith(
+      STORAGE_KEYS.HISTORY,
+      expect.stringContaining(`"type":${TRANSACTION_TYPES.RECEIVE}`)
+    );
+    expect(Storage.prototype.setItem).toHaveBeenCalledWith(
+      STORAGE_KEYS.HISTORY,
+      expect.stringContaining(`"amount":100`)
+    );
+    expect(mockPublishProofEvent).toHaveBeenCalledWith(
+      mockNostr,
+      mockSigner,
+      "https://testmint.com",
+      [keepProof, sendProof],
+      "in",
+      "100"
+    );
+    expect(screen.getByRole("button", { name: /Claimed:/i })).toBeDisabled();
+  });
+
+  test("saves keep and quarantines send in save-then-quarantine order when melt is pending", async () => {
+    mockSafeMeltProofs.mockResolvedValue({
+      status: "pending",
+      meltQuote: { quote: "pending-quote-1" },
+      changeProofs: [],
+      errorMessage: "Melt pending",
+    });
+
+    renderClaimButton("cashuAtoken", { profileLud16: "seller@getalby.com" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+
+    const setItemCalls = (Storage.prototype.setItem as jest.Mock).mock.calls;
+    const tokenWrites = setItemCalls
+      .filter(([key]) => key === STORAGE_KEYS.TOKENS)
+      .map(([, value]) => JSON.parse(value));
+    const pendingIndex = setItemCalls.findIndex(
+      ([key]) => key === STORAGE_KEYS.PENDING_WALLET_MELTS
+    );
+    const firstTokenIndex = setItemCalls.findIndex(
+      ([key]) => key === STORAGE_KEYS.TOKENS
+    );
+    const lastTokenIndex = setItemCalls
+      .map(([key]) => key)
+      .lastIndexOf(STORAGE_KEYS.TOKENS);
+
+    expect(tokenWrites).toEqual([
+      [existingProof, keepProof, sendProof],
+      [existingProof, keepProof],
+    ]);
+    expect(firstTokenIndex).toBeLessThan(pendingIndex);
+    expect(pendingIndex).toBeLessThan(lastTokenIndex);
+
+    const pendingRecords = JSON.parse(setItemCalls[pendingIndex]![1]);
+    expect(pendingRecords).toHaveLength(1);
+    expect(pendingRecords[0]).toMatchObject({
+      meltQuoteId: "pending-quote-1",
+      mintUrl: "https://testmint.com",
+      invoice: "lnbc1test",
+      ownerPubkey: "user-pubkey",
+      status: "pending",
+      recoverableProofs: [keepProof],
+      quarantinedProofs: [sendProof],
+    });
+
+    expect(mockPublishProofEvent).toHaveBeenCalledWith(
+      mockNostr,
+      mockSigner,
+      "https://testmint.com",
+      [keepProof],
+      "in",
+      "2"
+    );
+    expect(screen.getByRole("button", { name: /Claimed:/i })).toBeDisabled();
+  });
+
+  test("quarantines send and skips proof event when keep is empty on unknown melt", async () => {
+    mockSafeSwap.mockResolvedValue({
+      status: "swapped",
+      keep: [],
+      send: [sendProof],
+    });
+    mockSafeMeltProofs.mockResolvedValue({
+      status: "unknown",
+      meltQuote: { quote: "unknown-quote-1" },
+      changeProofs: [],
+      errorMessage: "Melt outcome unknown",
+    });
+
+    renderClaimButton("cashuAtoken", { profileLud16: "seller@getalby.com" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+
+    const tokenWrites = (Storage.prototype.setItem as jest.Mock).mock.calls
+      .filter(([key]) => key === STORAGE_KEYS.TOKENS)
+      .map(([, value]) => JSON.parse(value));
+    expect(tokenWrites).toEqual([[existingProof, sendProof], [existingProof]]);
+    expect(mockPublishProofEvent).not.toHaveBeenCalled();
+  });
+
+  test("retains keep and send in tokens if recording pending melt fails", async () => {
+    mockSafeMeltProofs.mockResolvedValue({
+      status: "pending",
+      meltQuote: { quote: "pending-fail-quote" },
+      changeProofs: [],
+      errorMessage: "Melt pending",
+    });
+    (Storage.prototype.setItem as jest.Mock).mockImplementation(
+      (key: string) => {
+        if (key === STORAGE_KEYS.PENDING_WALLET_MELTS) {
+          throw new Error("QuotaExceededError");
+        }
+      }
+    );
+
+    renderClaimButton("cashuAtoken", { profileLud16: "seller@getalby.com" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+
+    const tokenWrites = (Storage.prototype.setItem as jest.Mock).mock.calls
+      .filter(([key]) => key === STORAGE_KEYS.TOKENS)
+      .map(([, value]) => JSON.parse(value));
+    expect(tokenWrites).toEqual([[existingProof, keepProof, sendProof]]);
+  });
+
+  test("aborts before safeSwap when signer returns no owner pubkey", async () => {
+    mockSigner.getPubKey.mockResolvedValueOnce("");
+    renderClaimButton("cashuAtoken", {
+      profileLud16: "seller@getalby.com",
+      userPubkey: "",
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+    expect(mockSafeSwap).not.toHaveBeenCalled();
   });
 });
