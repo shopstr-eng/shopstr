@@ -69,8 +69,10 @@ export default function ShopSubPage() {
     unknown
   > | null>(null);
   const [initialCreatedAt, setInitialCreatedAt] = useState<number>(0);
-  const [isLoading, setIsLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
+  const [lookupState, setLookupState] = useState<
+    "loading" | "found" | "not-found" | "error"
+  >("loading");
+  const [retryCount, setRetryCount] = useState(0);
 
   const pathParts = Array.isArray(shopPath) ? shopPath : [];
   const slug = pathParts[0] || "";
@@ -80,19 +82,19 @@ export default function ShopSubPage() {
     if (!slug) return;
     let isActive = true;
 
-    setIsLoading(true);
-    setNotFound(false);
+    setLookupState("loading");
     setShopPubkey("");
     setInitialShopConfig(null);
     setInitialCreatedAt(0);
 
     const lookupBySlug = async () => {
+      let lookupFailed = false;
       if (!shopMapContext.isLoading) {
         for (const [pubkey, shop] of shopMapContext.shopData.entries()) {
           if (shop?.content?.storefront?.shopSlug === slug) {
             if (!isActive) return;
             setShopPubkey(pubkey);
-            setIsLoading(false);
+            setLookupState("found");
             return;
           }
         }
@@ -110,11 +112,17 @@ export default function ShopSubPage() {
             setShopPubkey(data.pubkey);
             if (data.shopConfig) setInitialShopConfig(data.shopConfig);
             if (data.createdAt) setInitialCreatedAt(Number(data.createdAt));
-            setIsLoading(false);
+            setLookupState("found");
             return;
           }
+          // A successful response without a pubkey confirms there is no
+          // registered storefront. Still check the local profile fallback.
+        } else {
+          lookupFailed = true;
         }
-      } catch {}
+      } catch {
+        lookupFailed = true;
+      }
 
       if (!isActive || shopMapContext.isLoading) return;
 
@@ -129,23 +137,22 @@ export default function ShopSubPage() {
           if (generatedSlug === slug) {
             if (!isActive) return;
             setShopPubkey(pubkey);
-            setIsLoading(false);
+            setLookupState("found");
             return;
           }
         }
       }
 
-      setNotFound(true);
-      setIsLoading(false);
+      setLookupState(lookupFailed ? "error" : "not-found");
     };
 
     lookupBySlug();
     return () => {
       isActive = false;
     };
-  }, [slug, shopMapContext.shopData, shopMapContext.isLoading]);
+  }, [slug, shopMapContext.shopData, shopMapContext.isLoading, retryCount]);
 
-  if (isLoading) {
+  if (lookupState === "loading") {
     return (
       <div className="flex min-h-screen items-center justify-center pt-20">
         <ShopstrSpinner />
@@ -153,7 +160,25 @@ export default function ShopSubPage() {
     );
   }
 
-  if (notFound || !shopPubkey) {
+  if (lookupState === "error") {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center px-4 pt-20 text-center">
+        <h1 className="text-3xl font-bold">Couldn&apos;t load this shop</h1>
+        <p className="mt-4 max-w-md text-gray-500">
+          The storefront lookup failed. Check your connection and try again.
+        </p>
+        <button
+          type="button"
+          onClick={() => setRetryCount((count) => count + 1)}
+          className="bg-primary-blue mt-6 rounded-lg px-6 py-3 font-bold text-white transition-transform hover:-translate-y-0.5"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (lookupState === "not-found" || !shopPubkey) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center pt-20">
         <h1 className="text-3xl font-bold">Page Not Found</h1>

@@ -93,11 +93,15 @@ function rowToNostrEvent(row: DbEventRow): NostrEvent {
   };
 }
 
+const PRODUCT_PAGE_SIZE = 500;
+// Most listings a filtered search reads in one query.
+const SEARCH_SCAN_LIMIT = 100_000;
+
 // With `sellerPubkey`, the limit applies to that seller's listings only, so
 // they are found however many newer listings other sellers have.
 async function fetchAllProductsFromDbStrict(
   sellerPubkey?: string,
-  limit = 500,
+  limit = PRODUCT_PAGE_SIZE,
   offset = 0
 ): Promise<NostrEvent[]> {
   const dbPool = getDbPool();
@@ -207,7 +211,7 @@ async function validateDiscountCodeStrict(
       `SELECT discount_percentage, expiration
        FROM discount_codes
        WHERE code = $1 AND pubkey = $2`,
-      [code, pubkey]
+      [code.trim(), pubkey]
     );
 
     if (result.rows.length === 0) return { valid: false };
@@ -277,8 +281,18 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
     }) => {
       const startTime = Date.now();
       try {
+        // A filter can match a listing older than the newest page, so a
+        // filtered search reads them all in one query. Paging would re-run
+        // the "latest revision of each listing" query for every page.
+        const hasFilter =
+          Boolean(keyword || category || location || currency) ||
+          minPrice !== undefined ||
+          maxPrice !== undefined;
         const events = await withTimeout(
-          fetchAllProductsFromDbStrict(),
+          fetchAllProductsFromDbStrict(
+            undefined,
+            hasFilter ? SEARCH_SCAN_LIMIT : PRODUCT_PAGE_SIZE
+          ),
           DB_TIMEOUT_MS,
           "fetchAllProductsFromDb"
         );

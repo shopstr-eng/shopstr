@@ -6,6 +6,7 @@ import parseTags, {
 } from "@/utils/parsers/product-parser-functions";
 import { getListingSlug } from "@/utils/url-slugs";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
+import { useLocalStorageSubscription } from "@/utils/hooks/useLocalStorageSubscription";
 import { ProfileWithDropdown } from "./profile/profile-dropdown";
 import { DisplayCheckoutCost } from "./display-monetary-info";
 import {
@@ -58,6 +59,12 @@ import { CartDiscountsMap, isCartDiscountsMap } from "@/utils/cart-discounts";
 
 const SUMMARY_CHARACTER_LIMIT = 100;
 
+function readCart() {
+  return storage.getJson<ProductData[]>(STORAGE_KEYS.CART, [], {
+    validate: Array.isArray,
+  });
+}
+
 export default function CheckoutCard({
   productData,
   setInvoiceIsPaid,
@@ -108,7 +115,12 @@ export default function CheckoutCard({
     undefined
   );
   const [hasSizes, setHasSizes] = useState(false);
-  const [isAdded, setIsAdded] = useState(false);
+  const cart = useLocalStorageSubscription<ProductData[]>(
+    STORAGE_KEYS.CART,
+    readCart,
+    []
+  );
+  const isAdded = cart.some((item) => item?.id === productData.id);
 
   const [merchantReview, setMerchantReview] = useState(0);
 
@@ -122,7 +134,6 @@ export default function CheckoutCard({
   );
   const { copy } = useCopyToClipboard();
 
-  const [cart, setCart] = useState<ProductData[]>([]);
   const [selectedVolume, setSelectedVolume] = useState<string>("");
   const [selectedWeight, setSelectedWeight] = useState<string>("");
   const [selectedBulkOption, setSelectedBulkOption] = useState<string>("1");
@@ -239,22 +250,6 @@ export default function CheckoutCard({
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const cartList = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
-    if (cartList && cartList.length > 0) {
-      setCart(cartList);
-    }
-  }, []);
-
-  useEffect(() => {
-    const productExists = cart.some(
-      (item: ProductData) => item.id === productData.id
-    );
-    if (productExists) {
-      setIsAdded(true);
-    }
-  }, [cart, productData.id]);
-
-  useEffect(() => {
     if (
       productData.pubkey &&
       reviewsContext.merchantReviewsData.has(productData.pubkey) &&
@@ -347,7 +342,6 @@ export default function CheckoutCard({
         setShowFailureModal(true);
         return;
       }
-      let updatedCart = [];
       const productToAdd = { ...productData };
 
       if (selectedSize) {
@@ -383,9 +377,11 @@ export default function CheckoutCard({
         }
       }
 
-      updatedCart = [...cart, productToAdd];
-      setCart(updatedCart);
-      storage.setJson(STORAGE_KEYS.CART, updatedCart);
+      const currentCart = readCart();
+      if (currentCart.some((item) => item?.id === productToAdd.id)) {
+        return;
+      }
+      storage.setJson(STORAGE_KEYS.CART, [...currentCart, productToAdd]);
 
       const sellerShop = shopMapContext.shopData.get(productData.pubkey);
       if (

@@ -9,6 +9,10 @@ import {
 } from "react";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 import {
+  hasValidShippingPostcode,
+  isShippingPostcodeRequired,
+} from "@/utils/payments/shipping-postcode";
+import {
   CashuWalletContext,
   ChatsContext,
   ProfileMapContext,
@@ -344,6 +348,7 @@ export default function ProductInvoiceCard({
 
   // Watch form values to validate completion
   const watchedValues = watch();
+  const postcodeRequired = isShippingPostcodeRequired(watchedValues.Country);
   const [selectedPickupLocation, setSelectedPickupLocation] = useState<
     string | null
   >(null);
@@ -406,7 +411,10 @@ export default function ProductInvoiceCard({
         watchedValues.Name?.trim() &&
         watchedValues.Address?.trim() &&
         watchedValues.City?.trim() &&
-        watchedValues["Postal Code"]?.trim() &&
+        hasValidShippingPostcode(
+          watchedValues.Country,
+          watchedValues["Postal Code"]
+        ) &&
         watchedValues["State/Province"]?.trim() &&
         watchedValues.Country?.trim() &&
         (!productData.required || watchedValues.Required?.trim())
@@ -620,7 +628,10 @@ export default function ProductInvoiceCard({
           !shippingData.Name?.trim() ||
           !shippingData.Address?.trim() ||
           !shippingData.City?.trim() ||
-          !shippingData["Postal Code"]?.trim() ||
+          !hasValidShippingPostcode(
+            shippingData.Country,
+            shippingData["Postal Code"]
+          ) ||
           !shippingData["State/Province"]?.trim() ||
           !shippingData.Country?.trim()
         ) {
@@ -740,7 +751,7 @@ export default function ProductInvoiceCard({
     formType === "shipping" && (productData.shippingCost ?? 0) > 0;
   const [shippingPreview, setShippingPreview] = useState<{
     inputs: typeof quoteInputs;
-    quote?: ListingPriceOnlyResponse;
+    pricing?: ListingPricingResult;
     error?: string;
     changed?: boolean;
   }>();
@@ -749,13 +760,13 @@ export default function ProductInvoiceCard({
     requiresShippingQuote && shippingPreview?.inputs === quoteInputs
       ? shippingPreview
       : undefined;
-  const confirmedShippingQuote = currentShippingPreview?.quote;
+  const confirmedShippingPricing = currentShippingPreview?.pricing;
   const submittingPayment = useRef(false);
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
   const canPay =
     isFormValid &&
     !isSubmittingPayment &&
-    (!requiresShippingQuote || !!confirmedShippingQuote);
+    (!requiresShippingQuote || !!confirmedShippingPricing);
 
   useEffect(() => {
     if (!requiresShippingQuote) return;
@@ -763,7 +774,7 @@ export default function ProductInvoiceCard({
     void fetchListingQuote(true, controller.signal)
       .then((quote) => {
         if (!controller.signal.aborted) {
-          setShippingPreview({ inputs: quoteInputs, quote });
+          setShippingPreview({ inputs: quoteInputs, pricing: quote.pricing });
         }
       })
       .catch((error) => {
@@ -786,14 +797,14 @@ export default function ProductInvoiceCard({
   ]);
 
   const reviewShippingQuote = (quote: ListingPriceOnlyResponse) => {
-    if (!confirmedShippingQuote) return true;
-    const shown = confirmedShippingQuote.pricing;
+    if (!confirmedShippingPricing) return true;
+    const shown = confirmedShippingPricing;
     const { pricing } = quote;
     const changed =
       shown.shippingCost !== pricing.shippingCost ||
       shown.currency !== pricing.currency ||
       shown.total !== pricing.total;
-    setShippingPreview({ inputs: quoteInputs, quote, changed });
+    setShippingPreview({ inputs: quoteInputs, pricing, changed });
     return !changed;
   };
 
@@ -828,47 +839,35 @@ export default function ProductInvoiceCard({
   ) => {
     if (
       submittingPayment.current ||
-      (requiresShippingQuote && !confirmedShippingQuote)
+      (requiresShippingQuote && !confirmedShippingPricing)
     )
       return;
     submittingPayment.current = true;
     setIsSubmittingPayment(true);
     try {
-      let price = confirmedShippingQuote?.amount ?? discountedTotal;
+      const currency = displayCurrency;
+      const normalizedCurrency = currency.toLowerCase();
+      if (
+        !Object.prototype.hasOwnProperty.call(
+          currencySelection,
+          currency.toUpperCase()
+        )
+      ) {
+        throw new Error(`${currency} is not a supported currency.`);
+      }
 
-      if (!confirmedShippingQuote) {
-        if (
-          !currencySelection.hasOwnProperty(productData.currency.toUpperCase())
-        ) {
+      // The shipping preview confirms the total in the listing currency.
+      // Convert it at payment time so an older exchange rate cannot block checkout.
+      let price = discountedTotal;
+      if (normalizedCurrency !== "sats" && normalizedCurrency !== "sat") {
+        try {
+          const numSats = await getSatoshiValue({ amount: price, currency });
+          price = Math.round(numSats);
+        } catch (err) {
+          console.warn("Failed to convert price to sats:", err);
           throw new Error(
-            `${productData.currency} is not a supported currency.`
+            `Could not look up the current ${currency} → sats exchange rate. Please try again in a moment.`
           );
-        } else if (
-          currencySelection.hasOwnProperty(
-            productData.currency.toUpperCase()
-          ) &&
-          productData.currency.toLowerCase() !== "sats" &&
-          productData.currency.toLowerCase() !== "sat"
-        ) {
-          try {
-            const currencyData = {
-              amount: price,
-              currency: productData.currency,
-            };
-            const numSats = await getSatoshiValue(currencyData);
-            price = Math.round(numSats);
-          } catch (err) {
-            // Use console.warn so the Next.js dev overlay doesn't escalate
-            // this. Re-throw so the outer onFormSubmit catch surfaces a
-            // real failure modal — silently proceeding with the original
-            // fiat number would charge the buyer the wrong amount.
-            console.warn("Failed to convert price to sats:", err);
-            throw new Error(
-              `Could not look up the current ${productData.currency} → sats exchange rate. Please try again in a moment.`
-            );
-          }
-        } else if (productData.currency.toLowerCase() === "btc") {
-          price = price * 100000000;
         }
       }
 
@@ -895,11 +894,14 @@ export default function ProductInvoiceCard({
 
       const emailAddressTag =
         paymentData.shippingName && paymentData.shippingAddress
-          ? `${paymentData.shippingName}, ${paymentData.shippingAddress}, ${
-              paymentData.shippingCity || ""
-            }, ${paymentData.shippingState || ""}, ${
-              paymentData.shippingPostalCode || ""
-            }, ${paymentData.shippingCountry || ""}`
+          ? buildShippingAddressTag({
+              name: paymentData.shippingName,
+              address: paymentData.shippingAddress,
+              city: paymentData.shippingCity,
+              state: paymentData.shippingState,
+              postalCode: paymentData.shippingPostalCode,
+              country: paymentData.shippingCountry,
+            })
           : undefined;
       pendingOrderRef.current = {
         orderId: "",
@@ -1104,7 +1106,7 @@ export default function ProductInvoiceCard({
       if (!reviewShippingQuote(mintQuote)) return;
       const { request: pr, quote: hash, amount, mintUrl } = mintQuote;
       const serverInvoiceAmount = toCashuMintAmountSats(amount);
-      if (confirmedShippingQuote) {
+      if (confirmedShippingPricing) {
         assertServerAmountWithinTolerance(serverInvoiceAmount, invoiceAmount);
       }
       setShowInvoiceCard(true);
@@ -1435,7 +1437,7 @@ export default function ProductInvoiceCard({
       shippingName &&
       shippingAddress &&
       shippingCity &&
-      shippingPostalCode &&
+      hasValidShippingPostcode(shippingCountry, shippingPostalCode) &&
       shippingState &&
       shippingCountry
     );
@@ -1447,7 +1449,7 @@ export default function ProductInvoiceCard({
         address: shippingAddress!,
         unitNo: shippingUnitNo,
         city: shippingCity!,
-        postalCode: shippingPostalCode!,
+        postalCode: shippingPostalCode,
         state: shippingState!,
         country: shippingCountry!,
       };
@@ -1947,7 +1949,7 @@ export default function ProductInvoiceCard({
           shippingName &&
           shippingAddress &&
           shippingCity &&
-          shippingPostalCode &&
+          hasValidShippingPostcode(shippingCountry, shippingPostalCode) &&
           shippingState &&
           shippingCountry
             ? buildShippingAddressTag({
@@ -2068,7 +2070,7 @@ export default function ProductInvoiceCard({
       shippingName &&
       shippingAddress &&
       shippingCity &&
-      shippingPostalCode &&
+      hasValidShippingPostcode(shippingCountry, shippingPostalCode) &&
       shippingState &&
       shippingCountry
     ) {
@@ -2360,22 +2362,23 @@ export default function ProductInvoiceCard({
     }
   };
 
-  const confirmedPricing = confirmedShippingQuote?.pricing;
-  const displayCurrency = confirmedPricing?.currency ?? productData.currency;
-  const currentPrice = confirmedPricing?.unitPrice ?? listingPrice;
-  const discountAmount = confirmedPricing
-    ? confirmedPricing.unitPrice - confirmedPricing.subtotal
+  const displayCurrency =
+    confirmedShippingPricing?.currency ?? productData.currency;
+  const currentPrice = confirmedShippingPricing?.unitPrice ?? listingPrice;
+  const discountAmount = confirmedShippingPricing
+    ? confirmedShippingPricing.unitPrice - confirmedShippingPricing.subtotal
     : computeDiscountAmount(currentPrice, appliedDiscount);
   const discountedPrice = currentPrice - discountAmount;
   const shippingCostToAdd =
-    confirmedPricing?.shippingCost ??
+    confirmedShippingPricing?.shippingCost ??
     (formType === "shipping" ? (productData.shippingCost ?? 0) : 0);
   const discountedTotal =
-    confirmedPricing?.total ?? discountedPrice + shippingCostToAdd;
+    confirmedShippingPricing?.total ?? discountedPrice + shippingCostToAdd;
   const showShippingCost =
-    !!confirmedPricing || (!requiresShippingQuote && shippingCostToAdd > 0);
+    !!confirmedShippingPricing ||
+    (!requiresShippingQuote && shippingCostToAdd > 0);
   const formattedTotalCost =
-    requiresShippingQuote && !confirmedShippingQuote
+    requiresShippingQuote && !confirmedShippingPricing
       ? "—"
       : formatWithCommas(
           toDisplayAmount(discountedTotal, displayCurrency),
@@ -2604,7 +2607,7 @@ export default function ProductInvoiceCard({
                 name="Postal Code"
                 control={formControl}
                 rules={{
-                  required: "A postal code is required.",
+                  required: postcodeRequired && "A postal code is required.",
                   maxLength: {
                     value: 50,
                     message: "This input exceed maxLength of 50.",
@@ -2619,7 +2622,10 @@ export default function ProductInvoiceCard({
                     fullWidth={true}
                     label={
                       <span>
-                        Postal code <span className="text-red-500">*</span>
+                        Postal code{" "}
+                        {postcodeRequired && (
+                          <span className="text-red-500">*</span>
+                        )}
                       </span>
                     }
                     labelPlacement="inside"
@@ -3139,7 +3145,7 @@ export default function ProductInvoiceCard({
                   )}
 
                   {requiresShippingQuote &&
-                    !confirmedShippingQuote &&
+                    !confirmedShippingPricing &&
                     (currentShippingPreview?.error ? (
                       <div>
                         <p role="alert">{currentShippingPreview.error}</p>

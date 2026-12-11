@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { z } from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ApiKeyRecord } from "@/utils/mcp/auth";
 import { getAgentSigner } from "@/utils/mcp/auth";
@@ -83,10 +84,12 @@ jest.mock("@/utils/mcp/agent-cashu-wallet", () => ({
 // whatever it's given.
 const mockDnsResolveCname = jest.fn();
 const mockDnsResolve4 = jest.fn();
+const mockDnsResolveTxt = jest.fn();
 
 jest.mock("dns", () => ({
   resolveCname: (...args: unknown[]) => (mockDnsResolveCname as any)(...args),
   resolve4: (...args: unknown[]) => (mockDnsResolve4 as any)(...args),
+  resolveTxt: (...args: unknown[]) => mockDnsResolveTxt(...args),
 }));
 
 type ToolResult = {
@@ -737,6 +740,90 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(payload.dTag).toMatch(/^[0-9a-f]{16}$/);
     });
 
+    it.each([
+      "next friday",
+      "31/12/2026",
+      "2026-13-01",
+      // Date.parse would accept these (non-ISO / rolled-over / wrong year);
+      // strict ISO 8601 rejects them (review on #808).
+      "1",
+      "0",
+      "2026-02-30",
+      "12/31/2026",
+      "2026-02-30T00:00:00Z",
+      "2026-02-29", // 2026 is not a leap year
+    ])("refuses the expiration %p without publishing", async (expiration) => {
+      const tool = getCallback();
+
+      const result = await tool({ ...baseParams, expiration });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toMatch(/Invalid expiration/i);
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      // a time without a zone is read in the server's timezone (review on #808)
+      ["2030-12-31T23:59:59", /no timezone/],
+      ["2030-12-31T23:59", /no timezone/],
+      // a past expiration publishes a listing that is already expired (review on #808)
+      ["2000-01-01", /not in the future/],
+      ["0000-01-01", /not in the future/],
+      ["2001-06-15T10:00:00+05:30", /not in the future/],
+    ])(
+      "refuses the expiration %p with a reason and without publishing",
+      async (expiration, reason) => {
+        const tool = getCallback();
+
+        const result = await tool({ ...baseParams, expiration });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toMatch(/Invalid expiration/i);
+        expect(textPayload(result).details).toMatch(reason);
+        expect(signAndPublishEvent).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      ["2030-12-31", Date.UTC(2030, 11, 31) / 1000],
+      ["2030-12-31T23:59:59+05:30", Date.UTC(2030, 11, 31, 18, 29, 59) / 1000],
+      ["2030-12-31T23:59:59-0800", Date.UTC(2031, 0, 1, 7, 59, 59) / 1000],
+    ])(
+      "publishes %p as the same valid_until on any server timezone",
+      async (expiration, expected) => {
+        const tool = getCallback();
+
+        const result = await tool({ ...baseParams, expiration });
+
+        expect(result.isError).not.toBe(true);
+        const template = jest.mocked(signAndPublishEvent).mock
+          .calls[0]![1] as any;
+        const validUntil = (template.tags as string[][]).find(
+          (t) => t[0] === "valid_until"
+        );
+        expect(validUntil).toEqual(["valid_until", String(expected)]);
+      }
+    );
+
+    it("accepts a valid strict-ISO expiration and publishes a numeric valid_until", async () => {
+      const tool = getCallback();
+
+      // 2028 is a leap year; Feb 29 is a real day.
+      const result = await tool({
+        ...baseParams,
+        expiration: "2028-02-29T12:00:00Z",
+      });
+
+      expect(result.isError).not.toBe(true);
+      const template = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as any;
+      const validUntil = (template.tags as string[][]).find(
+        (t) => t[0] === "valid_until"
+      );
+      expect(validUntil).toBeDefined();
+      expect(Number.isNaN(Number(validUntil![1]))).toBe(false);
+    });
+
     it("uses the provided dTag when given", async () => {
       const tool = getCallback();
       const result = await tool({ ...baseParams, dTag: "custom-tag" });
@@ -896,6 +983,35 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
         "update_product_listing"
       );
     }
+
+    it("refuses an unparseable expiration without publishing", async () => {
+      const tool = getCallback();
+
+      const result = await tool({
+        dTag: "existing-tag",
+        expiration: "next friday",
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toMatch(/Invalid expiration/i);
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["2000-01-01", /not in the future/],
+      ["2030-12-31T23:59:59", /no timezone/],
+    ])(
+      "refuses the update expiration %p without publishing",
+      async (expiration, reason) => {
+        const tool = getCallback();
+
+        const result = await tool({ dTag: "existing-tag", expiration });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).details).toMatch(reason);
+        expect(signAndPublishEvent).not.toHaveBeenCalled();
+      }
+    );
 
     it("always includes the d tag even when no other fields are provided", async () => {
       const tool = getCallback();
@@ -1178,8 +1294,8 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
         content: "great!",
         productId: "prod-1",
         ratings: [
-          { category: "quality", value: 5 },
-          { category: "shipping", value: 4 },
+          { category: "quality", value: 1 },
+          { category: "shipping", value: 0.5 },
         ],
       });
 
@@ -1187,12 +1303,28 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
         .calls[0]![1] as any;
       expect(template.tags).toEqual(
         expect.arrayContaining([
-          ["rating", "5", "quality"],
-          ["rating", "4", "shipping"],
+          ["rating", "1", "quality"],
+          ["rating", "0.5", "shipping"],
         ])
       );
       expect(template.kind).toBe(31555);
       expect(template.content).toBe("great!");
+    });
+
+    it("only accepts rating values from 0 to 1", () => {
+      getCallback();
+      const schema = z.object(
+        toolRegistry.get("publish_review")!.options.inputSchema
+      );
+      const parse = (value: number) =>
+        schema.safeParse({
+          content: "ok",
+          productId: "prod-1",
+          ratings: [{ category: "thumb", value }],
+        }).success;
+
+      expect([0, 0.5, 1].map(parse)).toEqual([true, true, true]);
+      expect([-1, 1.5, 2, 5].map(parse)).toEqual([false, false, false, false]);
     });
 
     it("calls cacheEvent in addition to signAndPublishEvent", async () => {
@@ -1866,26 +1998,33 @@ describe("registerWriteTools — (community & messaging)", () => {
       );
     });
 
-    it("adds an item tag referencing productAddress when provided", async () => {
-      const order = mockMcpOrder({
-        seller_pubkey: TEST_PUBKEY,
-        buyer_pubkey: "buyer-pubkey",
-      });
-      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
-      jest
-        .mocked(updateMcpOrderStatus)
-        .mockResolvedValueOnce({ ...order, order_status: "shipped" } as any);
-      const tool = getCallback();
+    it.each([1, 3])(
+      "includes the product address and purchased quantity %i in the item tag",
+      async (quantity) => {
+        const order = mockMcpOrder({
+          seller_pubkey: TEST_PUBKEY,
+          buyer_pubkey: "buyer-pubkey",
+          quantity,
+        });
+        jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
+        jest
+          .mocked(updateMcpOrderStatus)
+          .mockResolvedValueOnce({ ...order, order_status: "shipped" } as any);
+        const tool = getCallback();
+        const productAddress = "30402:seller:dtag";
 
-      await tool({ ...baseParams, productAddress: "30402:seller:dtag" });
+        await tool({ ...baseParams, productAddress });
 
-      const innerEvent = JSON.parse(
-        jest.mocked(createGiftWrapEvent).mock.calls[0]![0] as string
-      );
-      expect(innerEvent.tags).toEqual(
-        expect.arrayContaining([["item", "30402:seller:dtag", "1"]])
-      );
-    });
+        const innerEvent = JSON.parse(
+          jest.mocked(createGiftWrapEvent).mock.calls[0]![0] as string
+        );
+        expect(innerEvent.tags).toContainEqual([
+          "item",
+          productAddress,
+          String(quantity),
+        ]);
+      }
+    );
 
     it("returns 'Unauthorized order update' when the final updateMcpOrderStatus resolves null despite passing the initial check", async () => {
       const order = mockMcpOrder({
@@ -1919,6 +2058,21 @@ describe("registerWriteTools — (community & messaging)", () => {
       expect(mockRelayManagerMethods.close).toHaveBeenCalledTimes(1);
       expect(result.isError).toBe(true);
       expect(textPayload(result).error).toBe("Failed to send shipping update");
+    });
+
+    it("returns the thrown error's message as the failure details", async () => {
+      jest
+        .mocked(getMcpOrder)
+        .mockRejectedValueOnce(new Error("order lookup failed"));
+      const tool = getCallback();
+
+      const result = await tool(baseParams);
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result)).toMatchObject({
+        error: "Failed to send shipping update",
+        details: "order lookup failed",
+      });
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
@@ -2724,6 +2878,65 @@ describe("registerWriteTools — (community & messaging)", () => {
       expect(textPayload(bySender).messages.map((m: any) => m.eventId)).toEqual(
         ["inquiry"]
       );
+    });
+
+    it("finds a subject or sender match that sits beyond the first limit * 3 messages", async () => {
+      const fixture = () => [
+        ...Array.from({ length: 5 }, (_, i) =>
+          buildMockMessage({
+            id: `noise-${i}`,
+            senderPubkey: "noisy-sender",
+            tags: [["subject", "listing-inquiry"]],
+          })
+        ),
+        buildMockMessage({
+          id: "late-order",
+          senderPubkey: "late-sender",
+          tags: [["subject", "order-info"]],
+        }),
+      ];
+      const tool = getCallback();
+
+      jest
+        .mocked(fetchAllMessagesFromDb)
+        .mockResolvedValueOnce(fixture() as any);
+      const bySubject = await tool({ subject: "order-info", limit: 1 });
+      expect(
+        textPayload(bySubject).messages.map((m: any) => m.eventId)
+      ).toEqual(["late-order"]);
+
+      jest
+        .mocked(fetchAllMessagesFromDb)
+        .mockResolvedValueOnce(fixture() as any);
+      const bySender = await tool({ senderPubkey: "late-sender", limit: 1 });
+      expect(textPayload(bySender).messages.map((m: any) => m.eventId)).toEqual(
+        ["late-order"]
+      );
+    });
+
+    it("reports hasMore only when another message matches the filter", async () => {
+      const fixture = () => [
+        buildMockMessage({ id: "o1", tags: [["subject", "order-info"]] }),
+        buildMockMessage({ id: "i1", tags: [["subject", "listing-inquiry"]] }),
+        buildMockMessage({ id: "o2", tags: [["subject", "order-info"]] }),
+      ];
+      const tool = getCallback();
+
+      jest
+        .mocked(fetchAllMessagesFromDb)
+        .mockResolvedValueOnce(fixture() as any);
+      const first = textPayload(
+        await tool({ subject: "order-info", limit: 1 })
+      );
+      expect(first.messages.map((m: any) => m.eventId)).toEqual(["o1"]);
+      expect(first.hasMore).toBe(true);
+
+      jest
+        .mocked(fetchAllMessagesFromDb)
+        .mockResolvedValueOnce(fixture() as any);
+      const all = textPayload(await tool({ subject: "order-info", limit: 2 }));
+      expect(all.messages).toHaveLength(2);
+      expect(all.hasMore).toBe(false);
     });
 
     it("respects limit and sets hasMore based on the pre-limit candidate count", async () => {
@@ -3873,7 +4086,23 @@ describe("registerWriteTools — (custom domain)", () => {
     mockDnsResolve4.mockImplementation((_domain: string, cb: any) =>
       cb(new Error("NXDOMAIN"))
     );
+    mockDnsResolveTxt.mockImplementation(
+      (
+        _domain: string,
+        cb: (err: Error | null, records?: string[][]) => void
+      ) => cb(new Error("ENODATA"))
+    );
   });
+
+  // The record the caller publishes to show they control the domain.
+  function ownershipRecordPublished(pubkey = TEST_PUBKEY) {
+    mockDnsResolveTxt.mockImplementation(
+      (host: string, cb: (err: Error | null, records?: string[][]) => void) =>
+        host === "_shopstr-verify.shop.example.com"
+          ? cb(null, [[`shopstr-verify=${pubkey}`]])
+          : cb(new Error("ENODATA"))
+    );
+  }
 
   describe.each(["manage_custom_domain"])("%s — shared guards", (toolName) => {
     it("returns a permission error when apiKey.permissions is not full_access", async () => {
@@ -4030,7 +4259,7 @@ describe("registerWriteTools — (custom domain)", () => {
       expect(payload.dnsOk).toBe(false);
       expect(payload.aOk).toBe(false);
       expect(payload.instructions).toBe(
-        "Please add a CNAME record pointing shop.example.com to shopstr.market, or an A record pointing to 34.111.179.208."
+        `Please add a CNAME record pointing shop.example.com to shopstr.market, or an A record pointing to 34.111.179.208. Then add a TXT record at _shopstr-verify.shop.example.com with the value shopstr-verify=${TEST_PUBKEY}.`
       );
       expect(payload.instructions).not.toContain("milk.market");
       expect(payload.instructions).not.toContain("75.2.60.5");
@@ -4070,7 +4299,70 @@ describe("registerWriteTools — (custom domain)", () => {
       mockDnsResolveCname.mockImplementationOnce((_domain: string, cb: any) =>
         cb(null, ["shopstr.market"])
       );
+      ownershipRecordPublished();
     }
+
+    it.each<[string, (() => void) | undefined]>([
+      ["no ownership record", undefined],
+      [
+        "an ownership record for another pubkey",
+        () => ownershipRecordPublished("b".repeat(64)),
+      ],
+    ])(
+      "action='register' refuses a domain pointing at Shopstr with %s, without writing",
+      async (_, publish) => {
+        const { insertMock } = poolWithSlug("fresh-farm");
+        mockDnsResolveCname.mockImplementationOnce(
+          (
+            _domain: string,
+            cb: (err: Error | null, records?: string[]) => void
+          ) => cb(null, ["shopstr.market"])
+        );
+        publish?.();
+        const tool = getCallback();
+
+        const result = await tool({
+          action: "register",
+          domain: "shop.example.com",
+        });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toBe("Ownership verification failed");
+        expect(textPayload(result).details).toBe(
+          `Add a TXT record at _shopstr-verify.shop.example.com with the value shopstr-verify=${TEST_PUBKEY}, then try again.`
+        );
+        expect(insertMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it("action='verify' reports the ownership record separately from DNS", async () => {
+      mockDnsResolveCname.mockImplementationOnce(
+        (
+          _domain: string,
+          cb: (err: Error | null, records?: string[]) => void
+        ) => cb(null, ["shopstr.market"])
+      );
+      const tool = getCallback();
+
+      const missing = textPayload(
+        await tool({ action: "verify", domain: "shop.example.com" })
+      );
+      expect(missing).toMatchObject({
+        dnsOk: true,
+        ownershipOk: false,
+        instructions: `Add a TXT record at _shopstr-verify.shop.example.com with the value shopstr-verify=${TEST_PUBKEY}.`,
+      });
+
+      dnsPointsToShopstr();
+      const ready = textPayload(
+        await tool({ action: "verify", domain: "shop.example.com" })
+      );
+      expect(ready).toMatchObject({
+        dnsOk: true,
+        ownershipOk: true,
+        instructions: "DNS is correctly configured.",
+      });
+    });
 
     function poolWithSlug(slug: string | null, insert?: jest.Mock) {
       const insertMock = insert ?? jest.fn().mockResolvedValue({ rowCount: 1 });

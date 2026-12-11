@@ -445,6 +445,28 @@ describe("supportsShipping / supportsPickup / requiresPickupLocation", () => {
 });
 
 describe("form validity (useEffect)", () => {
+  it("requires a postcode again when the buyer changes to a destination that uses one", async () => {
+    renderProductInvoiceCard({ shippingType: "Added Cost", shippingCost: 100 });
+    mockFetchJsonOnce(makeShippingQuote(500, 500, 100));
+    selectShipping();
+    const payButton = screen.getByRole("button", {
+      name: /Pay with Lightning/,
+    });
+    fillShippingForm({
+      Name: "Ada Lovelace",
+      Address: "123 Main St",
+      City: "Dubai",
+      "State/Province": "Dubai",
+      Country: "United Arab Emirates",
+    });
+    await waitFor(() => expect(payButton).toBeEnabled());
+
+    fillShippingForm({ Country: "USA" });
+    await waitFor(() => expect(payButton).toBeDisabled());
+    fillShippingForm({ "Postal Code": "12345" });
+    await waitFor(() => expect(payButton).toBeEnabled());
+  });
+
   it("isFormValid is false until all required shipping fields are non-empty (post-trim)", async () => {
     renderProductInvoiceCard({
       shippingType: "Added Cost",
@@ -691,6 +713,53 @@ describe("discount/total display (currentPrice/appliedDiscount)", () => {
         "1,000 SATS"
       );
     });
+
+    it.each([0, 2])(
+      "uses the current exchange rate when paying for a USD listing with %s USD shipping",
+      async (shippingCost) => {
+        const total = 10 + shippingCost;
+        const { setInvoiceGenerationFailed } = renderProductInvoiceCard({
+          shippingType: "Added Cost",
+          currency: "USD",
+          price: 10,
+          shippingCost: 2,
+        });
+        const pricing = {
+          currency: "USD",
+          unitPrice: 10,
+          subtotal: 10,
+          shippingCost,
+          total,
+        };
+        mockFetchJsonOnce(makeMintQuoteResponse({ amount: 10000, pricing }));
+        selectShipping();
+        fillShippingForm(address);
+
+        const payButton = screen.getByRole("button", {
+          name: /Pay with Lightning/,
+        });
+        await waitFor(() => expect(payButton).toBeEnabled());
+        expect(payButton).toHaveTextContent(`${total} USD`);
+        expect(mockGetSatoshiValue).not.toHaveBeenCalled();
+
+        mockGetSatoshiValue.mockResolvedValueOnce(10300);
+        const invoice = makeMintQuoteResponse({ amount: 10300, pricing });
+        mockFetchJsonOnce(invoice);
+        fireEvent.click(payButton);
+
+        await waitFor(() =>
+          expect(QRCode.toDataURL).toHaveBeenCalledWith(invoice.request)
+        );
+        expect(mockGetSatoshiValue).toHaveBeenCalledWith({
+          amount: total,
+          currency: "USD",
+        });
+        expect(setInvoiceGenerationFailed).not.toHaveBeenCalled();
+        expect(
+          screen.queryByText(/Review the new total/)
+        ).not.toBeInTheDocument();
+      }
+    );
 
     it("shows the new total for review if shipping changes before invoicing", async () => {
       mockFetchJsonOnce(makeShippingQuote(1000, 1000, 0));
@@ -1341,7 +1410,7 @@ describe("sendTokens — seller payout branches", () => {
     );
   });
 
-  it("captures the shipping address in the pending record for a shipping order with no pickup location", async () => {
+  it("captures a shipping address without a postcode in the pending payout record", async () => {
     mockGetLocalStorageData.mockReturnValue({
       ...DEFAULT_LOCAL_STORAGE_DATA,
       tokens: [{ id: "ks1", amount: 1000, secret: "s1" }],
@@ -1359,10 +1428,9 @@ describe("sendTokens — seller payout branches", () => {
     fillShippingForm({
       Name: "Ada Lovelace",
       Address: "123 Main St",
-      City: "Metropolis",
-      "Postal Code": "12345",
-      "State/Province": "NY",
-      Country: "USA",
+      City: "Dubai",
+      "State/Province": "Dubai",
+      Country: "United Arab Emirates",
     });
     mockFetchJsonOnce(quote);
     mockResolveSellerCheckoutProfile.mockResolvedValueOnce({
@@ -1408,7 +1476,8 @@ describe("sendTokens — seller payout branches", () => {
     expect(pendingRecords).toEqual([
       expect.objectContaining({
         meltQuoteId: "pending-quote",
-        address: "Ada Lovelace, 123 Main St, Metropolis, NY, 12345, USA",
+        address:
+          "Ada Lovelace, 123 Main St, Dubai, Dubai, United Arab Emirates",
       }),
     ]);
     expect(pendingRecords[0]!.pickup).toBeUndefined();
@@ -1485,55 +1554,68 @@ describe("sendTokens — seller payout branches", () => {
     );
   });
 
-  it("includes shipping address details in the order event when formType is 'shipping'", async () => {
-    mockGetLocalStorageData.mockReturnValue({
-      ...DEFAULT_LOCAL_STORAGE_DATA,
-      tokens: [{ id: "ks1", amount: 1000, secret: "s1" }],
-    });
-    const { setCashuPaymentSent } = renderProductInvoiceCard({
-      shippingType: "Added Cost",
-      shippingCost: 100,
-    });
-    mockFetchJsonOnce(makeShippingQuote(500, 500, 0));
-    selectShipping();
-    fillShippingForm({
-      Name: "Ada Lovelace",
-      Address: "123 Main St",
-      City: "Metropolis",
-      "Postal Code": "12345",
-      "State/Province": "NY",
-      Country: "USA",
-    });
-    mockFetchJsonOnce(makeShippingQuote(500, 500, 0));
+  it.each([
+    ["USA", "Metropolis", "NY", "12345", "Metropolis, NY, 12345, USA"],
+    [
+      "United Arab Emirates",
+      "Dubai",
+      "Dubai",
+      "",
+      "Dubai, Dubai, United Arab Emirates",
+    ],
+  ])(
+    "sends the seller the shipping address for %s",
+    async (country, city, region, postcode, formatted) => {
+      mockGetLocalStorageData.mockReturnValue({
+        ...DEFAULT_LOCAL_STORAGE_DATA,
+        tokens: [{ id: "ks1", amount: 1000, secret: "s1" }],
+      });
+      const { setCashuPaymentSent } = renderProductInvoiceCard({
+        shippingType: "Added Cost",
+        shippingCost: 100,
+      });
+      const quote = makeShippingQuote(500, 500, 0);
+      mockFetchJsonOnce(quote);
+      selectShipping();
+      fillShippingForm({
+        Name: "Ada Lovelace",
+        Address: "123 Main St",
+        City: city,
+        "Postal Code": postcode,
+        "State/Province": region,
+        Country: country,
+      });
+      mockFetchJsonOnce(quote);
 
-    const payButton = screen.getByRole("button", { name: /Pay with Cashu/ });
-    await waitFor(() => expect(payButton).toBeEnabled());
-    fireEvent.click(payButton);
+      const payButton = screen.getByRole("button", { name: /Pay with Cashu/ });
+      await waitFor(() => expect(payButton).toBeEnabled());
+      fireEvent.click(payButton);
 
-    await waitFor(
-      () => expect(setCashuPaymentSent).toHaveBeenCalledWith(true),
-      {
-        timeout: 5000,
-      }
-    );
-    const shippingCall = mockConstructGiftWrappedEvent.mock.calls.find(
-      ([, recipient, , subject]) =>
-        recipient === SELLER_PUBKEY && subject === "order-info"
-    );
+      await waitFor(
+        () => expect(setCashuPaymentSent).toHaveBeenCalledWith(true),
+        {
+          timeout: 5000,
+        }
+      );
+      const shippingCall = mockConstructGiftWrappedEvent.mock.calls.find(
+        ([, recipient, , subject]) =>
+          recipient === SELLER_PUBKEY && subject === "order-info"
+      );
 
-    expect(shippingCall).toBeDefined();
-    expect(shippingCall![2]).toBe(
-      "Please ship the product to Ada Lovelace at 123 Main St, Metropolis, NY, 12345, USA."
-    );
-    expect(shippingCall![4]).toEqual(
-      expect.objectContaining({
-        quantity: 1,
-        address: "Ada Lovelace, 123 Main St, Metropolis, NY, 12345, USA",
-        donationAmount: 11,
-        donationPercentage: 2.1,
-      })
-    );
-  });
+      expect(shippingCall).toBeDefined();
+      expect(shippingCall![2]).toBe(
+        `Please ship the product to Ada Lovelace at 123 Main St, ${formatted}.`
+      );
+      expect(shippingCall![4]).toEqual(
+        expect.objectContaining({
+          quantity: 1,
+          address: `Ada Lovelace, 123 Main St, ${formatted}`,
+          donationAmount: 11,
+          donationPercentage: 2.1,
+        })
+      );
+    }
+  );
 
   it("includes pickup and excludes shipping address when formType is 'contact'", async () => {
     mockGetLocalStorageData.mockReturnValue({

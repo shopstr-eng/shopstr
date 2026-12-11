@@ -22,6 +22,8 @@ import {
   checkCustomDomainDns,
   CUSTOM_DOMAIN_CNAME_TARGET,
   CUSTOM_DOMAIN_KNOWN_IPS,
+  customDomainOwnershipRecord,
+  hasCustomDomainOwnershipRecord,
 } from "@/utils/storefront-domain-dns";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
 import {
@@ -114,6 +116,78 @@ function errorResponse(message: string, details: string, startTime: number) {
     ],
     isError: true,
   };
+}
+
+// An unparseable date would be published as `valid_until: "NaN"`, which readers drop, so the
+// listing would never expire; a past date publishes a listing that is already expired. Returns
+// the error to answer with, or null when the date is usable.
+function invalidExpirationResponse(
+  expiration: string | undefined,
+  startTime: number
+) {
+  if (!expiration) return null;
+  const problem = expirationProblem(expiration, Date.now());
+  if (!problem) return null;
+  return errorResponse("Invalid expiration date", problem, startTime);
+}
+
+// Strict ISO 8601 (YYYY-MM-DD, optional time with a required timezone), checked before
+// `Date.parse`. `Date.parse` alone is too lenient: it accepts "1" (-> 2000-12-31), "0"
+// (-> 1999-12-31), non-ISO forms like "12/31/2026" (read in the server's local timezone), and
+// silently rolls impossible dates over ("2026-02-30" -> 2026-03-02), any of which would publish a
+// wrong `valid_until`. The timestamp writers use `new Date(...)`, which shares this parsing.
+// The timezone group is optional here so a time without one gets its own message below.
+const ISO_8601_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+
+const ISO_8601_EXAMPLE = "2030-12-31T23:59:59Z";
+
+// Why `value` cannot be a listing expiration, or null when it can. The seller form only offers
+// times from now on (`min` on its datetime input), so a past expiration is refused here too.
+function expirationProblem(value: string, now: number): string | null {
+  const unreadable = `Could not read "${value}" as a date. Use ISO 8601, for example ${ISO_8601_EXAMPLE}.`;
+  const match = ISO_8601_RE.exec(value);
+  if (!match || !isValidIso8601Date(match, value)) return unreadable;
+
+  // A date alone is read as UTC midnight, but a time without a zone is read in the server's
+  // timezone, so the same input would expire at different moments on different servers.
+  if (match[4] !== undefined && match[7] === undefined) {
+    return `"${value}" has a time but no timezone. Add Z or an offset such as +05:30, for example ${ISO_8601_EXAMPLE}.`;
+  }
+
+  if (Date.parse(value) <= now) {
+    return `"${value}" is not in the future, so the listing would be published already expired. Use a later date, for example ${ISO_8601_EXAMPLE}.`;
+  }
+  return null;
+}
+
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return DAYS_IN_MONTH[month - 1]!;
+}
+
+function isValidIso8601Date(match: RegExpExecArray, value: string): boolean {
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > daysInMonth(year, month)) return false;
+
+  // Reject an out-of-range time (incl. ISO 24:00 / leap-second 60) that `Date` would roll over.
+  if (match[4] !== undefined) {
+    if (Number(match[4]) > 23) return false;
+    if (Number(match[5]) > 59) return false;
+    if (match[6] !== undefined && Number(match[6]) > 59) return false;
+  }
+
+  // Final safety: `Date` must actually parse it to a finite timestamp.
+  return !Number.isNaN(Date.parse(value));
 }
 
 function walletErrorResponse(
@@ -814,6 +888,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (apiKey.permissions !== "full_access") return permissionError();
       const signer = await getSigner(apiKey);
       if (!signer) return noSignerError();
+      const badExpiration = invalidExpirationResponse(
+        params.expiration,
+        startTime
+      );
+      if (badExpiration) return badExpiration;
 
       try {
         const pubkey = signer.getPubKey();
@@ -1069,6 +1148,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (apiKey.permissions !== "full_access") return permissionError();
       const signer = await getSigner(apiKey);
       if (!signer) return noSignerError();
+      const badExpiration = invalidExpirationResponse(
+        params.expiration,
+        startTime
+      );
+      if (badExpiration) return badExpiration;
 
       try {
         const tags: string[][] = [["d", params.dTag]];
@@ -1297,7 +1381,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
               .describe(
                 "Rating category. Shopstr uses 'thumb' (overall), 'quality', 'accuracy', 'value', 'delivery'"
               ),
-            value: z.number().describe("Rating value from 0 (bad) to 1 (good)"),
+            // The site clamps every rating into 0..1 when it reads a review
+            // (parseRatingValue), so a value outside it would show as a
+            // different score than the one sent: 2 on a 1-5 scale becomes 1.
+            value: z
+              .number()
+              .min(0)
+              .max(1)
+              .describe("Rating value from 0 (bad) to 1 (good)"),
           })
         )
         .optional()
@@ -1788,7 +1879,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         ];
 
         if (params.productAddress) {
-          innerTags.push(["item", params.productAddress, "1"]);
+          innerTags.push([
+            "item",
+            params.productAddress,
+            String(order.quantity || 1),
+          ]);
         }
 
         const innerEvent = {
@@ -2129,12 +2224,19 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         }
 
         const limit = params.limit || 20;
-        filtered = filtered.slice(0, limit * 3);
+        // Without a subject or sender filter, look at a bounded window so we
+        // don't decrypt the whole inbox. With one, the matches can sit
+        // anywhere in the inbox, so keep scanning until there are enough.
+        const hasContentFilter = Boolean(params.subject || params.senderPubkey);
+        const candidates = hasContentFilter
+          ? filtered
+          : filtered.slice(0, limit * 3);
 
         const decryptedMessages: any[] = [];
 
-        for (const msg of filtered) {
-          if (decryptedMessages.length >= limit) break;
+        for (const msg of candidates) {
+          // One extra match tells us whether there is a next page.
+          if (decryptedMessages.length > limit) break;
 
           try {
             // Rejects rumors whose pubkey does not match the seal signer,
@@ -2177,9 +2279,9 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         return successResponse(
           {
-            messages: decryptedMessages,
-            total: decryptedMessages.length,
-            hasMore: filtered.length > limit,
+            messages: decryptedMessages.slice(0, limit),
+            total: Math.min(decryptedMessages.length, limit),
+            hasMore: decryptedMessages.length > limit,
           },
           startTime
         );
@@ -2757,7 +2859,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "manage_custom_domain",
-    "Verify and register a custom domain for your Shopstr storefront. Checks that the domain's CNAME or A record points to shopstr.market, then records the mapping in the database.",
+    "Verify and register a custom domain for your Shopstr storefront. Checks that the domain's CNAME or A record points to shopstr.market and that a TXT record at _shopstr-verify.<domain> holds your pubkey, then records the mapping in the database.",
     {
       domain: z
         .string()
@@ -2808,8 +2910,28 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const { dnsOk, cnameOk, aOk, resolvedCname, resolvedIps } =
           await checkCustomDomainDns(domain);
+        const ownership = customDomainOwnershipRecord(domain, pubkey);
+        const ownershipOk = await hasCustomDomainOwnershipRecord(
+          domain,
+          pubkey
+        );
+        const ownershipStep = `add a TXT record at ${ownership.host} with the value ${ownership.value}`;
 
         if (params.action === "verify") {
+          const steps = [
+            ...(dnsOk
+              ? []
+              : [
+                  `Please add a CNAME record pointing ${domain} to ${CUSTOM_DOMAIN_CNAME_TARGET}, or an A record pointing to ${CUSTOM_DOMAIN_KNOWN_IPS[0]}.`,
+                ]),
+            ...(ownershipOk
+              ? []
+              : [
+                  dnsOk
+                    ? `Add a TXT record at ${ownership.host} with the value ${ownership.value}.`
+                    : `Then ${ownershipStep}.`,
+                ]),
+          ];
           return successResponse(
             {
               domain,
@@ -2818,9 +2940,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
               aOk,
               resolvedCname,
               resolvedIps,
-              instructions: dnsOk
-                ? "DNS is correctly configured."
-                : `Please add a CNAME record pointing ${domain} to ${CUSTOM_DOMAIN_CNAME_TARGET}, or an A record pointing to ${CUSTOM_DOMAIN_KNOWN_IPS[0]}.`,
+              ownershipOk,
+              ownershipRecord: ownership,
+              instructions:
+                steps.length === 0
+                  ? "DNS is correctly configured."
+                  : steps.join(" "),
             },
             startTime
           );
@@ -2831,6 +2956,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             return errorResponse(
               "DNS verification failed",
               `Domain ${domain} does not point to ${CUSTOM_DOMAIN_CNAME_TARGET}. Please configure your DNS first.`,
+              startTime
+            );
+          }
+          if (!ownershipOk) {
+            return errorResponse(
+              "Ownership verification failed",
+              `Add a TXT record at ${ownership.host} with the value ${ownership.value}, then try again.`,
               startTime
             );
           }

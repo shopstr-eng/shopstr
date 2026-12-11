@@ -1824,13 +1824,7 @@ export async function fetchAllMessagesFromDb(
     const result = await client.query(query, params);
 
     return result.rows.map((row) => ({
-      id: row.id,
-      pubkey: row.pubkey,
-      created_at: row.created_at,
-      kind: row.kind,
-      tags: row.tags,
-      content: row.content,
-      sig: row.sig,
+      ...mapCachedEventRow(row),
       is_read: row.is_read,
     }));
   } catch (error) {
@@ -3364,7 +3358,7 @@ export async function validateDiscountCode(
     client = await dbPool.connect();
     const result = await client.query(
       `SELECT discount_percentage, expiration FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code, pubkey]
+      [code.trim(), pubkey]
     );
 
     if (result.rows.length === 0) {
@@ -3781,6 +3775,47 @@ export async function fetchCommunityByPubkeyAndIdentifier(
   } catch (error) {
     console.error("Failed to fetch community by pubkey and identifier:", error);
     return null;
+  } finally {
+    if (client) client.release();
+  }
+}
+
+// Counts and newest times for /api/mcp/status, computed in the database
+// instead of loading every profile and review. Shops are kind 30019 profiles;
+// the newest profile time covers every profile kind.
+export async function fetchMcpStatusCountsFromDb(): Promise<{
+  shopProfiles: number;
+  latestProfileCreatedAt: number;
+  reviews: number;
+  latestReviewCreatedAt: number;
+}> {
+  const dbPool = getDbPool();
+  let client;
+
+  try {
+    client = await dbPool.connect();
+    const result = await client.query(
+      `SELECT
+         (SELECT COUNT(*) FROM profile_events WHERE kind = 30019) AS shop_profiles,
+         (SELECT MAX(created_at) FROM profile_events) AS latest_profile,
+         (SELECT COUNT(*) FROM review_events WHERE kind = 31555) AS reviews,
+         (SELECT MAX(created_at) FROM review_events WHERE kind = 31555) AS latest_review`
+    );
+    const row = result.rows[0];
+    return {
+      shopProfiles: Number(row.shop_profiles),
+      latestProfileCreatedAt: Number(row.latest_profile ?? 0),
+      reviews: Number(row.reviews),
+      latestReviewCreatedAt: Number(row.latest_review ?? 0),
+    };
+  } catch (error) {
+    console.error("Failed to fetch MCP status counts from database:", error);
+    return {
+      shopProfiles: 0,
+      latestProfileCreatedAt: 0,
+      reviews: 0,
+      latestReviewCreatedAt: 0,
+    };
   } finally {
     if (client) client.release();
   }

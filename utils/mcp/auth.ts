@@ -1,4 +1,5 @@
-import { pbkdf2Sync, randomBytes, timingSafeEqual } from "crypto";
+import { pbkdf2, pbkdf2Sync, randomBytes, timingSafeEqual } from "crypto";
+import { promisify } from "util";
 import type { NextApiRequest, NextApiResponse } from "next";
 import type { PoolClient } from "pg";
 import { getDbPool } from "@/utils/db/db-service";
@@ -238,13 +239,23 @@ export async function getAgentSigner(
   }
 }
 
-export function verifyApiKey(key: string, storedHash: string): boolean {
+const pbkdf2Async = promisify(pbkdf2);
+
+// Hashing runs on the thread pool: 100,000 rounds on the request thread held
+// up every other request for the length of each check.
+export async function verifyApiKey(
+  key: string,
+  storedHash: string
+): Promise<boolean> {
   const parts = storedHash.split("$");
   if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
-  const iterations = parseInt(parts[1]!, 10);
+  const iterations = Number(parts[1]);
   const salt = Buffer.from(parts[2]!, "hex");
   const expectedKey = Buffer.from(parts[3]!, "hex");
-  const derivedKey = pbkdf2Sync(
+  // An empty hash would compare equal to any key.
+  if (!Number.isSafeInteger(iterations) || iterations < 1) return false;
+  if (expectedKey.length === 0) return false;
+  const derivedKey = await pbkdf2Async(
     key,
     Uint8Array.from(salt),
     iterations,
@@ -271,9 +282,13 @@ export async function validateApiKey(
       [prefix]
     );
 
-    const match = result.rows.find((row: ApiKeyRecord) =>
-      verifyApiKey(key, row.key_hash)
-    );
+    let match: ApiKeyRecord | undefined;
+    for (const row of result.rows as ApiKeyRecord[]) {
+      if (await verifyApiKey(key, row.key_hash)) {
+        match = row;
+        break;
+      }
+    }
     if (!match) return null;
 
     await client.query(

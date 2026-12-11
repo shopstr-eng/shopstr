@@ -4,7 +4,7 @@ import { hodlDisplayStatus } from "@/utils/lightning/hodl-fulfillment";
 import { updateHodlOrderFulfillment } from "@/utils/lightning/hodl-order-client";
 
 import { useHodlOrders } from "@/utils/hooks/use-hodl-orders";
-import { useEffect, useState, useContext, useRef } from "react";
+import { useEffect, useState, useContext, useMemo, useRef } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { nip19 } from "nostr-tools";
 import {
@@ -29,6 +29,12 @@ import HodlOrderActions from "@/components/hodl/hodl-order-actions";
 import DisplayProductModal from "@/components/display-product-modal";
 import AddressChangeModal from "@/components/utility-components/address-change-modal";
 import { getStoredBuyerP2pkEscrowRecords } from "@/utils/cashu/p2pk-escrow-records";
+import {
+  buildProductAddress,
+  getProductDTag,
+  PRODUCT_KIND,
+} from "@/utils/db/product-deletions";
+import { selectPreferredReplaceableEvent } from "@/utils/nostr/replaceable-events";
 import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
@@ -36,6 +42,8 @@ import {
   buildOrderGroupingKey,
   getOrderConsolidationKey,
   getOrderStatusLookupKeys,
+  isCheckoutOrderSubject,
+  parseOrderItemQuantity,
   readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
@@ -107,7 +115,9 @@ interface OrderData {
   productAddress: string;
   amount: number;
   hasSellerPayout?: boolean;
+  // Used to identify the latest message for status updates.
   timestamp: number;
+  orderCreatedAt: number;
   status: string;
   // Whether `status` came from a message whose sender may set it for the
   // order's trusted participants. Only trusted statuses are persisted.
@@ -152,7 +162,22 @@ const OrdersDashboard = ({
   buyerOnly?: boolean;
 }) => {
   const chatsContext = useContext(ChatsContext);
-  const productContext = useContext(ProductContext);
+  const { productEvents } = useContext(ProductContext);
+  const listingsByAddress = useMemo(() => {
+    const listings = new Map<string, NostrEvent>();
+    for (const event of productEvents ?? []) {
+      if (event.kind !== PRODUCT_KIND) continue;
+      const identifier = getProductDTag(event);
+      if (!identifier) continue;
+      const address = buildProductAddress(event.pubkey, identifier);
+      const current = listings.get(address);
+      listings.set(
+        address,
+        current ? selectPreferredReplaceableEvent(event, current) : event
+      );
+    }
+    return listings;
+  }, [productEvents]);
   const [orders, setOrders] = useState<OrderData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [totalOrders, setTotalOrders] = useState(0);
@@ -462,7 +487,7 @@ const OrdersDashboard = ({
             const itemTag = messageEvent.tags.find((tag) => tag[0] === "item");
             const productAddress =
               tagsMap.get("a") || (itemTag ? itemTag[1] : "") || "";
-            const quantity = itemTag && itemTag[2] ? parseInt(itemTag[2]) : 1;
+            const quantity = parseOrderItemQuantity(itemTag);
             const amountTag = tagsMap.get("amount") ?? "";
             // Status, buyer and seller come from the server's trusted
             // participant record, never from tags the sender wrote. Without
@@ -552,21 +577,12 @@ const OrdersDashboard = ({
             if (merchantPubkey && merchantPubkey === userPubkey) {
               isSale = true;
             }
-            if (productAddress && productContext?.productEvents) {
-              const productEvent = productContext.productEvents.find(
-                (event: any) => {
-                  const eventAddress = `30402:${event.pubkey}:${
-                    event.tags.find((tag: any) => tag[0] === "d")?.[1]
-                  }`;
-                  return productAddress.includes(eventAddress);
-                }
-              );
-              if (productEvent) {
-                const productData = parseTags(productEvent);
-                productTitle = productData?.title || "Unknown Product";
-                productCurrency = productData?.currency || "sats";
-                productPrice = productData?.price || 0;
-              }
+            const productEvent = listingsByAddress.get(productAddress);
+            if (productEvent) {
+              const productData = parseTags(productEvent);
+              productTitle = productData?.title || "Unknown Product";
+              productCurrency = productData?.currency || "sats";
+              productPrice = productData?.price || 0;
             }
             // Seller payment messages carry sats. Other order messages can
             // carry an amount in the listing's currency.
@@ -593,12 +609,13 @@ const OrdersDashboard = ({
 
             ordersList.push({
               orderId,
+              orderCreatedAt: messageEvent.created_at,
               orderTag: orderTag || undefined,
               orderGroupKey,
               statusLookupKeys,
               buyerPubkey,
               productAddress,
-              amount: hasAmount ? amount : productPrice * quantity,
+              amount: hasAmount ? amount : productPrice * (quantity ?? 1),
               hasSellerPayout,
               timestamp: messageEvent.created_at,
               status,
@@ -615,7 +632,7 @@ const OrdersDashboard = ({
               hodlPaymentHash,
               paymentMethod,
               productTitle,
-              quantity,
+              quantity: isCheckoutOrderSubject(subject) ? quantity : undefined,
               paymentTag,
               paymentProof,
               subject,
@@ -722,7 +739,8 @@ const OrdersDashboard = ({
                 ? order.productTitle
                 : existing.productTitle,
             productAddress: order.productAddress || existing.productAddress,
-            quantity: order.quantity || existing.quantity,
+            // Older checkout copies could default to one for a multi-unit order.
+            quantity: Math.max(order.quantity ?? 1, existing.quantity ?? 1),
             amount: amountSource.amount,
             currency: amountSource.currency,
             hasSellerPayout: amountSource.hasSellerPayout,
@@ -737,6 +755,10 @@ const OrdersDashboard = ({
               order.timestamp > existing.timestamp
                 ? order.messageEvent
                 : existing.messageEvent,
+            orderCreatedAt: Math.min(
+              order.orderCreatedAt,
+              existing.orderCreatedAt
+            ),
             isSale: order.isSale ?? existing.isSale,
             donationAmount: order.donationAmount ?? existing.donationAmount,
             donationPercentage:
@@ -780,6 +802,7 @@ const OrdersDashboard = ({
           quantity: details?.quantity ?? 1,
           currency: "sats",
           timestamp: saved.createdAt,
+          orderCreatedAt: saved.createdAt,
           status: hodlDisplayStatus(saved.status, saved.fulfillmentStatus),
           // HODL status comes from the server-side escrow record, not a
           // relay message, so it is never re-persisted from this dashboard.
@@ -818,7 +841,7 @@ const OrdersDashboard = ({
           }
         }
       }
-      consolidatedOrders.sort((a, b) => b.timestamp - a.timestamp);
+      consolidatedOrders.sort((a, b) => b.orderCreatedAt - a.orderCreatedAt);
 
       const ordersById = new Map(
         consolidatedOrders.map((order) => [order.orderId, order])
@@ -929,7 +952,7 @@ const OrdersDashboard = ({
     loadOrders();
   }, [
     chatsContext,
-    productContext,
+    listingsByAddress,
     cachedStatuses,
     trustedParticipants,
     signer,
@@ -1000,27 +1023,26 @@ const OrdersDashboard = ({
   };
 
   const getChartData = () => {
-    const valueByDate: { [key: string]: number } = {};
+    const valueByDate = new Map<number, number>();
 
     orders.forEach((order) => {
-      const date = new Date(order.timestamp * 1000).toLocaleDateString();
+      const date = new Date(order.orderCreatedAt * 1000);
+      const day = date.setHours(0, 0, 0, 0);
       const convertedAmount = getConvertedAmount(
         order.amount,
         order.currency || "sats"
       );
-      valueByDate[date] = (valueByDate[date] || 0) + convertedAmount;
+      valueByDate.set(day, (valueByDate.get(day) ?? 0) + convertedAmount);
     });
 
-    const sortedDates = Object.keys(valueByDate).sort(
-      (a, b) => new Date(a).getTime() - new Date(b).getTime()
-    );
+    const sortedDates = [...valueByDate.keys()].sort((a, b) => a - b);
 
     return {
-      labels: sortedDates,
+      labels: sortedDates.map((day) => new Date(day).toLocaleDateString()),
       datasets: [
         {
           label: displayCurrency === "sats" ? "Satoshi Value" : "USD Value",
-          data: sortedDates.map((date) => valueByDate[date]),
+          data: sortedDates.map((day) => valueByDate.get(day) ?? 0),
           borderColor: "rgb(147, 51, 234)",
           backgroundColor: "rgba(147, 51, 234, 0.5)",
           tension: 0.3,
@@ -1047,14 +1069,7 @@ const OrdersDashboard = ({
   };
 
   const handleProductClick = (productAddress: string) => {
-    if (!productContext?.productEvents) return;
-
-    const productEvent = productContext.productEvents.find((event: any) => {
-      const eventAddress = `30402:${event.pubkey}:${
-        event.tags.find((tag: any) => tag[0] === "d")?.[1]
-      }`;
-      return productAddress.includes(eventAddress);
-    });
+    const productEvent = listingsByAddress.get(productAddress);
 
     if (productEvent) {
       const productData = parseTags(productEvent);
@@ -1171,6 +1186,7 @@ const OrdersDashboard = ({
         "shipping-info",
         {
           productAddress: selectedOrder.productAddress,
+          quantity: selectedOrder.quantity,
           type: 4, // Shipping update type
           status: "shipped",
           isOrder: true,
@@ -1722,6 +1738,9 @@ const OrdersDashboard = ({
                       order.messageEvent &&
                       chatsContext?.newOrderIds.has(order.messageEvent.id);
                     const reviewScore = getOrderReviewScore(order);
+                    const productLabel = `${order.productTitle ?? "Unknown Product"} x ${
+                      order.selectedBulkOption || order.quantity || 1
+                    }`;
                     return (
                       <tr
                         key={order.orderId}
@@ -1872,7 +1891,7 @@ const OrdersDashboard = ({
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {new Date(
-                            order.timestamp * 1000
+                            order.orderCreatedAt * 1000
                           ).toLocaleDateString()}
                         </td>
                         <td className="text-light-text dark:text-dark-text max-w-xs px-4 py-4 text-sm">
@@ -1958,16 +1977,17 @@ const OrdersDashboard = ({
                           )}
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm">
-                          {order.productAddress ? (
+                          {listingsByAddress.has(order.productAddress) ? (
                             <button
                               onClick={() =>
                                 handleProductClick(order.productAddress)
                               }
                               className="cursor-pointer text-left underline hover:text-purple-600 dark:hover:text-purple-400"
                             >
-                              {order.productTitle} x{" "}
-                              {order.selectedBulkOption || order.quantity || 1}
+                              {productLabel}
                             </button>
+                          ) : order.productAddress ? (
+                            productLabel
                           ) : (
                             "N/A"
                           )}
