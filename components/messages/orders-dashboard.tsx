@@ -83,7 +83,6 @@ import {
   getTrustedOrderStatus,
 } from "@/utils/orders/order-status-rules";
 import { getSatoshiValue } from "@getalby/lightning-tools";
-import currencySelection from "@/public/currencySelection.json";
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -105,6 +104,9 @@ ChartJS.register(
   Tooltip,
   Legend
 );
+
+// Alby returns whole sats; quote more than one fiat unit before normalizing.
+const FIAT_RATE_QUOTE_AMOUNT = 1_000_000;
 
 interface OrderData {
   orderId: string;
@@ -208,9 +210,11 @@ const OrdersDashboard = ({
   const [displayCurrency, setDisplayCurrency] = useState<"sats" | "USD">(
     "sats"
   );
-  const [currencyRates, setCurrencyRates] = useState<Record<string, number>>(
-    {}
-  );
+  // null means rates are still loading; an empty map means no quote succeeded.
+  const [currencyRates, setCurrencyRates] = useState<Record<
+    string,
+    number
+  > | null>(null);
 
   const [showAddressChangeModal, setShowAddressChangeModal] = useState(false);
   const [addressChangeOrder, setAddressChangeOrder] =
@@ -310,8 +314,14 @@ const OrdersDashboard = ({
 
       const ratePromises = currenciesToFetch.map(async (currency) => {
         try {
-          const sats = await getSatoshiValue({ amount: 1, currency });
-          return { currency: currency.toLowerCase(), rate: sats };
+          const sats = await getSatoshiValue({
+            amount: FIAT_RATE_QUOTE_AMOUNT,
+            currency,
+          });
+          return {
+            currency: currency.toLowerCase(),
+            rate: sats / FIAT_RATE_QUOTE_AMOUNT,
+          };
         } catch (err) {
           // The third-party rate API 404s for some less-common currencies.
           // Use console.warn (not console.error) so the Next.js dev
@@ -325,7 +335,7 @@ const OrdersDashboard = ({
       const results = await Promise.all(ratePromises);
       const rates: Record<string, number> = {};
       for (const { currency, rate } of results) {
-        if (rate > 0) {
+        if (Number.isFinite(rate) && rate > 0) {
           rates[currency] = rate;
         }
       }
@@ -962,65 +972,63 @@ const OrdersDashboard = ({
     buyerOnly,
   ]);
 
-  const convertToSats = (amount: number, currency: string): number => {
-    const curr = currency?.toLowerCase() || "sats";
-    if (curr === "sats" || curr === "sat" || curr === "satoshi") return amount;
-    if (curr === "btc") return Math.round(amount * 100000000);
-
-    const upperCurrency = currency.toUpperCase();
-    if (!currencySelection.hasOwnProperty(upperCurrency)) {
-      return amount;
-    }
-
-    const rate = currencyRates[curr];
-    if (rate && rate > 0) {
-      return Math.round(amount * rate);
-    }
-    return amount;
-  };
-
-  const convertToUSD = (amount: number, currency: string): number => {
-    const usdRate = currencyRates["usd"];
-    if (!usdRate || usdRate === 0) return amount;
-
-    const curr = currency?.toLowerCase() || "sats";
-    if (curr === "usd") return amount;
-    if (curr === "sats" || curr === "sat" || curr === "satoshi") {
-      return amount / usdRate;
-    }
-    if (curr === "btc") return (amount * 100000000) / usdRate;
-
-    const upperCurrency = currency.toUpperCase();
-    if (!currencySelection.hasOwnProperty(upperCurrency)) {
-      return amount;
-    }
-
-    const currRate = currencyRates[curr];
-    if (currRate && currRate > 0) {
-      const sats = amount * currRate;
-      return sats / usdRate;
-    }
-    return amount;
-  };
+  const isSats = (currency: string) =>
+    currency === "sats" || currency === "sat" || currency === "satoshi";
 
   const getConvertedAmount = (amount: number, currency: string): number => {
-    if (displayCurrency === "sats") {
-      return convertToSats(amount, currency);
+    const curr = currency.toLowerCase();
+    if (amount === 0 || (displayCurrency === "sats" && isSats(curr)))
+      return amount;
+    if (displayCurrency === "USD" && curr === "usd") return amount;
+
+    let sats: number;
+    if (isSats(curr)) {
+      sats = amount;
+    } else if (curr === "btc") {
+      sats = amount * 100_000_000;
     } else {
-      return convertToUSD(amount, currency);
+      const rate = currencyRates?.[curr];
+      if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0)
+        return Number.NaN;
+      sats = amount * rate;
     }
+
+    if (displayCurrency === "sats") return Math.round(sats);
+
+    const usdRate = currencyRates?.usd;
+    return typeof usdRate === "number" &&
+      Number.isFinite(usdRate) &&
+      usdRate > 0
+      ? sats / usdRate
+      : Number.NaN;
   };
 
-  const getDisplayedGMV = (): number => {
-    return orders.reduce((sum, order) => {
-      return sum + getConvertedAmount(order.amount, order.currency || "sats");
-    }, 0);
+  const formatDisplayAmount = (amount: number): string =>
+    displayCurrency === "sats"
+      ? `${amount.toLocaleString()} sats`
+      : `$${amount.toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+
+  const formatOrderAmount = (amount: number, currency: string): string => {
+    const converted = getConvertedAmount(amount, currency);
+    if (Number.isFinite(converted)) return formatDisplayAmount(converted);
+    const nativeCurrency = isSats(currency.toLowerCase())
+      ? "sats"
+      : currency.toUpperCase();
+    return `${amount.toLocaleString()} ${nativeCurrency}`;
   };
 
-  const getDisplayedAverage = (): number => {
-    const gmv = getDisplayedGMV();
-    return orders.length > 0 ? gmv / orders.length : 0;
-  };
+  // An unavailable conversion propagates through the total. Never label
+  // a mix of native amounts as a value in the selected currency.
+  const displayedGMV = orders.reduce(
+    (sum, order) =>
+      sum + getConvertedAmount(order.amount, order.currency || "sats"),
+    0
+  );
+  const canShowTotals = Number.isFinite(displayedGMV);
+  const displayedAverage = orders.length ? displayedGMV / orders.length : 0;
 
   const getChartData = () => {
     const valueByDate = new Map<number, number>();
@@ -1624,12 +1632,7 @@ const OrdersDashboard = ({
               {sellerOnly ? "Total Revenue" : "Total GMV"}
             </h3>
             <p className="text-light-text dark:text-dark-text text-3xl font-bold">
-              {displayCurrency === "sats"
-                ? `${getDisplayedGMV().toLocaleString()} sats`
-                : `$${getDisplayedGMV().toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}`}
+              {canShowTotals ? formatDisplayAmount(displayedGMV) : "N/A"}
             </p>
           </div>
 
@@ -1638,12 +1641,11 @@ const OrdersDashboard = ({
               Average Order Size
             </h3>
             <p className="text-light-text dark:text-dark-text text-3xl font-bold">
-              {displayCurrency === "sats"
-                ? `${getDisplayedAverage().toFixed(0)} sats`
-                : `$${getDisplayedAverage().toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}`}
+              {!canShowTotals
+                ? "N/A"
+                : displayCurrency === "sats"
+                  ? `${displayedAverage.toFixed(0)} sats`
+                  : formatDisplayAmount(displayedAverage)}
             </p>
           </div>
 
@@ -1669,7 +1671,14 @@ const OrdersDashboard = ({
           )}
         </div>
 
-        {orders.length > 0 && (
+        {currencyRates !== null && !canShowTotals && (
+          <p className="mb-8 text-sm text-gray-600 dark:text-gray-400">
+            An exchange rate is unavailable. Affected amounts are shown in their
+            original currency; totals and chart are hidden.
+          </p>
+        )}
+
+        {orders.length > 0 && canShowTotals && (
           <div className="mb-8 rounded-lg bg-white p-6 shadow-md dark:bg-gray-800">
             <div style={{ height: "300px" }}>
               <Line options={chartOptions} data={getChartData()} />
@@ -1832,18 +1841,10 @@ const OrdersDashboard = ({
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {order.amount > 0
-                            ? displayCurrency === "sats"
-                              ? `${getConvertedAmount(
-                                  order.amount,
-                                  order.currency || "sats"
-                                ).toLocaleString()} sats`
-                              : `$${getConvertedAmount(
-                                  order.amount,
-                                  order.currency || "sats"
-                                ).toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}`
+                            ? formatOrderAmount(
+                                order.amount,
+                                order.currency || "sats"
+                              )
                             : "N/A"}
                         </td>
                         <td className="px-4 py-4 text-sm whitespace-nowrap">
@@ -1995,26 +1996,11 @@ const OrdersDashboard = ({
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {order.donationAmount !== undefined &&
                           order.donationAmount > 0
-                            ? displayCurrency === "sats"
-                              ? `${getConvertedAmount(
-                                  order.donationAmount,
-                                  "sats"
-                                ).toLocaleString()} sats${
-                                  order.donationPercentage !== undefined
-                                    ? ` (${order.donationPercentage}%)`
-                                    : ""
-                                }`
-                              : `$${getConvertedAmount(
-                                  order.donationAmount,
-                                  "sats"
-                                ).toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}${
-                                  order.donationPercentage !== undefined
-                                    ? ` (${order.donationPercentage}%)`
-                                    : ""
-                                }`
+                            ? `${formatOrderAmount(order.donationAmount, "sats")}${
+                                order.donationPercentage !== undefined
+                                  ? ` (${order.donationPercentage}%)`
+                                  : ""
+                              }`
                             : "N/A"}
                         </td>
                       </tr>
