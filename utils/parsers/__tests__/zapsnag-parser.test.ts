@@ -12,6 +12,16 @@ const createEvent = (content: string, id = "event-123"): NostrEvent => ({
 });
 
 describe("parseZapsnagNote", () => {
+  it.each(["", "0", "-1", "1.5", "2 left", "9007199254740992"])(
+    "ignores an invalid stock quantity of %j",
+    (quantity) => {
+      const event = createEvent("Selling a cool hat price: 5000 sats #zapsnag");
+      event.tags = [["quantity", quantity]];
+
+      expect(parseZapsnagNote(event).quantity).toBeUndefined();
+    }
+  );
+
   it("extracts price and default currency (sats) correctly", () => {
     const event = createEvent("Selling a cool hat price: 5000 sats #zapsnag");
     const result = parseZapsnagNote(event);

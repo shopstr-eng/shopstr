@@ -2563,6 +2563,29 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
+    test("validateDiscountCode ignores spaces around a pasted code", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async (_q: QueryInput, params?: unknown[]) =>
+          params?.[0] === "SAVE12"
+            ? {
+                rows: [{ discount_percentage: "12.5", expiration: null }],
+                rowCount: 1,
+              }
+            : { rows: [], rowCount: 0 }
+        ),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.validateDiscountCode(" SAVE12 ", "merchant-1")
+        ).resolves.toEqual({
+          valid: true,
+          discount_percentage: 12.5,
+        });
+      });
+    });
+
     test("fetchCachedEvents returns empty array on query error and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
@@ -3420,7 +3443,7 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
-    test("fetchAllMessagesFromDb maps rows with read status", async () => {
+    test("fetchAllMessagesFromDb maps PostgreSQL timestamps and read status", async () => {
       const client: MockDbClient = {
         query: jest.fn(async (q: QueryInput) => {
           const text = typeof q === "string" ? q : q.text || "";
@@ -3430,7 +3453,7 @@ describe("db-service helpers", () => {
                 {
                   id: "message-1",
                   pubkey: "sender-1",
-                  created_at: 20,
+                  created_at: "20",
                   kind: 1059,
                   tags: [["p", "recipient-1"]],
                   content: "message content",
@@ -5060,6 +5083,47 @@ describe("db-service helpers", () => {
             504
           );
           await expect(db.fetchAllProductsFromDb()).resolves.toHaveLength(500);
+        });
+      }
+    );
+
+    maybeItTc(
+      "fetchMcpStatusCountsFromDb counts shops and reviews in the database",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["profile_events", "review_events"]);
+
+          await expect(db.fetchMcpStatusCountsFromDb()).resolves.toEqual({
+            shopProfiles: 0,
+            latestProfileCreatedAt: 0,
+            reviews: 0,
+            latestReviewCreatedAt: 0,
+          });
+
+          await db.getDbPool().query(
+            `INSERT INTO profile_events
+               (id, pubkey, created_at, kind, tags, content, sig) VALUES
+             ('shop-1', 'seller-1', 100, 30019, '[]', '{}', 'sig'),
+             ('shop-2', 'seller-2', 200, 30019, '[]', '{}', 'sig'),
+             ('user-1', 'buyer-1', 300, 0, '[]', '{}', 'sig')`
+          );
+          await db.getDbPool().query(
+            `INSERT INTO review_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             SELECT 'review-' || n, 'buyer-' || n, n, 31555,
+                    jsonb_build_array(jsonb_build_array('d', 'd-' || n)),
+                    '', 'sig'
+             FROM generate_series(1, 3) n`
+          );
+
+          // Only shop profiles are counted; the newest time covers every
+          // profile, as the status route reported before.
+          await expect(db.fetchMcpStatusCountsFromDb()).resolves.toEqual({
+            shopProfiles: 2,
+            latestProfileCreatedAt: 300,
+            reviews: 3,
+            latestReviewCreatedAt: 3,
+          });
         });
       }
     );

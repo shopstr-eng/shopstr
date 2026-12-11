@@ -216,6 +216,23 @@ it.each([
   }
 );
 
+it.each(["0", "0.5"])(
+  "does not save a listing priced at %s, below the marketplace minimum of 1",
+  async (price) => {
+    renderEdit(previousEvent, "my-listing");
+
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Price" }), {
+      target: { value: price },
+    });
+    submitEdit();
+
+    expect(
+      await screen.findByText("Price must be at least 1")
+    ).toBeInTheDocument();
+    expect(PostListing).not.toHaveBeenCalled();
+  }
+);
+
 it("keeps a listing sold out after a description edit", async () => {
   renderEdit(
     { ...previousEvent, tags: [...previousEvent.tags, ["quantity", "0"]] },

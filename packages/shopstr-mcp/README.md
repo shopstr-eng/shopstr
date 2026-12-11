@@ -146,7 +146,7 @@ evicts oldest entries past the configured maximum, and surfaces cache hits in
 
 ## Usage
 
-Requires Node.js 22.4.0 or newer. From the repository root, install from the
+Requires Node.js 22.19.0 or newer. From the repository root, install from the
 package-local lockfile before building or starting the server:
 
 ```sh

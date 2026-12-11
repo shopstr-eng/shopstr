@@ -12,6 +12,10 @@ import {
 } from "react";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 import {
+  hasValidShippingPostcode,
+  isShippingPostcodeRequired,
+} from "@/utils/payments/shipping-postcode";
+import {
   CashuWalletContext,
   ChatsContext,
   ProfileMapContext,
@@ -401,6 +405,7 @@ export default function CartInvoiceCard({
 
   // Watch form values to validate completion
   const watchedValues = watch();
+  const postcodeRequired = isShippingPostcodeRequired(watchedValues.Country);
 
   const uniqueShippingTypes = useMemo(() => {
     return Array.from(new Set(Object.values(shippingTypes)));
@@ -484,12 +489,15 @@ export default function CartInvoiceCard({
       return true;
     });
 
-    if (formType === "shipping") {
+    if (formType === "shipping" || formType === "combined") {
       isValid = !!(
         watchedValues.Name?.trim() &&
         watchedValues.Address?.trim() &&
         watchedValues.City?.trim() &&
-        watchedValues["Postal Code"]?.trim() &&
+        hasValidShippingPostcode(
+          watchedValues.Country,
+          watchedValues["Postal Code"]
+        ) &&
         watchedValues["State/Province"]?.trim() &&
         watchedValues.Country?.trim() &&
         (!saveDetails || saveAddressLabel.trim()) &&
@@ -498,18 +506,6 @@ export default function CartInvoiceCard({
       );
     } else if (formType === "contact") {
       isValid = true;
-    } else if (formType === "combined") {
-      isValid = !!(
-        watchedValues.Name?.trim() &&
-        watchedValues.Address?.trim() &&
-        watchedValues.City?.trim() &&
-        watchedValues["Postal Code"]?.trim() &&
-        watchedValues["State/Province"]?.trim() &&
-        watchedValues.Country?.trim() &&
-        (!saveDetails || saveAddressLabel.trim()) &&
-        (!requiredInfo || watchedValues.Required?.trim()) &&
-        pickupLocationValid
-      );
     }
 
     setIsFormValid(isValid);
@@ -575,6 +571,7 @@ export default function CartInvoiceCard({
       buyerPubkey = senderPubkey;
     }
 
+    const quantity = productQuantity || quantities[product.id] || 1;
     let messageSubject = "";
     let messageOptions: any = {};
     if (isPayment) {
@@ -583,7 +580,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
-        quantity: productQuantity ? productQuantity : 1,
+        quantity,
         paymentType,
         paymentReference,
         paymentProof,
@@ -606,6 +603,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
+        quantity,
         status: "confirmed",
         paymentType,
         paymentReference,
@@ -630,7 +628,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
-        quantity: productQuantity ? productQuantity : 1,
+        quantity,
         contact,
         address,
         buyerPubkey,
@@ -776,7 +774,10 @@ export default function CartInvoiceCard({
           !combinedData.Name?.trim() ||
           !combinedData.Address?.trim() ||
           !combinedData.City?.trim() ||
-          !combinedData["Postal Code"]?.trim() ||
+          !hasValidShippingPostcode(
+            combinedData.Country,
+            combinedData["Postal Code"]
+          ) ||
           !combinedData["State/Province"]?.trim() ||
           !combinedData.Country?.trim() ||
           !combinedData.Contact?.trim() ||
@@ -791,7 +792,10 @@ export default function CartInvoiceCard({
           !shippingData.Name?.trim() ||
           !shippingData.Address?.trim() ||
           !shippingData.City?.trim() ||
-          !shippingData["Postal Code"]?.trim() ||
+          !hasValidShippingPostcode(
+            shippingData.Country,
+            shippingData["Postal Code"]
+          ) ||
           !shippingData["State/Province"]?.trim() ||
           !shippingData.Country?.trim()
         ) {
@@ -945,18 +949,7 @@ export default function CartInvoiceCard({
 
       let paymentData: any = commonData;
 
-      if (formType === "shipping") {
-        paymentData = {
-          ...paymentData,
-          shippingName: data["Name"],
-          shippingAddress: data["Address"],
-          shippingUnitNo: data["Unit"],
-          shippingCity: data["City"],
-          shippingPostalCode: data["Postal Code"],
-          shippingState: data["State/Province"],
-          shippingCountry: data["Country"],
-        };
-      } else if (formType === "combined") {
+      if (formType === "shipping" || formType === "combined") {
         paymentData = {
           ...paymentData,
           shippingName: data["Name"],
@@ -982,7 +975,7 @@ export default function CartInvoiceCard({
           unit: paymentData.shippingUnitNo || "",
           city: paymentData.shippingCity,
           state: paymentData.shippingState,
-          zip: paymentData.shippingPostalCode,
+          zip: paymentData.shippingPostalCode || "",
           country: paymentData.shippingCountry,
           label: saveAddressLabel.trim(),
           isDefault: false,
@@ -991,11 +984,14 @@ export default function CartInvoiceCard({
 
       const addressTag =
         paymentData.shippingName && paymentData.shippingAddress
-          ? `${paymentData.shippingName}, ${paymentData.shippingAddress}, ${
-              paymentData.shippingCity || ""
-            }, ${paymentData.shippingState || ""}, ${
-              paymentData.shippingPostalCode || ""
-            }, ${paymentData.shippingCountry || ""}`
+          ? buildShippingAddressTag({
+              name: paymentData.shippingName,
+              address: paymentData.shippingAddress,
+              city: paymentData.shippingCity,
+              state: paymentData.shippingState,
+              postalCode: paymentData.shippingPostalCode,
+              country: paymentData.shippingCountry,
+            })
           : undefined;
       const productTitles = products
         .map((p: any) => {
@@ -1541,15 +1537,27 @@ export default function CartInvoiceCard({
 
     // Construct address tag early so it can be passed to all messages
     // Handle both form field naming conventions
-    const hasShippingInfo = data.shippingName || data.Name;
-    const shippingAddressTag = hasShippingInfo
-      ? data.shippingName
-        ? data.shippingUnitNo
-          ? `${data.shippingName}, ${data.shippingAddress}, ${data.shippingUnitNo}, ${data.shippingCity}, ${data.shippingState}, ${data.shippingPostalCode}, ${data.shippingCountry}`
-          : `${data.shippingName}, ${data.shippingAddress}, ${data.shippingCity}, ${data.shippingState}, ${data.shippingPostalCode}, ${data.shippingCountry}`
-        : data.Unit
-          ? `${data.Name}, ${data.Address}, ${data.Unit}, ${data.City}, ${data["State/Province"]}, ${data["Postal Code"]}, ${data.Country}`
-          : `${data.Name}, ${data.Address}, ${data.City}, ${data["State/Province"]}, ${data["Postal Code"]}, ${data.Country}`
+    const shippingAddr = data.shippingName
+      ? {
+          name: data.shippingName,
+          address: data.shippingAddress,
+          unitNo: data.shippingUnitNo,
+          city: data.shippingCity,
+          state: data.shippingState,
+          postalCode: data.shippingPostalCode,
+          country: data.shippingCountry,
+        }
+      : {
+          name: data.Name,
+          address: data.Address,
+          unitNo: data.Unit,
+          city: data.City,
+          state: data["State/Province"],
+          postalCode: data["Postal Code"],
+          country: data.Country,
+        };
+    const shippingAddressTag = shippingAddr.name
+      ? buildShippingAddressTag(shippingAddr)
       : undefined;
 
     for (const product of products) {
@@ -1921,12 +1929,12 @@ export default function CartInvoiceCard({
 
       if (
         shouldUseShipping &&
-        data.shippingName &&
-        data.shippingAddress &&
-        data.shippingCity &&
-        data.shippingPostalCode &&
-        data.shippingState &&
-        data.shippingCountry
+        shippingAddr.name &&
+        shippingAddr.address &&
+        shippingAddr.city &&
+        shippingAddr.state &&
+        shippingAddr.country &&
+        hasValidShippingPostcode(shippingAddr.country, shippingAddr.postalCode)
       ) {
         // Shipping information provided
         if (
@@ -1946,27 +1954,17 @@ export default function CartInvoiceCard({
             pickupLocation,
           });
 
-          const shippingAddr = {
-            name: data.shippingName,
-            address: data.shippingAddress,
-            unitNo: data.shippingUnitNo,
-            city: data.shippingCity,
-            postalCode: data.shippingPostalCode,
-            state: data.shippingState,
-            country: data.shippingCountry,
-          };
           const contactMessage = buildShipProductMessage(
             productDetails,
             shippingAddr
           );
-          const addressTagForShipping = buildShippingAddressTag(shippingAddr);
           await sendPaymentAndContactMessage({
             pubkeyToReceiveMessage: pubkey,
             message: contactMessage,
             product,
             orderId,
             keys: orderKeys,
-            address: addressTagForShipping,
+            address: shippingAddressTag,
             pickup: pickupLocation || undefined,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
@@ -2458,7 +2456,7 @@ export default function CartInvoiceCard({
                 name="Postal Code"
                 control={formControl}
                 rules={{
-                  required: "A postal code is required.",
+                  required: postcodeRequired && "A postal code is required.",
                   maxLength: {
                     value: 50,
                     message: "This input exceed maxLength of 50.",
@@ -2473,7 +2471,10 @@ export default function CartInvoiceCard({
                     fullWidth={true}
                     label={
                       <span>
-                        Postal code <span className="text-red-500">*</span>
+                        Postal code{" "}
+                        {postcodeRequired && (
+                          <span className="text-red-500">*</span>
+                        )}
                       </span>
                     }
                     labelPlacement="inside"

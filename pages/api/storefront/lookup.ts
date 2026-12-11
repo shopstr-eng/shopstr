@@ -25,10 +25,11 @@ export default async function handler(
     if (pubkey && typeof pubkey === "string") {
       const result = await pool.query(
         `SELECT ss.slug, pe.content AS profile_content, pe.created_at AS profile_created_at
-         FROM profile_events pe
-         LEFT JOIN shop_slugs ss ON ss.pubkey = pe.pubkey
-         WHERE pe.pubkey = $1 AND pe.kind = 30019
-         ORDER BY pe.created_at DESC
+         FROM (SELECT $1::text AS pubkey) target
+         LEFT JOIN shop_slugs ss ON ss.pubkey = target.pubkey
+         LEFT JOIN profile_events pe
+           ON pe.pubkey = target.pubkey AND pe.kind = 30019
+         ORDER BY pe.created_at DESC NULLS LAST
          LIMIT 1`,
         [pubkey]
       );
@@ -47,7 +48,7 @@ export default async function handler(
         }
         return res.status(200).json({
           pubkey,
-          slug: foundSlug,
+          slug: foundSlug ?? null,
           shopConfig,
           createdAt: profile_created_at ?? null,
         });

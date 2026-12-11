@@ -7,6 +7,7 @@ import {
   verifySignedHttpRequestProof,
 } from "@/utils/nostr/request-auth";
 import { checkRateLimit, getRequestIp } from "@/utils/rate-limit";
+import { customDomainOwnershipRecord } from "@/utils/storefront-domain-dns";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
 
 const pool = getDbPool();
@@ -83,7 +84,8 @@ export default async function handler(
           type: "CNAME",
           host: storedDomain,
           value: "shopstr.market",
-          note: "Add a CNAME record pointing your domain to shopstr.market. Verification may take up to 24 hours after DNS propagation.",
+          txt: customDomainOwnershipRecord(storedDomain, ownerPubkey),
+          note: "Add a CNAME record pointing your domain to shopstr.market, and the TXT record that confirms the domain is yours. Verification may take up to 24 hours after DNS propagation.",
         },
       });
     } catch (error: any) {

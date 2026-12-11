@@ -27,7 +27,10 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { getListingSlug } from "@/utils/url-slugs";
-import { productSatisfiesAllFilters } from "@/utils/parsers/product-filter-helpers";
+import {
+  getNip19SearchType,
+  productSatisfiesAllFilters,
+} from "@/utils/parsers/product-filter-helpers";
 import {
   dedupeProductEvents,
   fetchNip50ProductSearch,
@@ -45,13 +48,6 @@ import {
   STORAGE_KEYS,
 } from "@/utils/storage";
 import { nip19 } from "nostr-tools";
-
-const isNip19SearchQuery = (search: string) => {
-  const normalizedSearch = search.trim();
-  return (
-    normalizedSearch.includes("naddr1") || normalizedSearch.includes("npub1")
-  );
-};
 
 const DisplayProducts = ({
   focusedPubkey,
@@ -160,7 +156,7 @@ const DisplayProducts = ({
 
     if (
       !normalizedSearch ||
-      isNip19SearchQuery(normalizedSearch) ||
+      getNip19SearchType(normalizedSearch) ||
       !nostr ||
       typeof nostr.fetch !== "function"
     ) {
@@ -203,7 +199,7 @@ const DisplayProducts = ({
       productEventContext.productEvents.length > 0;
     const hasNip50Products = nip50ProductEvents.length > 0;
     const sourceProductEvents =
-      selectedSearch.trim() && !isNip19SearchQuery(selectedSearch)
+      selectedSearch.trim() && !getNip19SearchType(selectedSearch)
         ? dedupeProductEvents([
             ...nip50ProductEvents,
             ...[...(productEventContext.productEvents || [])].sort(
