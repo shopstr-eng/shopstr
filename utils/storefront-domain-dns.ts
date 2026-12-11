@@ -4,9 +4,37 @@ import { isSameOrSubdomain, SHOPSTR_DOMAINS } from "@/utils/storefront-domains";
 
 const resolveCname = promisify(dns.resolveCname);
 const resolve4 = promisify(dns.resolve4);
+const resolveTxt = promisify(dns.resolveTxt);
 
 export const CUSTOM_DOMAIN_CNAME_TARGET = "shopstr.market";
 export const CUSTOM_DOMAIN_KNOWN_IPS = ["34.111.179.208"];
+
+/**
+ * DNS pointing at Shopstr does not say which account the domain belongs to.
+ * Only someone who controls the domain's DNS can publish this record, so it
+ * ties the domain to the account that claims it.
+ */
+export function customDomainOwnershipRecord(domain: string, pubkey: string) {
+  return {
+    type: "TXT" as const,
+    host: `_shopstr-verify.${domain}`,
+    value: `shopstr-verify=${pubkey}`,
+  };
+}
+
+export async function hasCustomDomainOwnershipRecord(
+  domain: string,
+  pubkey: string
+): Promise<boolean> {
+  const { host, value } = customDomainOwnershipRecord(domain, pubkey);
+  try {
+    const records = await resolveTxt(host);
+    // A long TXT record can come back split into several strings.
+    return records.some((chunks) => chunks.join("").trim() === value);
+  } catch {
+    return false;
+  }
+}
 
 export type CustomDomainDnsResult = {
   dnsOk: boolean;

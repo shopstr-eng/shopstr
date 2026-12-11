@@ -247,6 +247,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   // Tracks whether relay-context data has been applied so DB pre-load doesn't
   // override more authoritative data that arrived later.
   const contextLoadedRef = useRef(false);
+  const dbSlugRef = useRef("");
 
   const applyShopConfig = useCallback(
     (config: any) => {
@@ -292,19 +293,31 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   // ── Fast path: seed the form immediately from the DB on mount ──────────────
   useEffect(() => {
     if (!userPubkey) return;
-    if (contextLoadedRef.current) return; // relay already loaded — skip DB fetch
-    setIsFetchingShop(true);
+    let cancelled = false;
+    dbSlugRef.current = "";
+    if (!contextLoadedRef.current) {
+      setIsFetchingShop(true);
+    }
     fetch(`/api/storefront/lookup?pubkey=${encodeURIComponent(userPubkey)}`)
       .then((r) => r.json())
       .then((data) => {
-        if (contextLoadedRef.current) return; // relay beat us to it
-        if (data?.shopConfig) applyShopConfig(data.shopConfig);
+        if (cancelled) return;
+        if (!contextLoadedRef.current && data?.shopConfig) {
+          applyShopConfig(data.shopConfig);
+        }
+        if (typeof data?.slug === "string" && data.slug) {
+          dbSlugRef.current = data.slug;
+          setShopSlug(data.slug);
+          setSlugInput((prev) => prev || data.slug);
+        }
       })
       .catch((error) => {
         console.error("Failed to fetch storefront lookup data:", error);
       })
       .finally(() => {
-        if (!contextLoadedRef.current) setIsFetchingShop(false);
+        if (!cancelled && !contextLoadedRef.current) {
+          setIsFetchingShop(false);
+        }
       });
 
     fetch(
@@ -312,11 +325,15 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
     )
       .then((r) => r.json())
       .then((data) => {
-        if (data?.domain) setCustomDomain(data.domain);
+        if (!cancelled && data?.domain) setCustomDomain(data.domain);
       })
       .catch((error) => {
         console.error("Failed to fetch storefront custom domain:", error);
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [userPubkey, applyShopConfig]);
 
   // ── Slow path: override with authoritative relay-context data when ready ───
@@ -329,6 +346,10 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
     contextLoadedRef.current = true;
     setIsFetchingShop(true);
     applyShopConfig(shop.content);
+    if (dbSlugRef.current) {
+      setShopSlug(dbSlugRef.current);
+      setSlugInput(dbSlugRef.current);
+    }
     setIsFetchingShop(false);
   }, [shopContext, userPubkey, applyShopConfig]);
 
@@ -426,6 +447,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       });
       const data = await res.json();
       if (res.ok) {
+        dbSlugRef.current = data.slug;
         setShopSlug(data.slug);
         setSlugInput(data.slug);
         setSlugStatus("saved");
@@ -463,6 +485,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
         },
         body: JSON.stringify({ pubkey: userPubkey }),
       });
+      dbSlugRef.current = "";
       setShopSlug("");
       setSlugInput("");
       setCustomDomain("");

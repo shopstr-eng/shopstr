@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import { Line } from "react-chartjs-2";
+import { finalizeEvent, getPublicKey, nip19, nip44 } from "nostr-tools";
 import OrdersDashboard from "../orders-dashboard";
 import {
   ChatsContext,
@@ -15,6 +16,11 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import type { NostrEvent, NostrMessageEvent } from "@/utils/types/types";
 import type { StoredHodlOrder } from "@/utils/db/hodl-order-store";
+import { fetchGiftWrappedChatsAndMessages } from "@/utils/nostr/fetch-service";
+import { generateKeys } from "@/utils/nostr/key-utilities";
+import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
+import type { NostrManager } from "@/utils/nostr/nostr-manager";
+import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import {
   MAX_ORDER_IDS_PER_REQUEST,
   parseOrderIdList,
@@ -58,14 +64,27 @@ jest.mock("@/components/utility-components/profile/profile-dropdown", () => ({
   ),
 }));
 jest.mock("@/components/utility-components/claim-button", () => () => null);
-jest.mock("@/components/display-product-modal", () => () => null);
+jest.mock(
+  "@/components/display-product-modal",
+  () =>
+    ({
+      productData,
+      showModal,
+    }: {
+      productData: { title: string };
+      showModal: boolean;
+    }) =>
+      showModal ? <div role="dialog">{productData.title}</div> : null
+);
 jest.mock(
   "@/components/utility-components/address-change-modal",
   () => () => null
 );
 
-const ALICE = "a".repeat(64); // buyer
-const BOB = "b".repeat(64); // seller
+const buyerKey = new Uint8Array(32).fill(1);
+const sellerKey = new Uint8Array(32).fill(2);
+const ALICE = getPublicKey(buyerKey);
+const BOB = getPublicKey(sellerKey);
 const MALLORY = "c".repeat(64); // attacker
 const ORDER_ID = "7f0c1a52-3d4e-4b6f-8a9b-0c1d2e3f4a5b";
 const PRODUCT_ADDRESS = `30402:${BOB}:listing-1`;
@@ -88,14 +107,16 @@ function orderMessage(
     buyerTag?: string;
     createdAt?: number;
     wrappedEventId?: string;
+    orderId?: string;
+    productAddress?: string;
   } = {}
 ): NostrMessageEvent {
   messageCounter += 1;
   const tags: string[][] = [
     ["subject", options.subject ?? "order-info"],
-    ["order", ORDER_ID],
+    ["order", options.orderId ?? ORDER_ID],
     ["b", options.buyerTag ?? ALICE],
-    ["item", PRODUCT_ADDRESS],
+    ["item", options.productAddress ?? PRODUCT_ADDRESS],
   ];
   if (options.status) tags.push(["status", options.status]);
   return {
@@ -126,10 +147,16 @@ function renderDashboard(
     productReviewsData = new Map(),
     productEvents = [],
     sellerOnly = false,
+    signer = { getPubKey: async () => viewer, sign: jest.fn() },
+    nostr = {},
+    addNewlyCreatedMessageEvent = jest.fn(),
   }: {
     productReviewsData?: Map<string, Map<string, Map<string, string[][]>>>;
     productEvents?: NostrEvent[];
     sellerOnly?: boolean;
+    signer?: Partial<NostrSigner>;
+    nostr?: Partial<NostrManager>;
+    addNewlyCreatedMessageEvent?: jest.Mock;
   } = {}
 ) {
   const chatsMap = new Map<string, NostrMessageEvent[]>([["chat", messages]]);
@@ -137,14 +164,14 @@ function renderDashboard(
     <SignerContext.Provider
       value={
         {
-          signer: { getPubKey: async () => viewer, sign: jest.fn() },
+          signer,
           pubkey: viewer,
           npub: "npub",
           isLoggedIn: true,
         } as any
       }
     >
-      <NostrContext.Provider value={{ nostr: {} } as any}>
+      <NostrContext.Provider value={{ nostr } as any}>
         <ReviewsContext.Provider
           value={
             {
@@ -161,6 +188,7 @@ function renderDashboard(
                 {
                   chatsMap,
                   isLoading: false,
+                  addNewlyCreatedMessageEvent,
                   markAllMessagesAsRead: jest.fn(),
                   newOrderIds: new Set(),
                 } as any
@@ -183,6 +211,84 @@ async function expectStatus(status: string) {
   // Let the participant-driven re-render and any persist calls settle.
   await waitFor(() => expect(screen.getByText(status)).toBeInTheDocument());
 }
+
+describe("OrdersDashboard listing previews", () => {
+  function listing(
+    identifier: string,
+    title: string,
+    createdAt: number
+  ): NostrEvent {
+    return finalizeEvent(
+      {
+        kind: 30402,
+        created_at: createdAt,
+        tags: [
+          ["d", identifier],
+          ["title", title],
+          ["price", "500", "sats"],
+        ],
+        content: "",
+      },
+      sellerKey
+    );
+  }
+
+  beforeEach(() => {
+    fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ orders: [], statuses: {} }),
+    });
+    global.fetch = fetchMock;
+  });
+
+  it.each([false, true])(
+    "opens the exact listing regardless of catalog order (reversed: %s)",
+    async (reverse) => {
+      const productEvents = [
+        listing("coffee", "Coffee", 1),
+        listing("coffee:dark", "Old Dark Roast", 2),
+        listing("coffee:dark", "Dark Roast", 3),
+      ];
+      if (reverse) productEvents.reverse();
+      renderDashboard(
+        ALICE,
+        [
+          orderMessage(ALICE, {
+            subject: "order-receipt",
+            productAddress: `30402:${BOB}:coffee:dark`,
+          }),
+        ],
+        { productEvents }
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Dark Roast x 1" })
+      );
+      expect(await screen.findByRole("dialog")).toHaveTextContent("Dark Roast");
+    }
+  );
+
+  it("shows the fallback without a product button when the exact listing is missing", async () => {
+    renderDashboard(
+      ALICE,
+      [
+        orderMessage(ALICE, {
+          subject: "order-receipt",
+          productAddress: `30402:${BOB}:coffee-dark`,
+        }),
+      ],
+      { productEvents: [listing("coffee", "Coffee", 1)] }
+    );
+
+    expect(
+      await screen.findByRole("cell", { name: "Unknown Product x 1" })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Coffee|Unknown Product/ })
+    ).not.toBeInTheDocument();
+  });
+});
 
 describe("OrdersDashboard status trust", () => {
   beforeEach(() => {
@@ -409,6 +515,268 @@ describe("OrdersDashboard status trust", () => {
   });
 });
 
+describe("OrdersDashboard return requests", () => {
+  const receipt = () => orderMessage(ALICE, { subject: "order-receipt" });
+  const accepted = [{ status: "fulfilled", value: "accepted" }];
+
+  function signerFor(key: Uint8Array): NostrSigner {
+    const pubkey = getPublicKey(key);
+    return {
+      connect: async () => pubkey,
+      getPubKey: async () => pubkey,
+      sign: async (event) => finalizeEvent(event, key),
+      encrypt: async (recipient, message) =>
+        nip44.encrypt(message, nip44.getConversationKey(key, recipient)),
+      decrypt: async (sender, ciphertext) =>
+        nip44.decrypt(ciphertext, nip44.getConversationKey(key, sender)),
+      close: async () => {},
+      toJSON: () => ({}),
+    };
+  }
+
+  async function loadInbox(wrap: NostrEvent, signer: NostrSigner) {
+    const nostr = {
+      fetchWithStatus: jest
+        .fn()
+        .mockResolvedValue({ events: [wrap], complete: true }),
+    };
+    const editChatContext = jest.fn();
+    await fetchGiftWrappedChatsAndMessages(
+      nostr as unknown as NostrManager,
+      signer,
+      ["wss://relay.example"],
+      editChatContext,
+      await signer.getPubKey()
+    );
+    const inbox = editChatContext.mock.calls[0]?.[0] as Map<
+      string,
+      NostrMessageEvent[]
+    >;
+    return Array.from(inbox.values()).flat();
+  }
+
+  function request(
+    sender: string,
+    content: string,
+    options: {
+      seller?: string;
+      type?: string;
+      orderId?: string;
+      createdAt?: number;
+    } = {}
+  ): NostrMessageEvent {
+    const message = orderMessage(sender, {
+      subject: "return-request",
+      status: options.type ?? "refund",
+      orderId: options.orderId,
+      createdAt: options.createdAt,
+    });
+    return {
+      ...message,
+      content,
+      tags: [...message.tags, ["p", options.seller ?? BOB]],
+    };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.startsWith("/api/db/fetch-messages")
+          ? []
+          : { orders: [], statuses: {} },
+    }));
+    global.fetch = fetchMock as typeof fetch;
+  });
+
+  it.each(["Return", "Refund", "Exchange"])(
+    "sends a %s request and reloads it for both parties",
+    async (type) => {
+      const signer = signerFor(buyerKey);
+      const publish = jest.fn().mockResolvedValue(accepted);
+      const buyer = renderDashboard(ALICE, [receipt()], {
+        signer,
+        nostr: { publish },
+      });
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Request Return" })
+      );
+      await userEvent.click(screen.getByRole("button", { name: type }));
+      const message = screen.getByRole("textbox", {
+        name: "Message to Seller",
+      });
+      await userEvent.clear(message);
+      await userEvent.type(message, "Wrong size.");
+      await userEvent.click(
+        screen.getByRole("button", { name: "Submit Request" })
+      );
+      await waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+      );
+      const [sellerWrap, buyerWrap] = publish.mock.calls.map(([wrap]) => wrap);
+      expect(sellerWrap?.tags).toContainEqual(["p", BOB]);
+      expect(buyerWrap?.tags).toContainEqual(["p", ALICE]);
+      expect(sellerWrap?.pubkey).not.toBe(ALICE);
+      buyer.unmount();
+
+      const sellerMessages = await loadInbox(sellerWrap, signerFor(sellerKey));
+      const buyerMessages = await loadInbox(buyerWrap, signer);
+      expect(sellerMessages).toHaveLength(1);
+      expect(buyerMessages).toHaveLength(1);
+      expect(sellerMessages[0]).toMatchObject({
+        id: buyerMessages[0]?.id,
+        pubkey: ALICE,
+        content: "Wrong size.",
+        tags: expect.arrayContaining([
+          ["order", ORDER_ID],
+          ["status", type.toLowerCase()],
+        ]),
+      });
+
+      const seller = renderDashboard(
+        BOB,
+        [
+          orderMessage(ALICE, {
+            subject: "order-payment",
+            orderId: "another-order",
+          }),
+          orderMessage(ALICE, { subject: "order-payment" }),
+          ...sellerMessages,
+        ],
+        { sellerOnly: true }
+      );
+      const request = await screen.findByText(`${type} Request`);
+      const row = request.closest("tr")!;
+      expect(within(row).getByText("7f0c1a52...")).toBeInTheDocument();
+      await userEvent.click(request);
+      expect(within(row).getByText("Wrong size.")).toBeVisible();
+      seller.unmount();
+
+      renderDashboard(ALICE, [receipt(), ...buyerMessages]);
+      expect(await screen.findByText(`${type} Requested`)).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Request Return" })
+      ).not.toBeInTheDocument();
+    }
+  );
+
+  it("retries the same request and retries the buyer copy on its own", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const error = jest.spyOn(console, "error").mockImplementation(() => {});
+    const publish = jest
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(accepted)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(accepted);
+    const addNewlyCreatedMessageEvent = jest.fn();
+    try {
+      renderDashboard(ALICE, [receipt()], {
+        signer: signerFor(buyerKey),
+        nostr: { publish },
+        addNewlyCreatedMessageEvent,
+      });
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Request Return" })
+      );
+      const submit = screen.getByRole("button", { name: "Submit Request" });
+      await userEvent.click(submit);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Delivery could not be confirmed."
+      );
+      expect(addNewlyCreatedMessageEvent).not.toHaveBeenCalled();
+      expect(publish).toHaveBeenCalledTimes(1);
+
+      await userEvent.click(submit);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Your copy could not be saved."
+      );
+      expect(addNewlyCreatedMessageEvent).toHaveBeenCalledTimes(1);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Save My Copy" })
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+      );
+      const [sellerFirst, sellerRetry, buyerFirst, buyerRetry] =
+        publish.mock.calls.map(([wrap]) => wrap?.id);
+      expect(sellerFirst).toBe(sellerRetry);
+      expect(buyerFirst).toBe(buyerRetry);
+      expect(sellerFirst).not.toBe(buyerFirst);
+      expect(addNewlyCreatedMessageEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it("shows the latest valid request once for the matching order", async () => {
+    const valid = request(ALICE, "Latest request", { createdAt: 100 });
+    renderDashboard(BOB, [
+      orderMessage(ALICE, { subject: "order-payment" }),
+      valid,
+      valid,
+      request(ALICE, "Older request", { createdAt: 99 }),
+      request(MALLORY, "Wrong sender"),
+      request(ALICE, "Wrong recipient", { seller: MALLORY }),
+      request(ALICE, "Wrong order", { orderId: "unknown-order" }),
+      request(ALICE, "Invalid request type", { type: "shipped" }),
+    ]);
+
+    await userEvent.click(await screen.findByText("Refund Request"));
+    expect(screen.getAllByText("Refund Request")).toHaveLength(1);
+    expect(screen.getByText("Latest request")).toBeVisible();
+    expect(
+      screen.queryByText(
+        /Older request|Wrong sender|Wrong recipient|Wrong order|Invalid request type/
+      )
+    ).not.toBeInTheDocument();
+    expect(fetchOrderParticipantsMock).toHaveBeenCalledWith(expect.anything(), [
+      ORDER_ID,
+    ]);
+  });
+
+  it("keeps the return action hidden when the buyer cannot be verified", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    renderDashboard(ALICE, [receipt(), request(ALICE, "Unverified request")]);
+
+    await expectStatus("pending");
+    expect(
+      screen.queryByRole("button", { name: "Request Return" })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Refund Requested")).not.toBeInTheDocument();
+  });
+
+  it("uses the saved buyer and seller for Lightning escrow orders", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    const escrow: StoredHodlOrder = {
+      paymentHash: "d".repeat(64),
+      buyerPubkey: ALICE,
+      sellerPubkey: BOB,
+      arbiterPubkey: MALLORY,
+      status: "settled",
+      payoutStatus: null,
+      amountSats: 21000,
+      createdAt: 1_700_000_000,
+      details: null,
+    };
+    fetchMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ orders: [escrow], statuses: {} }),
+    }));
+    renderDashboard(BOB, [
+      request(ALICE, "Escrow return request", { orderId: escrow.paymentHash }),
+    ]);
+
+    expect(await screen.findByText("Refund Request")).toBeInTheDocument();
+    expect(fetchOrderParticipantsMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("OrdersDashboard seller payouts", () => {
   const listing: NostrEvent = {
     id: "d".repeat(64),
@@ -439,7 +807,11 @@ describe("OrdersDashboard seller payouts", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(getSatoshiValue).mockResolvedValue(1000);
+    jest
+      .mocked(getSatoshiValue)
+      .mockImplementation(async ({ amount }) =>
+        Math.floor(Number(amount) * 1000)
+      );
     fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
     fetchMock.mockImplementation(async () => ({
       ok: true,
@@ -510,6 +882,67 @@ describe("OrdersDashboard seller payouts", () => {
     }
   );
 
+  it("uses a fractional KRW quote for the seller row, totals, and chart", async () => {
+    jest
+      .mocked(getSatoshiValue)
+      .mockImplementation(async ({ amount, currency }) =>
+        currency === "KRW" ? Math.floor((Number(amount) * 5) / 7) : 0
+      );
+    const krwListing = {
+      ...listing,
+      tags: listing.tags.map((tag) =>
+        tag[0] === "price" ? ["price", "50000", "KRW"] : tag
+      ),
+    };
+    renderDashboard(BOB, [payout("ecash")], {
+      ...sellerView,
+      productEvents: [krwListing],
+    });
+
+    expect(
+      await screen.findByRole("cell", { name: "35,714 sats" })
+    ).toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole("heading", { name: "Total Revenue" }).parentElement!
+      ).getByText("35,714 sats")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/exchange rate is unavailable/i)
+    ).not.toBeInTheDocument();
+    expect(jest.mocked(Line).mock.lastCall?.[0].data.datasets[0]?.data).toEqual(
+      [35714]
+    );
+  });
+
+  it("only warns about a missing rate after the request settles", async () => {
+    let resolveUsdRate: (rate: number) => void = () => {};
+    const usdRate = new Promise<number>(
+      (resolve) => (resolveUsdRate = resolve)
+    );
+    jest
+      .mocked(getSatoshiValue)
+      .mockImplementation(async ({ currency }) =>
+        currency === "USD" ? usdRate : 0
+      );
+    renderDashboard(BOB, [payout("ecash")], sellerView);
+
+    expect(
+      await screen.findByRole("cell", { name: "25 USD" })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/exchange rate is unavailable/i)
+    ).not.toBeInTheDocument();
+    expect(Line).not.toHaveBeenCalled();
+
+    resolveUsdRate(0);
+    expect(
+      await screen.findByText(/exchange rate is unavailable/i)
+    ).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "25 USD" })).toBeInTheDocument();
+    expect(Line).not.toHaveBeenCalled();
+  });
+
   it("keeps a fiat order in its original currency when the sats rate is unavailable", async () => {
     jest.mocked(getSatoshiValue).mockResolvedValue(0);
     renderDashboard(BOB, [payout("ecash")], sellerView);
@@ -519,7 +952,7 @@ describe("OrdersDashboard seller payouts", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("25 sats")).not.toBeInTheDocument();
     expect(
-      screen.getByText(/exchange rate is unavailable/i)
+      await screen.findByText(/exchange rate is unavailable/i)
     ).toBeInTheDocument();
     expect(Line).not.toHaveBeenCalled();
   });
@@ -540,7 +973,7 @@ describe("OrdersDashboard seller payouts", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("$20,000.00")).not.toBeInTheDocument();
     expect(
-      screen.getByText(/exchange rate is unavailable/i)
+      await screen.findByText(/exchange rate is unavailable/i)
     ).toBeInTheDocument();
     expect(
       jest
@@ -556,8 +989,8 @@ describe("OrdersDashboard seller payouts", () => {
     );
     jest
       .mocked(getSatoshiValue)
-      .mockImplementation(({ currency }) =>
-        currency === "USD" ? usdRate : Promise.resolve(0)
+      .mockImplementation(async ({ amount, currency }) =>
+        currency === "USD" ? Math.floor(Number(amount) * (await usdRate)) : 0
       );
 
     const fiatId = "7f0c1a52-3d4e-4b6f-8a9b-0c1d2e3f4a5c";
@@ -577,11 +1010,86 @@ describe("OrdersDashboard seller payouts", () => {
     expect(screen.queryByText("20,025 sats")).not.toBeInTheDocument();
     expect(Line).not.toHaveBeenCalled();
 
+    expect(
+      screen.queryByText(/exchange rate is unavailable/i)
+    ).not.toBeInTheDocument();
+
     resolveUsdRate(1000);
     expect(await screen.findByText("45,000 sats")).toBeInTheDocument();
     expect(jest.mocked(Line).mock.lastCall?.[0].data.datasets[0]?.data).toEqual(
       [45000]
     );
+  });
+
+  it.each([false, true])(
+    "keeps the purchased quantity after fulfillment updates (reversed: %s)",
+    async (reversed) => {
+      const payment = payout("ecash", "20000");
+      payment.tags.find(([tag]) => tag === "item")?.push("3");
+      const legacyCopy = orderMessage(ALICE, { subject: "order-info" });
+      legacyCopy.tags.find(([tag]) => tag === "item")?.push("1");
+      const shipping = orderMessage(BOB, {
+        subject: "shipping-info",
+        status: "shipped",
+      });
+      shipping.tags.find(([tag]) => tag === "item")?.push("1");
+      const messages = [payment, legacyCopy, shipping];
+
+      renderDashboard(
+        BOB,
+        reversed ? messages.reverse() : messages,
+        sellerView
+      );
+
+      expect(await screen.findByText("shipped")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Coffee x 3" })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("cell", { name: "20,000 sats" })
+      ).toBeInTheDocument();
+    }
+  );
+
+  it("includes the purchased quantity in the published shipping message", async () => {
+    for (const fill of [3, 4]) {
+      const key = new Uint8Array(32).fill(fill);
+      jest.mocked(generateKeys).mockResolvedValueOnce({
+        nsec: nip19.nsecEncode(key),
+        npub: nip19.npubEncode(getPublicKey(key)),
+      });
+    }
+    const payment = payout("ecash", "20000");
+    payment.tags.find(([tag]) => tag === "item")?.push("3");
+    const publish = jest
+      .fn()
+      .mockResolvedValue([{ status: "fulfilled", value: "accepted" }]);
+    renderDashboard(BOB, [payment], { ...sellerView, nostr: { publish } });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Send Shipping Update" })
+    );
+    await userEvent.type(screen.getByLabelText(/Expected Delivery Time/i), "5");
+    await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
+    await userEvent.type(screen.getByLabelText(/Tracking Number/i), "12345XYZ");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm Shipping" })
+    );
+
+    await waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+    const wrap: NostrEvent = publish.mock.calls[0]?.[0];
+    await expect(
+      unwrapGiftWrap(wrap, {
+        decrypt: (pubkey, content) =>
+          nip44.decrypt(content, nip44.getConversationKey(buyerKey, pubkey)),
+      })
+    ).resolves.toMatchObject({
+      tags: expect.arrayContaining([
+        ["subject", "shipping-info"],
+        ["order", ORDER_ID],
+        ["item", PRODUCT_ADDRESS, "3"],
+      ]),
+    });
   });
 
   it("still uses the amount saved with a Lightning escrow order", async () => {
@@ -607,6 +1115,11 @@ describe("OrdersDashboard seller payouts", () => {
 
     expect(
       await screen.findByRole("cell", { name: "21,000 sats" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("cell", {
+        name: new Date(escrow.createdAt * 1000).toLocaleDateString(),
+      })
     ).toBeInTheDocument();
   });
 });
@@ -709,4 +1222,103 @@ describe("OrdersDashboard own review", () => {
       screen.queryByRole("button", { name: "Leave Review" })
     ).not.toBeInTheDocument();
   });
+});
+
+describe("OrdersDashboard order dates", () => {
+  const firstDay = new Date(2026, 10, 30, 12);
+  const secondDay = new Date(2026, 11, 1, 12);
+  const shipmentDay = new Date(2026, 11, 2, 12);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
+    fetchMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ orders: [], statuses: {} }),
+    }));
+    global.fetch = fetchMock as typeof fetch;
+  });
+
+  it.each([false, true])(
+    "keeps sales on the order date after shipment (reversed: %s)",
+    async (reversed) => {
+      const payment = orderMessage(ALICE, {
+        subject: "order-payment",
+        createdAt: firstDay.getTime() / 1000,
+      });
+      payment.tags.push(["amount", "1000"]);
+      const receipt = orderMessage(ALICE, {
+        subject: "order-receipt",
+        createdAt: secondDay.getTime() / 1000,
+      });
+      const shipment = orderMessage(BOB, {
+        subject: "shipping-info",
+        status: "shipped",
+        createdAt: shipmentDay.getTime() / 1000,
+      });
+      const nextOrder = orderMessage(ALICE, {
+        subject: "order-payment",
+        createdAt: secondDay.getTime() / 1000,
+      });
+      nextOrder.tags = nextOrder.tags.map((tag) =>
+        tag[0] === "order" ? ["order", "another-order"] : tag
+      );
+      nextOrder.tags.push(["amount", "2000"]);
+      const messages = [payment, receipt, nextOrder, shipment];
+      const dates = [firstDay, secondDay].map((date) =>
+        date.toLocaleDateString()
+      );
+
+      renderDashboard(BOB, reversed ? messages.reverse() : messages, {
+        sellerOnly: true,
+      });
+
+      await screen.findByText("shipped");
+      const [, newestRow, originalRow] = screen.getAllByRole("row");
+      expect(newestRow).toHaveTextContent(dates[1]!);
+      expect(originalRow).toHaveTextContent(dates[0]!);
+      expect(screen.queryByText(shipmentDay.toLocaleDateString())).toBeNull();
+      expect(jest.mocked(Line).mock.lastCall?.[0].data).toMatchObject({
+        labels: dates,
+        datasets: [{ data: [1000, 2000] }],
+      });
+      await waitFor(() => {
+        expect(updateStatusCalls()).toContainEqual(
+          expect.objectContaining({ status: "shipped", messageId: shipment.id })
+        );
+      });
+    }
+  );
+
+  it.each([
+    ["shipping-info", "shipped", "order-completed", "completed", false],
+    ["shipping-info", "shipped", "order-completed", "completed", true],
+    ["payment-change", "pending", "shipping-info", "shipped", false],
+    ["payment-change", "pending", "shipping-info", "shipped", true],
+  ])(
+    "keeps the first available day for %s (%s) followed by %s (%s), reversed: %s",
+    async (firstSubject, firstStatus, lastSubject, lastStatus, reversed) => {
+      const first = orderMessage(
+        firstSubject === "payment-change" ? ALICE : BOB,
+        {
+          subject: firstSubject,
+          status: firstStatus,
+          createdAt: firstDay.getTime() / 1000,
+        }
+      );
+      const last = orderMessage(BOB, {
+        subject: lastSubject,
+        status: lastStatus,
+        createdAt: shipmentDay.getTime() / 1000,
+      });
+      renderDashboard(BOB, reversed ? [last, first] : [first, last], {
+        sellerOnly: true,
+      });
+
+      await screen.findByText(lastStatus);
+      const date = firstDay.toLocaleDateString();
+      expect(screen.getByRole("cell", { name: date })).toBeInTheDocument();
+      expect(jest.mocked(Line).mock.lastCall?.[0].data.labels).toEqual([date]);
+    }
+  );
 });

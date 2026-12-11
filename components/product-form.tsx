@@ -624,7 +624,7 @@ export default function ProductForm({
               control={control}
               rules={{
                 required: "A price is required.",
-                min: { value: 0, message: "Price must be greater than 0" },
+                min: { value: 1, message: "Price must be at least 1" },
               }}
               render={({
                 field: { onChange, onBlur, value },

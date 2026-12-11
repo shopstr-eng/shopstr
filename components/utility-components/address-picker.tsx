@@ -12,6 +12,10 @@ import { TrashIcon, StarIcon } from "@heroicons/react/24/outline";
 import { StarIcon as StarIconSolid } from "@heroicons/react/24/solid";
 import { SavedAddress } from "@/utils/types/types";
 import {
+  hasValidShippingPostcode,
+  isShippingPostcodeRequired,
+} from "@/utils/payments/shipping-postcode";
+import {
   deleteAddress,
   getSavedAddresses,
   saveAddress,
@@ -129,7 +133,7 @@ export default function AddressPicker({
       !newAddr.address.trim() ||
       !newAddr.city.trim() ||
       !newAddr.state.trim() ||
-      !newAddr.zip.trim() ||
+      !hasValidShippingPostcode(newAddr.country, newAddr.zip) ||
       !newAddr.country.trim()
     ) {
       setFormError("Please fill out all required fields.");
@@ -224,7 +228,7 @@ export default function AddressPicker({
               className="w-1/2"
               value={newAddr.zip}
               onValueChange={(val) => setNewAddr({ ...newAddr, zip: val })}
-              isRequired
+              isRequired={isShippingPostcodeRequired(newAddr.country)}
             />
             <Input
               size="sm"

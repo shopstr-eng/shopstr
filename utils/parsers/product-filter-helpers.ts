@@ -65,6 +65,17 @@ export const productSatisfiesLocationFilter = (
   return !selectedLocation || productData.location === selectedLocation;
 };
 
+// Listings store sats as "sats", "SATS" or "SAT".
+const normalizeSearchCurrency = (currency: string) => {
+  const lower = currency.toLowerCase();
+  return lower === "sat" ? "sats" : lower;
+};
+
+// Only a standalone identifier-shaped query uses NIP-19 lookup. Phrases
+// containing these prefixes should still use ordinary listing search.
+export const getNip19SearchType = (query: string) =>
+  /^(naddr|npub)1[a-z0-9]+$/.exec(query.trim())?.[1];
+
 /**
  * Checks if a product satisfies the search filter.
  * Supports Nip-19 addresses (naddr1, npub1) and text-based search in title/summary/seller metadata.
@@ -84,8 +95,10 @@ export const productSatisfiesSearchFilter = (
   if (!normalizedSearch) return true;
   if (!productData.title) return false;
 
+  const nip19SearchType = getNip19SearchType(normalizedSearch);
+
   // Handle Nip-19 naddr search
-  if (normalizedSearch.includes("naddr1")) {
+  if (nip19SearchType === "naddr") {
     try {
       const parsedNaddr = nip19.decode(normalizedSearch);
       if (parsedNaddr.type === "naddr") {
@@ -101,7 +114,7 @@ export const productSatisfiesSearchFilter = (
   }
 
   // Handle Nip-19 npub search
-  if (normalizedSearch.includes("npub1")) {
+  if (nip19SearchType === "npub") {
     try {
       const parsedNpub = nip19.decode(normalizedSearch);
       if (parsedNpub.type === "npub") {
@@ -135,9 +148,19 @@ export const productSatisfiesSearchFilter = (
       return true;
     }
 
-    // Match numeric price
-    const numericSearch = parseFloat(normalizedSearch);
-    if (!isNaN(numericSearch) && productData.price === numericSearch) {
+    // Match the price only when the whole query is a number, optionally
+    // followed by the listing's currency ("25", "25 usd"). parseFloat alone
+    // read "3d printer" as 3.
+    const priceSearch = /^(\d+(?:\.\d+)?)\s*([a-z]{2,5})?$/i.exec(
+      normalizedSearch
+    );
+    if (
+      priceSearch &&
+      Number(priceSearch[1]) === productData.price &&
+      (!priceSearch[2] ||
+        normalizeSearchCurrency(priceSearch[2]) ===
+          normalizeSearchCurrency(productData.currency ?? ""))
+    ) {
       return true;
     }
 

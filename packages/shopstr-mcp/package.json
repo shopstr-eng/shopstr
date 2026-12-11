@@ -46,7 +46,7 @@
     "test": "npm run build && node --test test/*.node.mjs test/tools/*.node.mjs"
   },
   "engines": {
-    "node": ">=22.4.0"
+    "node": ">=22.19.0"
   },
   "keywords": [
     "shopstr",
