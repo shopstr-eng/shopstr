@@ -5,6 +5,11 @@ import {
 
 export { calculateTotalCost };
 
+const compactPriceFormatter = new Intl.NumberFormat("en-GB", {
+  notation: "compact",
+  compactDisplay: "short",
+});
+
 export default function CompactPriceDisplay({
   monetaryInfo,
 }: {
@@ -14,21 +19,17 @@ export default function CompactPriceDisplay({
 
   const getShippingLabel = () => {
     if (shippingType === "Added Cost")
-      return `+ ${formatter.format(Number(shippingCost))} ${currency} Shipping`;
+      return `+ ${compactPriceFormatter.format(Number(shippingCost))} ${currency} Shipping`;
     else if (shippingType === "Free") return "- Free Shipping";
     else if (shippingType === "Pickup") return "- Pickup Only";
     else if (shippingType == "Free/Pickup") return "- Free / Pickup";
     else return "";
   };
 
-  const formatter = new Intl.NumberFormat("en-GB", {
-    notation: "compact",
-    compactDisplay: "short",
-  });
   return (
     <div className="inline-block h-[30px] max-w-[70%] overflow-hidden rounded-md bg-black px-3 text-ellipsis whitespace-nowrap text-cyan-50 opacity-50">
       <span className="font-semibold">
-        {formatter.format(Number(price))} {currency}{" "}
+        {compactPriceFormatter.format(Number(price))} {currency}{" "}
         {monetaryInfo.shippingType ? getShippingLabel() : ""}{" "}
       </span>
     </div>
