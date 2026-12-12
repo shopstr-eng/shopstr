@@ -10,6 +10,7 @@ import {
   getDbPool,
   fetchAllMessagesFromDb,
   fetchCachedEvents,
+  fetchShopProfileByPubkeyFromDb,
 } from "@/utils/db/db-service";
 import { createGiftWrapEvent } from "@/utils/nostr/gift-wrap";
 import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
@@ -61,6 +62,7 @@ jest.mock("@/utils/db/db-service", () => ({
   getDbPool: jest.fn(),
   fetchAllMessagesFromDb: jest.fn(),
   fetchCachedEvents: jest.fn(),
+  fetchShopProfileByPubkeyFromDb: jest.fn(),
 }));
 
 jest.mock("@/utils/nostr/gift-wrap", () => ({
@@ -299,6 +301,7 @@ beforeEach(() => {
     }));
   jest.mocked(cacheEvent).mockResolvedValue(undefined);
   jest.mocked(fetchCachedEvents).mockResolvedValue([]);
+  jest.mocked(fetchShopProfileByPubkeyFromDb).mockResolvedValue(null);
   global.fetch = jest.fn() as any;
 });
 
@@ -372,6 +375,63 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       const template = jest.mocked(signAndPublishEvent).mock
         .calls[0]![1] as any;
       expect(JSON.parse(template.content)).toEqual(params);
+    });
+
+    it("keeps the current fields and tags it was not given", async () => {
+      jest.mocked(fetchCachedEvents).mockResolvedValue([
+        {
+          content: JSON.stringify({
+            name: "Alice",
+            about: "Farm owner",
+            lud16: "alice@getalby.com",
+          }),
+          tags: [["i", "github:alice", "proof"]],
+        } as any,
+      ]);
+
+      await getCallback()({ about: "Orchard owner" });
+
+      const template = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as any;
+      expect(JSON.parse(template.content)).toEqual({
+        name: "Alice",
+        about: "Orchard owner",
+        lud16: "alice@getalby.com",
+      });
+      expect(template.tags).toEqual([["i", "github:alice", "proof"]]);
+      expect(fetchCachedEvents).toHaveBeenCalledWith(
+        0,
+        { pubkey: TEST_PUBKEY, limit: 1 },
+        { rethrow: true }
+      );
+    });
+
+    it("clears a field passed as an empty string", async () => {
+      jest
+        .mocked(fetchCachedEvents)
+        .mockResolvedValue([
+          { content: '{"name":"Alice","website":"https://a.com"}' } as any,
+        ]);
+
+      await getCallback()({ website: "" });
+
+      const template = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as any;
+      expect(JSON.parse(template.content)).toEqual({
+        name: "Alice",
+        website: "",
+      });
+    });
+
+    it("publishes nothing when the current profile cannot be read", async () => {
+      jest
+        .mocked(fetchCachedEvents)
+        .mockRejectedValueOnce(new Error("db down"));
+
+      const result = await getCallback()({ about: "Orchard owner" });
+
+      expect(result.isError).toBe(true);
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
     });
 
     it("omits name from the event content when not provided", async () => {
@@ -473,6 +533,44 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
         productLayout: "grid",
         showCommunityPage: true,
       });
+    });
+
+    it("keeps the current fields, including nested ones, it was not given", async () => {
+      jest.mocked(fetchShopProfileByPubkeyFromDb).mockResolvedValue({
+        content: JSON.stringify({
+          name: "Fresh Farm",
+          merchants: [TEST_PUBKEY],
+          freeShippingThreshold: 50,
+          ui: { picture: "p.png", theme: "green" },
+          storefront: { shopSlug: "fresh-farm", productLayout: "grid" },
+        }),
+      } as any);
+
+      await getCallback()({ darkMode: true, storefrontProductLayout: "list" });
+
+      const template = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as any;
+      expect(JSON.parse(template.content)).toEqual({
+        name: "Fresh Farm",
+        merchants: [TEST_PUBKEY],
+        freeShippingThreshold: 50,
+        ui: { picture: "p.png", theme: "green", darkMode: true },
+        storefront: { shopSlug: "fresh-farm", productLayout: "list" },
+      });
+      expect(fetchShopProfileByPubkeyFromDb).toHaveBeenCalledWith(TEST_PUBKEY, {
+        rethrow: true,
+      });
+    });
+
+    it("publishes nothing when the current shop profile cannot be read", async () => {
+      jest
+        .mocked(fetchShopProfileByPubkeyFromDb)
+        .mockRejectedValueOnce(new Error("db down"));
+
+      const result = await getCallback()({ name: "Shop" });
+
+      expect(result.isError).toBe(true);
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
     });
 
     it("builds a kind:30019 event tagged with the signer's pubkey as d", async () => {

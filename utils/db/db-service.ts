@@ -1336,7 +1336,8 @@ export async function fetchCachedEvents(
     offset?: number;
     since?: number;
     until?: number;
-  }
+  },
+  opts?: DbFetchOptions
 ): Promise<NostrEvent[]> {
   const table = getTableForKind(kind);
   if (!table) return [];
@@ -1382,6 +1383,9 @@ export async function fetchCachedEvents(
     return result.rows.map(mapCachedEventRow);
   } catch (error) {
     console.error("Failed to fetch cached events:", error);
+    if (opts?.rethrow) {
+      throw new DatabaseUnavailableError("Failed to fetch cached events");
+    }
     return [];
   } finally {
     if (client) {
