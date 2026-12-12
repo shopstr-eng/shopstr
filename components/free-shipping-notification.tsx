@@ -1,9 +1,12 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { XMarkIcon, TruckIcon } from "@heroicons/react/24/outline";
+import { getSatoshiValue } from "@getalby/lightning-tools";
+import currencySelection from "@/public/currencySelection.json";
 import { ShopProfile } from "@/utils/types/types";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import {
+  computeProductPricing,
   computeSellerFreeShippingStatus,
   getFreeShippingThresholdsToConvert,
 } from "@/utils/cart-totals";
@@ -18,6 +21,39 @@ interface SellerProgress {
   amountAway: number;
 }
 
+interface SatsConversion {
+  // The thresholds the amounts were converted for, so a conversion made for
+  // an earlier cart is never applied to the current one.
+  thresholdsToConvert: ThresholdToConvert[];
+  productTotalsInSats: Record<string, number>;
+  freeShippingThresholdsInSats: Record<string, number>;
+}
+
+type ThresholdToConvert = ReturnType<
+  typeof getFreeShippingThresholdsToConvert
+>[number];
+
+// Same conversion as the cart page: sats pass through and supported fiat
+// currencies go through getSatoshiValue, rounded to whole sats.
+const convertToSats = async (
+  amount: number,
+  currency: string
+): Promise<number> => {
+  const lower = currency.toLowerCase();
+  if (lower === "sats" || lower === "sat") return amount;
+  if (!currencySelection.hasOwnProperty(currency.toUpperCase())) {
+    throw new Error(`${currency} is not a supported currency.`);
+  }
+  return Math.round(await getSatoshiValue({ amount, currency }));
+};
+
+const getBasePrice = (product: ProductData): number =>
+  product.bulkPrice ??
+  product.volumePrice ??
+  product.weightPrice ??
+  product.price ??
+  0;
+
 export default function FreeShippingNotification({
   isVisible,
   onClose,
@@ -29,30 +65,107 @@ export default function FreeShippingNotification({
   shopData: Map<string, ShopProfile>;
   cart: ProductData[];
 }) {
+  const [satsConversion, setSatsConversion] = useState<SatsConversion>();
+
+  const quantities = useMemo(
+    () =>
+      Object.fromEntries(
+        cart.map((item) => [item.id, item.selectedQuantity || 1])
+      ),
+    [cart]
+  );
+
+  // A seller whose threshold is in another currency than one of their items
+  // is compared in sats, like the cart does.
+  const thresholdsToConvert = useMemo(
+    () =>
+      getFreeShippingThresholdsToConvert({
+        products: cart,
+        getShopProfileContent: (pubkey) => shopData.get(pubkey)?.content,
+      }),
+    [cart, shopData]
+  );
+
+  useEffect(() => {
+    if (!isVisible || thresholdsToConvert.length === 0) return;
+    let cancelled = false;
+    const convert = async () => {
+      const freeShippingThresholdsInSats: Record<string, number> = {};
+      const productTotalsInSats: Record<string, number> = {};
+      for (const { pubkey, threshold, currency } of thresholdsToConvert) {
+        try {
+          freeShippingThresholdsInSats[pubkey] = await convertToSats(
+            threshold,
+            currency
+          );
+          for (const item of cart.filter((i) => i.pubkey === pubkey)) {
+            const pricing = computeProductPricing({
+              id: item.id,
+              priceSats: await convertToSats(getBasePrice(item), item.currency),
+              shippingSats: 0,
+              discountPercent: 0,
+              quantity: quantities[item.id],
+            });
+            if (pricing.status === "priced") {
+              productTotalsInSats[item.id] = pricing.price;
+            }
+          }
+        } catch (err) {
+          // Without a rate the progress for this seller can't be shown.
+          console.warn("Failed to convert free-shipping amounts:", err);
+          delete freeShippingThresholdsInSats[pubkey];
+        }
+      }
+      if (!cancelled) {
+        setSatsConversion({
+          thresholdsToConvert,
+          productTotalsInSats,
+          freeShippingThresholdsInSats,
+        });
+      }
+    };
+    convert();
+    return () => {
+      cancelled = true;
+    };
+  }, [isVisible, thresholdsToConvert, cart, quantities]);
+
   const sellerProgresses = useMemo(() => {
     if (!isVisible) return [];
 
-    const getShopProfileContent = (pubkey: string) =>
-      shopData.get(pubkey)?.content;
-
-    // A seller whose threshold is in another currency than one of their cart
-    // items can only be compared after converting both to sats, which the
-    // cart does. Skip them here rather than compare raw numbers in different
-    // currencies.
-    const sellersNeedingConversion = new Set(
-      getFreeShippingThresholdsToConvert({
-        products: cart,
-        getShopProfileContent,
-      }).map(({ pubkey }) => pubkey)
+    const isCurrent =
+      satsConversion?.thresholdsToConvert === thresholdsToConvert;
+    const productTotalsInSats = isCurrent
+      ? satsConversion.productTotalsInSats
+      : {};
+    const freeShippingThresholdsInSats = isCurrent
+      ? satsConversion.freeShippingThresholdsInSats
+      : {};
+    // Leave out a seller that needs converting until every amount for them is
+    // in sats, so the popup never shows a progress based on missing totals.
+    const unconvertedSellers = new Set(
+      thresholdsToConvert
+        .map(({ pubkey }) => pubkey)
+        .filter(
+          (pubkey) =>
+            freeShippingThresholdsInSats[pubkey] === undefined ||
+            cart.some(
+              (item) =>
+                item.pubkey === pubkey &&
+                productTotalsInSats[item.id] === undefined
+            )
+        )
     );
 
     const statusBySeller = computeSellerFreeShippingStatus({
       products: cart
-        .filter((item) => !sellersNeedingConversion.has(item.pubkey))
+        .filter((item) => !unconvertedSellers.has(item.pubkey))
         .map((item) => ({ ...item, price: item.price ?? 0 })),
-      quantities: {},
+      quantities,
       appliedDiscounts: {},
-      getShopProfileContent,
+      getShopProfileContent: (pubkey) => shopData.get(pubkey)?.content,
+      productTotalsInSats,
+      freeShippingThresholdsInSats,
     });
 
     const progresses: SellerProgress[] = [];
@@ -73,7 +186,14 @@ export default function FreeShippingNotification({
     }
 
     return progresses;
-  }, [isVisible, shopData, cart]);
+  }, [
+    isVisible,
+    shopData,
+    cart,
+    quantities,
+    thresholdsToConvert,
+    satsConversion,
+  ]);
 
   useEffect(() => {
     if (!isVisible) return;
