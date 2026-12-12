@@ -202,11 +202,10 @@ const DisplayProducts = ({
     const localEvents = [...(productEventContext.productEvents || [])].sort(
       (a, b) => b.created_at - a.created_at
     );
-    const sourceProductEvents = dedupeProductEvents(
+    const sourceProductEvents =
       selectedSearch.trim() && !getNip19SearchType(selectedSearch)
-        ? [...nip50ProductEvents, ...localEvents]
-        : localEvents
-    );
+        ? dedupeProductEvents([...nip50ProductEvents, ...localEvents])
+        : localEvents;
 
     if (hasProducts || hasNip50Products) {
       const parsedProductData: ProductData[] = [];
@@ -516,6 +515,7 @@ const DisplayProducts = ({
                     onProductClick={onProductClick}
                     href={getProductHref(productData)}
                     hydrateProfileFromRelays={Boolean(focusedPubkey)}
+                    showListingVisibility={isMyListings}
                     reportSignal={getListingReportSignal(
                       productData,
                       reportSummaries

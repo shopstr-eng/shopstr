@@ -53,6 +53,7 @@ import {
   getUniqueProofs,
 } from "@/utils/nostr/fetch-service";
 import { fetchAllPostsAbortable } from "@/utils/nostr/fetch-all-posts-abortable";
+import { dedupeProductEvents } from "@/utils/nostr/product-events";
 import type { ProfileCacheRead } from "@/utils/nostr/profile-cache";
 import {
   NostrEvent,
@@ -119,7 +120,10 @@ function Shopstr({ props }: { props: AppProps }) {
       addNewlyCreatedProductEvent: (productEvent: NostrEvent) => {
         setProductContext((productContext) => {
           return {
-            productEvents: [...productContext.productEvents, productEvent],
+            productEvents: dedupeProductEvents([
+              ...productContext.productEvents,
+              productEvent,
+            ]),
             isLoading: false,
             addNewlyCreatedProductEvent:
               productContext.addNewlyCreatedProductEvent,
@@ -531,7 +535,9 @@ function Shopstr({ props }: { props: AppProps }) {
   ) => {
     setProductContext((productContext) => {
       return {
-        productEvents: productEvents ?? productContext.productEvents,
+        productEvents: productEvents
+          ? dedupeProductEvents(productEvents)
+          : productContext.productEvents,
         isLoading: isLoading,
         addNewlyCreatedProductEvent: productContext.addNewlyCreatedProductEvent,
         removeDeletedProductEvent: productContext.removeDeletedProductEvent,

@@ -4,7 +4,6 @@ import { ProductContext } from "@/utils/context/context";
 import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
-import { dedupeProductEvents } from "@/utils/nostr/product-events";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
@@ -27,20 +26,17 @@ export default function StorefrontMyListings({
 
   const sellerProducts = useMemo(() => {
     if (!shopPubkey || !productContext.productEvents.length) return [];
-    return dedupeProductEvents(
-      productContext.productEvents.filter(
-        (event) => event.pubkey === shopPubkey
-      )
-    )
+    return productContext.productEvents
+      .filter((event) => event.pubkey === shopPubkey)
       .map(parseTags)
       .filter((p: ProductData | undefined): p is ProductData => p !== undefined)
       .filter(productSatisfiesPriceFilter);
   }, [shopPubkey, productContext.productEvents]);
 
-  const visibleProducts =
-    isLoggedIn && viewerPubkey === shopPubkey
-      ? sellerProducts
-      : sellerProducts.filter(isProductDiscoverable);
+  const isOwner = isLoggedIn && viewerPubkey === shopPubkey;
+  const visibleProducts = isOwner
+    ? sellerProducts
+    : sellerProducts.filter(isProductDiscoverable);
 
   return (
     <div
@@ -65,6 +61,7 @@ export default function StorefrontMyListings({
                   key={product.id || product.d}
                   productData={product}
                   href={`/listing/${slug}`}
+                  showListingVisibility={isOwner}
                 />
               );
             })}

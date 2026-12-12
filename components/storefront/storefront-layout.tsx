@@ -35,7 +35,6 @@ import { sanitizeUrl } from "@braintree/sanitize-url";
 import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
-import { dedupeProductEvents } from "@/utils/nostr/product-events";
 import {
   isProductDiscoverable,
   productSatisfiesPriceFilter,
@@ -220,11 +219,8 @@ export default function StorefrontLayout({
 
   const sellerProducts = useMemo(() => {
     if (!shopPubkey || !productContext.productEvents.length) return [];
-    return dedupeProductEvents(
-      productContext.productEvents.filter(
-        (event) => event.pubkey === shopPubkey
-      )
-    )
+    return productContext.productEvents
+      .filter((event) => event.pubkey === shopPubkey)
       .map(parseTags)
       .filter((p: ProductData | undefined): p is ProductData => p !== undefined)
       .filter(productSatisfiesPriceFilter);

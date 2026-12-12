@@ -52,7 +52,7 @@ describe("homepage How It Works images", () => {
     (global.fetch as jest.Mock).mockRestore?.();
   });
 
-  it("keeps hidden revisions and their older public versions out of Latest Products", async () => {
+  it("keeps hidden listings out of Latest Products", async () => {
     const publicListing = {
       id: "public",
       pubkey: "seller",
@@ -71,7 +71,6 @@ describe("homepage How It Works images", () => {
       <ProductContext.Provider
         value={{
           productEvents: [
-            publicListing,
             {
               ...publicListing,
               id: "hidden",

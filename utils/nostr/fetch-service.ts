@@ -588,9 +588,12 @@ export const fetchAllPosts = async (
             if (event && event.id) {
               const key = getEventKey(event);
               const existing = dbProductsMap.get(key);
-              if (!existing || event.created_at > existing.created_at) {
-                dbProductsMap.set(key, event);
-              }
+              dbProductsMap.set(
+                key,
+                existing
+                  ? selectPreferredReplaceableEvent(event, existing)
+                  : event
+              );
               if (event.pubkey) profileSetFromProducts.add(event.pubkey);
             }
           }
@@ -679,9 +682,10 @@ export const fetchAllPosts = async (
         if (!isValidProductRelayEvent(event)) continue;
         const key = getEventKey(event);
         const existing = dbProductsMap.get(key);
-        if (!existing || event.created_at >= existing.created_at) {
-          dbProductsMap.set(key, event);
-        }
+        dbProductsMap.set(
+          key,
+          existing ? selectPreferredReplaceableEvent(event, existing) : event
+        );
         profileSetFromProducts.add(event.pubkey);
       }
 

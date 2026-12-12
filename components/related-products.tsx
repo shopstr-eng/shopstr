@@ -21,7 +21,6 @@ import {
 } from "@/utils/nostr/report-moderation";
 import { HIDDEN_LISTINGS_PUBKEY } from "@/utils/STATIC-VARIABLES";
 import { NostrEvent } from "@/utils/types/types";
-import { dedupeProductEvents } from "@/utils/nostr/product-events";
 
 type RelatedProductsProps = {
   currentProduct: ProductData;
@@ -39,17 +38,15 @@ export default function RelatedProducts({
 
   const allProducts = useMemo(() => {
     const parsed: ProductData[] = [];
-    dedupeProductEvents(productContext.productEvents || []).forEach(
-      (event: NostrEvent) => {
-        // Flash-sale notes (kind 1) are free-form posts, not catalog listings.
-        if (event.kind === 1) return;
-        const product = parseTags(event);
-        if (product) {
-          product.rawEvent = event;
-          parsed.push(product);
-        }
+    (productContext.productEvents || []).forEach((event: NostrEvent) => {
+      // Flash-sale notes (kind 1) are free-form posts, not catalog listings.
+      if (event.kind === 1) return;
+      const product = parseTags(event);
+      if (product) {
+        product.rawEvent = event;
+        parsed.push(product);
       }
-    );
+    });
     return parsed;
   }, [productContext.productEvents]);
 

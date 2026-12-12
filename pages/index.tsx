@@ -22,7 +22,6 @@ import { resolveMarketplaceStats } from "@/utils/marketplace-stats";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import Link from "next/link";
 import { nip19 } from "nostr-tools";
-import { dedupeProductEvents } from "@/utils/nostr/product-events";
 
 export default function Landing() {
   const router = useRouter();
@@ -83,7 +82,7 @@ export default function Landing() {
 
   const parsedProducts = useMemo(
     () =>
-      dedupeProductEvents(productEventContext.productEvents)
+      productEventContext.productEvents
         .map(parseTags)
         .filter(
           (product): product is ProductData =>
