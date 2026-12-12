@@ -1,3 +1,4 @@
+import { dedupeProductEvents, getProductEventKey } from "./product-events";
 import { type Filter, verifyEvent } from "nostr-tools";
 import {
   NostrEvent,
@@ -385,40 +386,7 @@ async function getSelectedNip50SearchRelays(
   return selectedSearchRelays;
 }
 
-export function getProductEventKey(event: NostrEvent): string {
-  if (event.kind === 30402) {
-    const dTag = event.tags?.find((tag: string[]) => tag[0] === "d")?.[1];
-    if (dTag) return `${event.kind}:${event.pubkey}:${dTag}`;
-  }
-
-  return `${event.kind}:${event.id}`;
-}
-
-export function dedupeProductEvents(events: NostrEvent[]): NostrEvent[] {
-  const eventMap = new Map<string, NostrEvent>();
-  const orderedKeys: string[] = [];
-
-  for (const event of events) {
-    if (!event?.id) continue;
-
-    const key = getProductEventKey(event);
-    const existing = eventMap.get(key);
-
-    if (!existing) {
-      orderedKeys.push(key);
-      eventMap.set(key, event);
-      continue;
-    }
-
-    if ((event.created_at ?? 0) >= (existing.created_at ?? 0)) {
-      eventMap.set(key, event);
-    }
-  }
-
-  return orderedKeys
-    .map((key) => eventMap.get(key))
-    .filter((event): event is NostrEvent => !!event);
-}
+export { dedupeProductEvents, getProductEventKey } from "./product-events";
 
 export function buildNip50ProductSearchFilters(
   searchQuery: string,
@@ -522,17 +490,13 @@ export async function fetchNip50ProductSearch(
     selectedSearchEventsPromise,
     fallbackSearchEventsPromise,
   ]);
-  let searchProductEvents = filterSearchProductEvents([
+  const searchProductEvents = filterSearchProductEvents([
     ...selectedSearchEvents,
     ...fallbackSearchEvents,
   ]);
-  let relevantSearchProductEvents = searchProductEvents.filter((event) =>
-    eventMatchesProductSearch(event, searchQuery)
-  );
-
   const dedupedSearchProductEvents = dedupeProductEvents(
-    relevantSearchProductEvents
-  );
+    searchProductEvents
+  ).filter((event) => eventMatchesProductSearch(event, searchQuery));
 
   const cacheableProductEvents = dedupedSearchProductEvents.filter(
     (event) => event.kind === 30402
@@ -624,9 +588,12 @@ export const fetchAllPosts = async (
             if (event && event.id) {
               const key = getEventKey(event);
               const existing = dbProductsMap.get(key);
-              if (!existing || event.created_at > existing.created_at) {
-                dbProductsMap.set(key, event);
-              }
+              dbProductsMap.set(
+                key,
+                existing
+                  ? selectPreferredReplaceableEvent(event, existing)
+                  : event
+              );
               if (event.pubkey) profileSetFromProducts.add(event.pubkey);
             }
           }
@@ -715,9 +682,10 @@ export const fetchAllPosts = async (
         if (!isValidProductRelayEvent(event)) continue;
         const key = getEventKey(event);
         const existing = dbProductsMap.get(key);
-        if (!existing || event.created_at >= existing.created_at) {
-          dbProductsMap.set(key, event);
-        }
+        dbProductsMap.set(
+          key,
+          existing ? selectPreferredReplaceableEvent(event, existing) : event
+        );
         profileSetFromProducts.add(event.pubkey);
       }
 

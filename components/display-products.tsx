@@ -29,13 +29,14 @@ import {
 import { getListingSlug } from "@/utils/url-slugs";
 import {
   getNip19SearchType,
+  isProductDiscoverable,
   productSatisfiesAllFilters,
 } from "@/utils/parsers/product-filter-helpers";
+import { fetchNip50ProductSearch } from "@/utils/nostr/fetch-service";
 import {
   dedupeProductEvents,
-  fetchNip50ProductSearch,
   getProductEventKey,
-} from "@/utils/nostr/fetch-service";
+} from "@/utils/nostr/product-events";
 import {
   getDirectFollowPubkeys,
   getListingReportSignal,
@@ -198,17 +199,13 @@ const DisplayProducts = ({
       productEventContext.productEvents &&
       productEventContext.productEvents.length > 0;
     const hasNip50Products = nip50ProductEvents.length > 0;
+    const localEvents = [...(productEventContext.productEvents || [])].sort(
+      (a, b) => b.created_at - a.created_at
+    );
     const sourceProductEvents =
       selectedSearch.trim() && !getNip19SearchType(selectedSearch)
-        ? dedupeProductEvents([
-            ...nip50ProductEvents,
-            ...[...(productEventContext.productEvents || [])].sort(
-              (a: NostrEvent, b: NostrEvent) => b.created_at - a.created_at
-            ),
-          ])
-        : [...(productEventContext.productEvents || [])].sort(
-            (a: NostrEvent, b: NostrEvent) => b.created_at - a.created_at
-          );
+        ? dedupeProductEvents([...nip50ProductEvents, ...localEvents])
+        : localEvents;
 
     if (hasProducts || hasNip50Products) {
       const parsedProductData: ProductData[] = [];
@@ -244,10 +241,12 @@ const DisplayProducts = ({
       // list has loaded, so keep loading instead of showing an empty result.
       const isWaitingForFollows =
         Boolean(wotFilter) && followsContext.isLoading;
+      const displayCount = isMyListings
+        ? parsedProductData.length
+        : parsedProductData.filter(isProductDiscoverable).length;
       if (
         !isWaitingForFollows &&
-        (parsedProductData.length >= itemsPerPage ||
-          !productEventContext.isLoading)
+        (displayCount >= itemsPerPage || !productEventContext.isLoading)
       ) {
         setIsProductLoading(false);
       }
@@ -260,6 +259,7 @@ const DisplayProducts = ({
     wotFilter,
     nip50ProductEvents,
     selectedSearch,
+    isMyListings,
     followsContext.followList,
     followsContext.isLoading,
   ]);
@@ -268,18 +268,22 @@ const DisplayProducts = ({
     if (focusedPubkey && setCategories) {
       const productCategories: string[] = [];
       productEvents.forEach((event) => {
-        if (event.pubkey === focusedPubkey) {
+        if (
+          event.pubkey === focusedPubkey &&
+          (isMyListings || isProductDiscoverable(event))
+        ) {
           productCategories.push(...event.categories);
         }
       });
       setCategories(productCategories);
     }
-  }, [productEvents, focusedPubkey]);
+  }, [productEvents, focusedPubkey, isMyListings, setCategories]);
 
   useEffect(() => {
     if (!productEvents || !isInitialized) return;
 
     const filtered = productEvents.filter((product) => {
+      if (!isMyListings && !isProductDiscoverable(product)) return false;
       if (focusedPubkey && product.pubkey !== focusedPubkey) return false;
       if (
         !productSatisfiesAllFilters(product, {
@@ -344,6 +348,7 @@ const DisplayProducts = ({
     selectedLocation,
     selectedCategories,
     focusedPubkey,
+    isMyListings,
     isInitialized,
     sellerSearchContext,
   ]);
@@ -510,6 +515,7 @@ const DisplayProducts = ({
                     onProductClick={onProductClick}
                     href={getProductHref(productData)}
                     hydrateProfileFromRelays={Boolean(focusedPubkey)}
+                    showListingVisibility={isMyListings}
                     reportSignal={getListingReportSignal(
                       productData,
                       reportSummaries

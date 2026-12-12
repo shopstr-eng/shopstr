@@ -42,6 +42,7 @@ export default function ProductCard({
   href,
   reportSignal = EMPTY_REPORT_MODERATION_SIGNAL,
   hydrateProfileFromRelays = false,
+  showListingVisibility = false,
 }: {
   productData: ProductData;
   onProductClick?: (
@@ -51,6 +52,7 @@ export default function ProductCard({
   href?: string | null;
   reportSignal?: ReportModerationSignal;
   hydrateProfileFromRelays?: boolean;
+  showListingVisibility?: boolean;
 }) {
   const [showRawEventModal, setShowRawEventModal] = useState(false);
   const [showEventIdModal, setShowEventIdModal] = useState(false);
@@ -82,6 +84,8 @@ export default function ProductCard({
   const isExpired = productData.expiration
     ? Date.now() / 1000 > productData.expiration
     : false;
+  const showHiddenBadge =
+    showListingVisibility && productData.visibility === "hidden";
 
   const profileMap = useContext(ProfileMapContext).profileData;
   const sellerProfile: ProfileData | undefined = profileMap.get(
@@ -306,16 +310,23 @@ export default function ProductCard({
             </div>
 
             {/* Status badges */}
-            {(isExpired ||
+            {(showHiddenBadge ||
+              isExpired ||
               router.pathname === "/my-listings" ||
               productData.status === "sold") && (
               <div className="mb-2 flex items-center gap-2">
+                {showHiddenBadge && (
+                  <Chip size="sm" variant="flat">
+                    Hidden
+                  </Chip>
+                )}
                 {isExpired && (
                   <Chip color="warning" size="sm" variant="flat">
                     Outdated
                   </Chip>
                 )}
-                {router.pathname === "/my-listings" &&
+                {!showHiddenBadge &&
+                  router.pathname === "/my-listings" &&
                   productData.status === "active" && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700 dark:bg-green-900 dark:text-green-300">
                       Active

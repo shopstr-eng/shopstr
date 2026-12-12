@@ -83,6 +83,8 @@ export default function ProductForm({
     useState(false);
   const [showOptionalTags, setShowOptionalTags] = useState(false);
   const [isFlashSale, setIsFlashSale] = useState(false);
+  const [isHidden, setIsHidden] = useState(oldValues?.visibility === "hidden");
+  const publishFlashSale = isFlashSale && !isHidden;
   const productEventContext = useContext(ProductContext);
   const profileContext = useContext(ProfileMapContext);
   const {
@@ -165,6 +167,10 @@ export default function ProductForm({
     }
   }, [showModal, signerPubKey, profileContext]);
 
+  useEffect(() => {
+    if (showModal) setIsHidden(oldValues?.visibility === "hidden");
+  }, [showModal, oldValues?.id, oldValues?.visibility]);
+
   const onSubmit = async (data: {
     [x: string]: string | Map<string, number> | string[];
   }) => {
@@ -179,7 +185,7 @@ export default function ProductForm({
       setError("Quantity", { message: "Enter a whole number of 0 or more." });
       return;
     }
-    if (isFlashSale && quantity === 0) return;
+    if (publishFlashSale && quantity === 0) return;
 
     if (images.length === 0) {
       setImageError("At least one image is required.");
@@ -213,6 +219,12 @@ export default function ProductForm({
         data["Currency"] as string,
       ],
     ];
+
+    if (isHidden) {
+      tags.push(["visibility", "hidden"]);
+    } else if (oldValues?.visibility === "pre-order") {
+      tags.push(["visibility", "pre-order"]);
+    }
 
     images.forEach((image) => {
       tags.push(["image", image]);
@@ -318,7 +330,7 @@ export default function ProductForm({
     );
 
     //Handle Flash Sale (Zapsnag) Publication
-    if (isFlashSale) {
+    if (publishFlashSale) {
       try {
         const finalContent = `${data["Description"]}\n\nPrice: ${
           data["Price"]
@@ -1124,6 +1136,25 @@ export default function ProductForm({
               }}
             />
 
+            <div className="mt-4 flex items-center justify-between rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+              <div className="flex flex-col">
+                <span className="text-light-text dark:text-dark-text text-sm font-semibold">
+                  Hide listing
+                </span>
+                <span className="text-tiny text-gray-500">
+                  People with a direct link can still open it.
+                </span>
+              </div>
+              <Switch
+                aria-label="Hide listing"
+                isSelected={isHidden}
+                onValueChange={(hidden) => {
+                  setIsHidden(hidden);
+                  if (hidden) setIsFlashSale(false);
+                }}
+              />
+            </div>
+
             {/* --- Flash Sale Toggle --- */}
             <div className="mt-4 flex items-center justify-between rounded-lg border border-gray-200 p-3 dark:border-gray-700">
               <div className="flex flex-col">
@@ -1136,7 +1167,8 @@ export default function ProductForm({
               </div>
               <Switch
                 aria-label="Post as Flash Sale"
-                isSelected={isFlashSale}
+                isSelected={publishFlashSale}
+                isDisabled={isHidden}
                 onValueChange={setIsFlashSale}
                 classNames={{
                   wrapper:
@@ -1144,7 +1176,7 @@ export default function ProductForm({
                 }}
               />
             </div>
-            {isFlashSale &&
+            {publishFlashSale &&
               quantityInput !== "" &&
               Number(quantityInput) === 0 && (
                 <p role="alert" className="text-danger mt-2 text-sm">

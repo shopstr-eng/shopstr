@@ -1,4 +1,5 @@
-import { ProductData } from "./product-parser-functions";
+import type { ProductData } from "./product-parser-functions";
+import { isProductDiscoverable } from "./product-filter-helpers";
 
 export const DEFAULT_RELATED_PRODUCTS_LIMIT = 8;
 
@@ -139,6 +140,7 @@ export const isRecommendableProduct = (
   product: ProductData,
   nowSeconds: number = Date.now() / 1000
 ): boolean => {
+  if (!isProductDiscoverable(product)) return false;
   if (!product.title) return false;
   if (!product.currency) return false;
   if (!product.images || product.images.length === 0) return false;
@@ -179,19 +181,23 @@ export const getRelatedProducts = (
   const newestByKey = new Map<string, ProductData>();
   for (const candidate of candidates) {
     if (isSameListing(candidate, current)) continue;
-    if (!isRecommendableProduct(candidate, nowSeconds)) continue;
 
     const key = candidate.d
       ? `${candidate.pubkey}:${candidate.d}`
       : candidate.id;
     const existing = newestByKey.get(key);
-    if (!existing || candidate.createdAt > existing.createdAt) {
+    if (
+      !existing ||
+      candidate.createdAt > existing.createdAt ||
+      (candidate.createdAt === existing.createdAt && candidate.id < existing.id)
+    ) {
       newestByKey.set(key, candidate);
     }
   }
 
   const scored: { product: ProductData; score: number }[] = [];
   for (const candidate of newestByKey.values()) {
+    if (!isRecommendableProduct(candidate, nowSeconds)) continue;
     let score = 0;
 
     if (candidate.pubkey === current.pubkey) {
