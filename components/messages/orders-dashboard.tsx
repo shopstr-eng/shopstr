@@ -934,7 +934,8 @@ const OrdersDashboard = ({
                   },
                   body,
                 }).then((response) => {
-                  if (response.status === 404) {
+                  // 409: the server already holds a later status; don't retry.
+                  if (response.status === 404 || response.status === 409) {
                     failedStatusPersistKeysRef.current.add(statusPersistKey);
                   } else if (!response.ok) {
                     console.error("Failed to save order status");
