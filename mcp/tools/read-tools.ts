@@ -11,6 +11,7 @@ import {
   parseProductEvent,
   parseProfileEvent,
   parseReviewEvent,
+  type ProductResponse,
 } from "@/utils/parsers/canonical-product-parser";
 import { NostrEvent } from "@/utils/types/types";
 import { registerTool } from "./register-tool";
@@ -229,6 +230,36 @@ async function validateDiscountCodeStrict(
   }
 }
 
+// Sellers still see the listings they hid, so they can manage them.
+function isVisibleTo(product: ProductResponse, viewerPubkey?: string): boolean {
+  return product.visibility !== "hidden" || product.pubkey === viewerPubkey;
+}
+
+// Prices in different currencies can't share one range, so `priceRange` is only
+// set when every priced listing uses the same currency.
+function buildPriceRanges(products: ProductResponse[]) {
+  const pricesByCurrency = new Map<string, number[]>();
+  for (const { price, currency } of products) {
+    if (price === undefined || price <= 0) continue;
+    const key = currency || "sats";
+    pricesByCurrency.set(key, [...(pricesByCurrency.get(key) ?? []), price]);
+  }
+  const priceRanges = Array.from(pricesByCurrency, ([currency, prices]) => ({
+    currency,
+    min: Math.min(...prices),
+    max: Math.max(...prices),
+    count: prices.length,
+  }));
+  const [first] = priceRanges;
+  return {
+    priceRanges,
+    priceRange:
+      first && priceRanges.length === 1
+        ? { min: first.min, max: first.max, currency: first.currency }
+        : null,
+  };
+}
+
 function determinePaymentMethods(
   _sellerPubkey?: string,
   hasStripeConnect?: boolean
@@ -298,7 +329,9 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
           DB_TIMEOUT_MS,
           "fetchAllProductsFromDb"
         );
-        let products = events.map(parseProductEvent);
+        let products = events
+          .map(parseProductEvent)
+          .filter((p) => isVisibleTo(p, context?.pubkey));
 
         if (keyword) {
           const kw = keyword.toLowerCase();
@@ -396,7 +429,8 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
           "get_product_details DB fetch"
         );
 
-        if (!event) {
+        const product = event && parseProductEvent(event);
+        if (!product || !isVisibleTo(product, context?.pubkey)) {
           return {
             content: [
               {
@@ -413,8 +447,6 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
             isError: true,
           };
         }
-
-        const product = parseProductEvent(event);
 
         return {
           content: [
@@ -539,7 +571,8 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
 
       const products = productEvents
         .filter((e) => e.pubkey === pubkey)
-        .map(parseProductEvent);
+        .map(parseProductEvent)
+        .filter((p) => isVisibleTo(p, context?.pubkey));
 
       const reviews = reviewEvents
         .filter((e) => {
@@ -584,9 +617,6 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         }),
       }));
 
-      const allPrices = products
-        .map((p) => p.price)
-        .filter((p): p is number => p !== undefined && p > 0);
       const freeShippingProducts = products.filter(
         (p) => p.shippingType === "Free" || p.shippingType === "Free/Pickup"
       );
@@ -615,14 +645,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
                   hasStripeConnect: false,
                   freeShippingAvailable: freeShippingProducts.length > 0,
                   freeShippingProductCount: freeShippingProducts.length,
-                  priceRange:
-                    allPrices.length > 0
-                      ? {
-                          min: Math.min(...allPrices),
-                          max: Math.max(...allPrices),
-                          currency: products[0]?.currency || "sats",
-                        }
-                      : null,
+                  ...buildPriceRanges(products),
                 },
                 _meta: {
                   responseTimeMs: Date.now() - startTime,
@@ -874,7 +897,8 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
 
         const products = productEvents
           .filter((e) => e.pubkey === resolvedPubkey)
-          .map(parseProductEvent);
+          .map(parseProductEvent)
+          .filter((p) => isVisibleTo(p, context?.pubkey));
 
         const productsWithPricing = products.map((p) => ({
           ...p,
