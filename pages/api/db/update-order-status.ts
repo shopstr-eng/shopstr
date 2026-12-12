@@ -1,9 +1,14 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { getOrderParticipants, updateOrderStatus } from "@/utils/db/db-service";
+import {
+  getOrderParticipants,
+  getOrderStatuses,
+  updateOrderStatus,
+} from "@/utils/db/db-service";
 import { verifyNip98Request } from "@/utils/nostr/nip98-auth";
 import { applyRateLimit } from "@/utils/rate-limit";
 import {
   canActorSetOrderStatus,
+  canTransitionOrderStatus,
   isOrderStatus,
   ORDER_STATUSES,
 } from "@/utils/orders/order-status-rules";
@@ -68,6 +73,13 @@ export default async function handler(
       return res.status(403).json({
         error:
           "You are not allowed to set this order status for the current order role.",
+      });
+    }
+
+    const currentStatus = (await getOrderStatuses([orderId]))[orderId];
+    if (!canTransitionOrderStatus(currentStatus, status)) {
+      return res.status(409).json({
+        error: `Order is already ${currentStatus}; its status cannot go back to ${status}.`,
       });
     }
 
