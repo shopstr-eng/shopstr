@@ -134,7 +134,7 @@ export default function handler(_req: NextApiRequest, res: NextApiResponse) {
         {
           name: "create_order",
           description:
-            "Place an order for a product. Supports Bitcoin payment methods. Requires read_write or full_access API key.",
+            "Place an order for a product. Supports Bitcoin payment methods. Supply one idempotencyKey per purchase and reuse it unchanged on retries to prevent duplicate orders; a different request body with the same key is rejected. Requires read_write or full_access API key.",
           parameters: {
             productId: {
               type: "string",
@@ -165,6 +165,12 @@ export default function handler(_req: NextApiRequest, res: NextApiResponse) {
               type: "string",
               optional: true,
               description: "Serialized Cashu token for cashu payments",
+            },
+            idempotencyKey: {
+              type: "string",
+              optional: true,
+              description:
+                "Unique key for one purchase. Reuse the same key and request on retries; completed results are replayed for 24 hours.",
             },
           },
           permissions: "read_write",

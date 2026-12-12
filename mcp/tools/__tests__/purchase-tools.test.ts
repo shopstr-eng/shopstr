@@ -8,6 +8,10 @@ import {
   updateMcpOrderStatus,
   updateMcpOrderAddress,
   formatOrderForResponse,
+  reserveMcpIdempotencyKey,
+  completeMcpIdempotencyKey,
+  releaseMcpIdempotencyKey,
+  setMcpIdempotencyOrderId,
   type McpOrder,
 } from "@/mcp/tools/purchase-tools";
 
@@ -55,6 +59,85 @@ function mockDbPool(
 
 beforeEach(() => {
   jest.clearAllMocks();
+});
+
+describe("MCP order idempotency persistence", () => {
+  it("replays the saved response and encrypts spendable Cashu tokens at rest", async () => {
+    process.env.MCP_ENCRYPTION_KEY = "test-only-mcp-encryption-key";
+    const body = {
+      payment: { changeToken: "cashu-change-secret" },
+      refundToken: "cashu-refund-secret",
+    };
+    let storedBody: unknown;
+    const { query } = mockDbPool((sql, params) => {
+      if (sql.includes("UPDATE mcp_idempotency_requests")) {
+        storedBody = JSON.parse(String(params?.[1]));
+        return { rows: [{ idempotency_key: "key-1" }] };
+      }
+      if (sql.includes("INSERT INTO mcp_idempotency_requests"))
+        return { rows: [] };
+      if (sql.includes("SELECT request_hash")) {
+        return {
+          rows: [
+            {
+              request_hash: "hash-1",
+              response_status: 402,
+              response_body: storedBody,
+              lease_until: new Date(Date.now() + 60_000),
+              order_id: "order-1",
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    await completeMcpIdempotencyKey(1, "key-1", "hash-1", 402, body);
+    expect(JSON.stringify(storedBody)).not.toContain("cashu-change-secret");
+    expect(JSON.stringify(storedBody)).not.toContain("cashu-refund-secret");
+    const replay = await reserveMcpIdempotencyKey(1, "key-1", "hash-1");
+    expect(replay).toEqual({ state: "replay", status: 402, body });
+  });
+
+  it("does not reclaim expired in-flight keys and requests reconciliation", async () => {
+    mockDbPool((sql) => {
+      if (sql.includes("SELECT request_hash"))
+        return {
+          rows: [
+            {
+              request_hash: "hash-1",
+              response_status: null,
+              response_body: null,
+              lease_until: new Date(Date.now() - 1000),
+              order_id: "order-1",
+            },
+          ],
+        };
+      return { rows: [] };
+    });
+    expect(await reserveMcpIdempotencyKey(1, "key-1", "hash-1")).toEqual({
+      state: "reconciliation_required",
+      orderId: "order-1",
+    });
+  });
+
+  it("supports tagging an order and releasing a reservation before side effects", async () => {
+    const { query } = mockDbPool(() => ({
+      rows: [{ idempotency_key: "key-1" }],
+    }));
+    await setMcpIdempotencyOrderId(1, "key-1", "hash-1", "order-1");
+    await releaseMcpIdempotencyKey(1, "key-1", "hash-1");
+    expect(query).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("SET order_id = $1"),
+      ["order-1", 1, "key-1", "hash-1"]
+    );
+    expect(query).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("DELETE FROM mcp_idempotency_requests"),
+      [1, "key-1", "hash-1"]
+    );
+  });
 });
 
 describe("createMcpOrder", () => {

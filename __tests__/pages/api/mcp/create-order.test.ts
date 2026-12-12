@@ -19,6 +19,10 @@ const listMcpOrdersAsSellerMock = jest.fn();
 const formatOrderForResponseMock = jest.fn();
 const updateMcpOrderPaymentMock = jest.fn();
 const saveMcpLightningPaymentMock = jest.fn();
+const reserveMcpIdempotencyKeyMock = jest.fn();
+const completeMcpIdempotencyKeyMock = jest.fn();
+const releaseMcpIdempotencyKeyMock = jest.fn();
+const setMcpIdempotencyOrderIdMock = jest.fn();
 
 const getTokenMetadataMock = jest.fn();
 const registerOrderParticipantsMock = jest.fn();
@@ -82,6 +86,14 @@ jest.mock("@/mcp/tools/purchase-tools", () => ({
     updateMcpOrderPaymentMock(...args),
   saveMcpLightningPayment: (...args: unknown[]) =>
     saveMcpLightningPaymentMock(...args),
+  reserveMcpIdempotencyKey: (...args: unknown[]) =>
+    reserveMcpIdempotencyKeyMock(...args),
+  completeMcpIdempotencyKey: (...args: unknown[]) =>
+    completeMcpIdempotencyKeyMock(...args),
+  releaseMcpIdempotencyKey: (...args: unknown[]) =>
+    releaseMcpIdempotencyKeyMock(...args),
+  setMcpIdempotencyOrderId: (...args: unknown[]) =>
+    setMcpIdempotencyOrderIdMock(...args),
 }));
 
 jest.mock("@cashu/cashu-ts", () => ({
@@ -269,10 +281,21 @@ beforeEach(async () => {
   handler = mod.default;
   saveMcpLightningPaymentMock.mockResolvedValue(undefined);
   registerOrderParticipantsMock.mockResolvedValue("created");
+  reserveMcpIdempotencyKeyMock.mockResolvedValue({ state: "reserved" });
+  completeMcpIdempotencyKeyMock.mockResolvedValue(undefined);
+  releaseMcpIdempotencyKeyMock.mockResolvedValue(undefined);
+  setMcpIdempotencyOrderIdMock.mockResolvedValue(undefined);
 });
 
-async function createOrder(body: Record<string, unknown>) {
-  const req = createMockRequest({ method: "POST", body });
+async function createOrder(
+  body: Record<string, unknown>,
+  headers: Record<string, string> = {}
+) {
+  const req = createMockRequest({
+    method: "POST",
+    body,
+    headers: { host: "localhost:5000", ...headers },
+  });
   const res = createMockResponse();
   await handler(req, res as unknown as NextApiResponse);
   return res;
@@ -435,6 +458,80 @@ describe("request gating & routing", () => {
       expect(listingRowsMock).not.toHaveBeenCalled();
       expect(getMcpOrderMock).not.toHaveBeenCalled();
       expect(listMcpOrdersMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("idempotency responses", () => {
+    const requestBody = { productId: "product-1" };
+
+    it("replays the original order and Lightning invoice for the same key", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+      const first = await createOrder(requestBody, {
+        "idempotency-key": "purchase-1",
+      });
+      expect(first.statusCode).toBe(402);
+      expect(completeMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      reserveMcpIdempotencyKeyMock.mockResolvedValueOnce({
+        state: "replay",
+        status: first.statusCode,
+        body: first.jsonBody,
+      });
+
+      const replay = await createOrder(requestBody, {
+        "idempotency-key": "purchase-1",
+      });
+
+      expect(replay.statusCode).toBe(402);
+      expect(replay.jsonBody).toEqual(first.jsonBody);
+      expect(replay.headers["Idempotency-Replayed"]).toBe("true");
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
+      expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns 409 for a changed body or an in-progress attempt", async () => {
+      reserveMcpIdempotencyKeyMock
+        .mockResolvedValueOnce({ state: "payload_mismatch" })
+        .mockResolvedValueOnce({ state: "in_progress" });
+      const mismatch = await createOrder(requestBody, {
+        "idempotency-key": "purchase-2",
+      });
+      const inProgress = await createOrder(requestBody, {
+        "idempotency-key": "purchase-3",
+      });
+
+      expect(mismatch.statusCode).toBe(409);
+      expect(inProgress.statusCode).toBe(409);
+      expect(inProgress.headers["Retry-After"]).toBe("5");
+      expect(listingRowsMock).not.toHaveBeenCalled();
+    });
+
+    it("sends a completed response if saving it fails and blocks a later retry for reconciliation", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+      completeMcpIdempotencyKeyMock.mockRejectedValueOnce(
+        new Error("db unavailable")
+      );
+      const first = await createOrder(requestBody, {
+        "idempotency-key": "purchase-4",
+      });
+      expect(first.statusCode).toBe(402);
+      expect(first.headers["Idempotency-Reconciliation-Required"]).toBe("true");
+      expect(setMcpIdempotencyOrderIdMock).toHaveBeenCalledTimes(1);
+
+      reserveMcpIdempotencyKeyMock.mockResolvedValueOnce({
+        state: "reconciliation_required",
+        orderId: "mcp_existing",
+      });
+      const retry = await createOrder(requestBody, {
+        "idempotency-key": "purchase-4",
+      });
+      expect(retry.statusCode).toBe(409);
+      expect(retry.jsonBody).toMatchObject({ orderId: "mcp_existing" });
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
+      expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1491,6 +1588,29 @@ describe("handleLightningPayment", () => {
       });
       expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
       expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
+
+    it("releases the key after an early conversion failure so the same request can retry safely", async () => {
+      withPricedProduct([["price", "100", "USD"]]);
+      getSatoshiValueMock
+        .mockRejectedValueOnce(new Error("Rate lookup rejected"))
+        .mockResolvedValueOnce(150_000);
+
+      const first = await createOrder(
+        { productId: "product-1" },
+        { "idempotency-key": "purchase-early-failure" }
+      );
+      expect(first.statusCode).toBe(502);
+      expect(releaseMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(completeMcpIdempotencyKeyMock).not.toHaveBeenCalled();
+
+      const retry = await createOrder(
+        { productId: "product-1" },
+        { "idempotency-key": "purchase-early-failure" }
+      );
+      expect(retry.statusCode).toBe(402);
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
+      expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
     });
   });
 });
