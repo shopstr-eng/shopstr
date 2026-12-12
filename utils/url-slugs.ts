@@ -35,7 +35,18 @@ export function getListingSlug(
     return baseSlug;
   }
 
-  return `${baseSlug}-${product.pubkey.substring(0, 8)}`;
+  // The pubkey suffix only tells sellers apart. When the same seller has
+  // another listing with this title, both would get the same slug and the
+  // link would open whichever listing is found first, so use the id.
+  const pubkeyPrefix = product.pubkey.substring(0, 8);
+  const sameSellerCollision = collisions.some(
+    (p) => p.id !== product.id && p.pubkey.substring(0, 8) === pubkeyPrefix
+  );
+  if (sameSellerCollision) {
+    return product.id;
+  }
+
+  return `${baseSlug}-${pubkeyPrefix}`;
 }
 
 export function findListingBySlug<T extends ListingSlugCandidate>(
