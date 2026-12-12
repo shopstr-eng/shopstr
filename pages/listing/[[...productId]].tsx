@@ -47,6 +47,7 @@ import useReportEventFlow from "@/components/utility-components/use-report-event
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { adoptStorefrontSellerFromUrl } from "@/utils/storefront-cart";
 
 type ListingPageProps = {
   ogMeta: OgMetaProps;
@@ -262,6 +263,7 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
   } = useFollowToggle(sellerPubkey, { onRequireSignIn: onOpen });
 
   useEffect(() => {
+    adoptStorefrontSellerFromUrl(window.location.search);
     const pk =
       storage.getSessionItem(STORAGE_KEYS.SF_SELLER_PUBKEY) ||
       storage.getItem(STORAGE_KEYS.SF_SELLER_PUBKEY);

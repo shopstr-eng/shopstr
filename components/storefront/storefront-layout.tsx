@@ -48,9 +48,13 @@ import StorefrontOrderConfirmation from "./storefront-order-confirmation";
 import StorefrontPolicyPage from "./storefront-policy-page";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import {
+  getShopstrHandoffHref,
   isExternalStorefrontHref,
   sanitizeStorefrontNavHref,
+  ShopstrHandoff,
 } from "@/utils/storefront-links";
+import { getShopstrOrigin } from "@/utils/storefront-domains";
+import { ShopstrHandoffContext } from "./shopstr-handoff-context";
 
 const DEFAULT_COLORS: StorefrontColorScheme = {
   primary: "#a438ba",
@@ -201,6 +205,18 @@ export default function StorefrontLayout({
       shopMapContext.isLoading ||
       shopMapContext.shopData.has(shopPubkey));
   const navTextColor = getNavTextColor(colors.secondary);
+
+  // Custom domains only serve the storefront itself. Products, the cart,
+  // checkout and orders run on the Shopstr domain so that shopper sign-in
+  // data never lives in storage on a merchant-controlled origin.
+  const shopstrHandoff: ShopstrHandoff | null = useMemo(
+    () =>
+      isCustomDomain
+        ? { origin: getShopstrOrigin(), shopSlug, sellerPubkey: shopPubkey }
+        : null,
+    [isCustomDomain, shopSlug, shopPubkey]
+  );
+  const cartHandoffHref = getShopstrHandoffHref("/cart", shopstrHandoff);
 
   useEffect(() => {
     if (shopPubkey) {
@@ -402,6 +418,23 @@ export default function StorefrontLayout({
       ? `/shop/${shopSlug}`
       : "/marketplace";
 
+  const cartButtonContent = (
+    <>
+      <ShoppingCartIcon className="h-5 w-5" />
+      {cartQuantity > 0 && (
+        <span
+          className="absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold"
+          style={{
+            backgroundColor: colors.primary,
+            color: colors.secondary,
+          }}
+        >
+          {cartQuantity}
+        </span>
+      )}
+    </>
+  );
+
   const themedCss = `
     body.sf-active [data-overlay-container] .border-black { border-color: var(--sf-secondary) !important; }
     body.sf-active [data-overlay-container] .bg-white { background-color: var(--sf-bg) !important; }
@@ -415,7 +448,7 @@ export default function StorefrontLayout({
   `;
 
   return (
-    <>
+    <ShopstrHandoffContext.Provider value={shopstrHandoff}>
       <Head>
         <title>{shopName}</title>
         {googleFontsUrl && (
@@ -472,11 +505,16 @@ export default function StorefrontLayout({
             {defaultNavLinks.length > 0 && (
               <div className="hidden items-center gap-1 lg:flex">
                 {defaultNavLinks.map((link, idx) => {
-                  const href = sanitizeStorefrontNavHref(
+                  const navHref = sanitizeStorefrontNavHref(
                     link,
                     shopSlug,
                     homeHref
                   );
+                  const handoffHref = getShopstrHandoffHref(
+                    navHref,
+                    shopstrHandoff
+                  );
+                  const href = handoffHref ?? navHref;
                   const isActive = currentPage
                     ? link.href === currentPage
                     : link.href === "" || link.href === "/";
@@ -485,6 +523,18 @@ export default function StorefrontLayout({
                   };
                   const linkClass =
                     "rounded-md px-3 py-2 text-sm font-medium transition-colors";
+                  if (handoffHref) {
+                    return (
+                      <a
+                        key={idx}
+                        href={href}
+                        className={linkClass}
+                        style={linkStyle}
+                      >
+                        {link.label}
+                      </a>
+                    );
+                  }
                   if (isExternalStorefrontHref(href)) {
                     return (
                       <a
@@ -518,24 +568,25 @@ export default function StorefrontLayout({
             )}
 
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => router.push("/cart")}
-                className="relative rounded-md p-2 transition-colors"
-                style={{ color: navTextColor }}
-              >
-                <ShoppingCartIcon className="h-5 w-5" />
-                {cartQuantity > 0 && (
-                  <span
-                    className="absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold"
-                    style={{
-                      backgroundColor: colors.primary,
-                      color: colors.secondary,
-                    }}
-                  >
-                    {cartQuantity}
-                  </span>
-                )}
-              </button>
+              {cartHandoffHref ? (
+                <a
+                  href={cartHandoffHref}
+                  aria-label="Cart"
+                  className="relative rounded-md p-2 transition-colors"
+                  style={{ color: navTextColor }}
+                >
+                  {cartButtonContent}
+                </a>
+              ) : (
+                <button
+                  onClick={() => router.push("/cart")}
+                  aria-label="Cart"
+                  className="relative rounded-md p-2 transition-colors"
+                  style={{ color: navTextColor }}
+                >
+                  {cartButtonContent}
+                </button>
+              )}
 
               <div className="hidden md:flex">
                 {isLoggedIn && userPubkey ? (
@@ -588,13 +639,31 @@ export default function StorefrontLayout({
             >
               {defaultNavLinks.length > 0 &&
                 defaultNavLinks.map((link, idx) => {
-                  const href = sanitizeStorefrontNavHref(
+                  const navHref = sanitizeStorefrontNavHref(
                     link,
                     shopSlug,
                     homeHref
                   );
+                  const handoffHref = getShopstrHandoffHref(
+                    navHref,
+                    shopstrHandoff
+                  );
+                  const href = handoffHref ?? navHref;
                   const mobileClass = "block px-6 py-3 text-sm font-medium";
                   const mobileStyle = { color: navTextColor + "CC" };
+                  if (handoffHref) {
+                    return (
+                      <a
+                        key={idx}
+                        href={href}
+                        className={mobileClass}
+                        style={mobileStyle}
+                        onClick={() => setMobileMenuOpen(false)}
+                      >
+                        {link.label}
+                      </a>
+                    );
+                  }
                   if (isExternalStorefrontHref(href)) {
                     return (
                       <a
@@ -891,7 +960,7 @@ export default function StorefrontLayout({
         />
       </div>
       <SignInModal isOpen={isOpen} onClose={onClose} />
-    </>
+    </ShopstrHandoffContext.Provider>
   );
 }
 

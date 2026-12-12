@@ -59,3 +59,25 @@ export function normalizeCustomDomain(input: unknown): string | null {
 
   return domain;
 }
+
+/** Used when NEXT_PUBLIC_BASE_URL is unset; custom domains CNAME to it. */
+export const DEFAULT_SHOPSTR_ORIGIN = "https://shopstr.market";
+
+/**
+ * The Shopstr origin that serves the cart, checkout and orders. Reads
+ * NEXT_PUBLIC_BASE_URL like the MCP handler does and falls back to the main
+ * Shopstr domain when it is unset or not an http(s) URL.
+ */
+export function getShopstrOrigin(
+  baseUrl: string | undefined = process.env.NEXT_PUBLIC_BASE_URL
+): string {
+  if (baseUrl) {
+    try {
+      const url = new URL(baseUrl);
+      if (url.protocol === "https:" || url.protocol === "http:") {
+        return url.origin;
+      }
+    } catch {}
+  }
+  return DEFAULT_SHOPSTR_ORIGIN;
+}

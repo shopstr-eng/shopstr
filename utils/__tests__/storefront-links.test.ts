@@ -1,4 +1,5 @@
 import {
+  getShopstrHandoffHref,
   isExternalStorefrontHref,
   sanitizeStorefrontConfigLinks,
   sanitizeStorefrontHref,
@@ -211,5 +212,75 @@ describe("storefront link sanitization", () => {
     expect(sanitized.navLinks?.[0]?.href).toBe("/shop/securityshop");
     expect(sanitized.footer?.socialLinks?.[0]?.url).toBe("#");
     expect(sanitized.footer?.navLinks?.[0]?.href).toBe("/shop/securityshop");
+  });
+});
+
+describe("getShopstrHandoffHref", () => {
+  const seller = "b".repeat(64);
+  const handoff = {
+    origin: "https://shopstr.market",
+    shopSlug: "farm",
+    sellerPubkey: seller,
+  };
+
+  it("does nothing outside a custom domain", () => {
+    expect(getShopstrHandoffHref("/cart", null)).toBeNull();
+    expect(getShopstrHandoffHref("/listing/apples", undefined)).toBeNull();
+  });
+
+  it("sends products and the cart to Shopstr scoped to the shop", () => {
+    expect(getShopstrHandoffHref("/listing/apples", handoff)).toBe(
+      `https://shopstr.market/listing/apples?storefront=${seller}`
+    );
+    expect(getShopstrHandoffHref("/cart", handoff)).toBe(
+      `https://shopstr.market/cart?storefront=${seller}`
+    );
+  });
+
+  it("sends built-in shop pages to the same path on Shopstr", () => {
+    expect(getShopstrHandoffHref("/shop/farm/orders", handoff)).toBe(
+      "https://shopstr.market/shop/farm/orders"
+    );
+    expect(
+      getShopstrHandoffHref(
+        "/shop/farm/orders?pk=npub1seller&isInquiry=true",
+        handoff
+      )
+    ).toBe(
+      "https://shopstr.market/shop/farm/orders?pk=npub1seller&isInquiry=true"
+    );
+    expect(getShopstrHandoffHref("/shop/farm/wallet", handoff)).toBe(
+      "https://shopstr.market/shop/farm/wallet"
+    );
+  });
+
+  it("sends top-level app pages to Shopstr when the shop has no slug", () => {
+    const noSlug = { ...handoff, shopSlug: "" };
+    expect(getShopstrHandoffHref("/orders", noSlug)).toBe(
+      "https://shopstr.market/orders"
+    );
+    expect(getShopstrHandoffHref("/shop//orders", noSlug)).toBeNull();
+  });
+
+  it.each([
+    "/",
+    "/shop/farm",
+    "/shop/farm/faq",
+    "/shop/farm/return-policy",
+    "/faq",
+    "/shop/other/orders",
+    "/shop/farm/orders/extra",
+    "#products",
+    "//evil.example/cart",
+    "https://shopstr.market/cart",
+    "mailto:farm@example.com",
+  ])("keeps %j on the custom domain", (href) => {
+    expect(getShopstrHandoffHref(href, handoff)).toBeNull();
+  });
+
+  it("does not add a malformed seller pubkey", () => {
+    expect(
+      getShopstrHandoffHref("/cart", { ...handoff, sellerPubkey: "nope" })
+    ).toBe("https://shopstr.market/cart");
   });
 });

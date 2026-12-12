@@ -122,6 +122,12 @@ export default function ProductCard({
 
   const navigateToHref = () => {
     if (!href) return;
+    // Storefronts on custom domains link to the Shopstr domain; leave the
+    // page with a full navigation instead of a client-side route change.
+    if (/^https?:/i.test(href)) {
+      window.location.assign(href);
+      return;
+    }
     void router.push(href);
   };
 

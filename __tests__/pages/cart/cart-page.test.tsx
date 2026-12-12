@@ -199,3 +199,32 @@ it("refreshes the size stock when the buyer reviews a new listing version", asyn
   expect(screen.getByText("4 in stock")).toBeInTheDocument();
   expect((await openCheckout()).products[0]?.id).toBe("updated-shirt");
 });
+
+it("scopes the cart to the storefront a custom domain sent the shopper from", async () => {
+  const shirt = parseTags(listing([]))!;
+  const mug = parseTags({
+    ...listing([]),
+    id: "mug",
+    pubkey: "b".repeat(64),
+    tags: [
+      ["d", "mug"],
+      ["title", "Mug"],
+      ["price", "50", "SAT"],
+    ],
+  })!;
+  storage.setJson(STORAGE_KEYS.CART, [shirt, mug]);
+  storage.setItem(STORAGE_KEYS.SF_SELLER_PUBKEY, mug.pubkey);
+  storage.setItem(STORAGE_KEYS.SF_SHOP_SLUG, "mugs");
+  window.history.pushState({}, "", `/cart?storefront=${shirt.pubkey}`);
+
+  try {
+    render(<CartPage />);
+
+    expect(await screen.findByText("Shirt")).toBeInTheDocument();
+    expect(screen.queryByText("Mug")).not.toBeInTheDocument();
+    expect(storage.getItem(STORAGE_KEYS.SF_SELLER_PUBKEY)).toBe(shirt.pubkey);
+    expect(storage.getItem(STORAGE_KEYS.SF_SHOP_SLUG)).toBeNull();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
