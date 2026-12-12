@@ -107,6 +107,16 @@ describe("resolveSafeMintUrl", () => {
     "http://[fd12::1]",
     "http://[::ffff:10.0.0.1]",
     "http://[::]",
+    "http://localhost.",
+    "http://mint.localhost.",
+    "http://mint.local.",
+    "http://[::ffff:127.0.0.1]",
+    "http://[::ffff:7f00:1]",
+    "http://[::ffff:0:127.0.0.1]",
+    "http://[64:ff9b::10.0.0.1]",
+    "http://[ff02::1]",
+    "http://[100::1]",
+    "http://[2002:7f00:1::1]",
   ])("rejects %s without resolving DNS", async (url) => {
     const result = await resolveSafeMintUrl(url);
 
@@ -120,15 +130,44 @@ describe("resolveSafeMintUrl", () => {
     ).resolves.toEqual({ ok: false, error: "Mint host is not allowed" });
   });
 
-  it("accepts public IPv6 literals", async () => {
+  it("accepts public IPv6 literals including public IPv4-mapped and non-link-local fe8::", async () => {
     await expect(
       resolveSafeMintUrl("https://[2606:4700:4700::1111]")
     ).resolves.toEqual({
       ok: true,
       mintUrl: "https://[2606:4700:4700::1111]",
     });
+    await expect(
+      resolveSafeMintUrl("https://[::ffff:8.8.8.8]")
+    ).resolves.toEqual({
+      ok: true,
+      mintUrl: "https://[::ffff:808:808]",
+    });
+    await expect(resolveSafeMintUrl("https://[fe8::1]")).resolves.toEqual({
+      ok: true,
+      mintUrl: "https://[fe8::1]",
+    });
     expect(lookupMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    "0:0:0:0:0:0:0:1",
+    "0:0:0:0:0:0:0:0",
+    "0:0:0:0:0:ffff:127.0.0.1",
+    "fe80::1%eth0",
+    "::1%lo0",
+    "ff02::1",
+    "64:ff9b::192.168.1.1",
+  ])(
+    "rejects DNS lookups returning private or special-use IPv6 %s",
+    async (address) => {
+      lookupMock.mockResolvedValueOnce([{ family: 6, address }]);
+
+      await expect(
+        resolveSafeMintUrl("https://rebind.example.com")
+      ).resolves.toEqual({ ok: false, error: "Mint host is not allowed" });
+    }
+  );
 
   it("accepts public IP literals", async () => {
     await expect(resolveSafeMintUrl("https://93.184.216.34")).resolves.toEqual({
