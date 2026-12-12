@@ -38,11 +38,13 @@ export function getListingSlug(
   return `${baseSlug}-${product.pubkey.substring(0, 8)}`;
 }
 
+export const listingPubkeySuffix = /^(.+)-([a-f0-9]{8})$/;
+
 export function findListingBySlug<T extends ListingSlugCandidate>(
   slug: string,
   allProducts: T[]
 ): T | undefined {
-  const pubkeySuffixMatch = slug.match(/^(.+)-([a-f0-9]{8})$/);
+  const pubkeySuffixMatch = slug.match(listingPubkeySuffix);
   if (pubkeySuffixMatch) {
     const baseSlug = pubkeySuffixMatch[1]!;
     const pubkeyFragment = pubkeySuffixMatch[2]!;
