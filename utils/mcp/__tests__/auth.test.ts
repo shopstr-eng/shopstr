@@ -262,46 +262,51 @@ describe("MCP auth helpers", () => {
   });
 
   describe("initializeApiKeysTable", () => {
-    it("creates the schema (4 statements) and releases the client", async () => {
+    it("creates the schema and releases the client", async () => {
       mockQuery.mockResolvedValue({});
 
       await initializeApiKeysTable();
 
       expect(mockConnect).toHaveBeenCalledTimes(1);
-      expect(mockQuery).toHaveBeenCalledTimes(4);
+      expect(mockQuery).toHaveBeenCalledTimes(5);
       expect(mockQuery.mock.calls[0]?.[0]).toContain(
         "CREATE TABLE IF NOT EXISTS mcp_api_keys"
       );
       expect(mockQuery.mock.calls[1]?.[0]).toContain(
+        "ADD COLUMN IF NOT EXISTS order_id"
+      );
+      expect(mockQuery.mock.calls[2]?.[0]).toContain(
         "ADD COLUMN IF NOT EXISTS encrypted_nsec"
       );
-      expect(mockQuery.mock.calls[2]?.[0]).toContain("DROP CONSTRAINT");
-      expect(mockQuery.mock.calls[3]?.[0]).toContain("ADD CONSTRAINT");
+      expect(mockQuery.mock.calls[3]?.[0]).toContain("DROP CONSTRAINT");
+      expect(mockQuery.mock.calls[4]?.[0]).toContain("ADD CONSTRAINT");
       expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 
     it("swallows a failure from the encrypted_nsec column migration and still runs the permissions-constraint migration", async () => {
       mockQuery
         .mockResolvedValueOnce({}) // main CREATE TABLE block
-        .mockRejectedValueOnce(new Error("column exists")) // ADD COLUMN
+        .mockResolvedValueOnce({}) // order_id migration
+        .mockRejectedValueOnce(new Error("column exists")) // encrypted_nsec migration
         .mockResolvedValueOnce({}) // DROP CONSTRAINT
         .mockResolvedValueOnce({}); // ADD CONSTRAINT
 
       await expect(initializeApiKeysTable()).resolves.toBeUndefined();
 
-      expect(mockQuery).toHaveBeenCalledTimes(4);
+      expect(mockQuery).toHaveBeenCalledTimes(5);
       expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 
     it("swallows a failure from the permissions-constraint migration", async () => {
       mockQuery
         .mockResolvedValueOnce({}) // main CREATE TABLE block
+        .mockResolvedValueOnce({}) // order_id migration
         .mockResolvedValueOnce({}) // ADD COLUMN
         .mockRejectedValueOnce(new Error("constraint missing")); // DROP CONSTRAINT throws, ADD CONSTRAINT never runs
 
       await expect(initializeApiKeysTable()).resolves.toBeUndefined();
 
-      expect(mockQuery).toHaveBeenCalledTimes(3);
+      expect(mockQuery).toHaveBeenCalledTimes(4);
       expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 

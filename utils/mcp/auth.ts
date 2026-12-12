@@ -136,6 +136,7 @@ export async function initializeApiKeysTable(): Promise<void> {
         api_key_id INTEGER NOT NULL REFERENCES mcp_api_keys(id) ON DELETE CASCADE,
         idempotency_key TEXT NOT NULL,
         request_hash TEXT NOT NULL,
+        order_id TEXT,
         response_status INTEGER,
         response_body JSONB,
         created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -157,6 +158,10 @@ export async function initializeApiKeysTable(): Promise<void> {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
     `);
+
+    await client.query(
+      `ALTER TABLE mcp_idempotency_requests ADD COLUMN IF NOT EXISTS order_id TEXT`
+    );
 
     try {
       await client.query(

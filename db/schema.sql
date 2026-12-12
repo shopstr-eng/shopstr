@@ -204,6 +204,7 @@ CREATE TABLE IF NOT EXISTS mcp_idempotency_requests (
     api_key_id INTEGER NOT NULL REFERENCES mcp_api_keys(id) ON DELETE CASCADE,
     idempotency_key TEXT NOT NULL,
     request_hash TEXT NOT NULL,
+    order_id TEXT,
     response_status INTEGER,
     response_body JSONB,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
