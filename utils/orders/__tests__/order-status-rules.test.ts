@@ -1,5 +1,6 @@
 import {
   canActorSetOrderStatus,
+  canTransitionOrderStatus,
   getOrderRole,
   getOrderStatusPriority,
   getTrustedOrderStatus,
@@ -100,5 +101,15 @@ describe("order status rules", () => {
     it("ignores unknown status values", () => {
       expect(getTrustedOrderStatus("bob", "delivered", order)).toBeNull();
     });
+  });
+
+  it("only lets an order's status stay the same or move forward", () => {
+    expect(canTransitionOrderStatus(undefined, "pending")).toBe(true);
+    expect(canTransitionOrderStatus("pending", "confirmed")).toBe(true);
+    expect(canTransitionOrderStatus("shipped", "shipped")).toBe(true);
+    expect(canTransitionOrderStatus("shipped", "canceled")).toBe(true);
+    expect(canTransitionOrderStatus("completed", "pending")).toBe(false);
+    expect(canTransitionOrderStatus("canceled", "confirmed")).toBe(false);
+    expect(canTransitionOrderStatus("shipped", "confirmed")).toBe(false);
   });
 });
