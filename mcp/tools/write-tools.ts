@@ -15,6 +15,7 @@ import {
   cacheEvent,
   fetchProductByIdFromDb,
   getDbPool,
+  fetchProductByDTagAndPubkey,
 } from "@/utils/db/db-service";
 import { v4 as uuidv4 } from "uuid";
 import { registerTool } from "./register-tool";
@@ -1080,7 +1081,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "update_product_listing",
-    "Update an existing product listing by publishing a new event with the same d-tag. All fields are optional — only provided fields will be included.",
+    "Update an existing product listing by publishing a new event with the same d-tag. All fields are optional — fields you leave out keep their current value.",
     {
       dTag: z.string().describe("The d-tag of the listing to update"),
       title: z.string().optional().describe("Updated product title"),
@@ -1155,6 +1156,23 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (badExpiration) return badExpiration;
 
       try {
+        // The new event replaces the old one, so anything not carried over
+        // from the current listing is lost.
+        const existing = await fetchProductByDTagAndPubkey(
+          params.dTag,
+          signer.getPubKey(),
+          { rethrow: true }
+        );
+        if (!existing) {
+          return errorResponse(
+            "Listing not found",
+            `No listing with d-tag "${params.dTag}" for this account`,
+            startTime
+          );
+        }
+        const oldPrice = existing.tags.find((tag) => tag[0] === "price");
+        const oldShipping = existing.tags.find((tag) => tag[0] === "shipping");
+
         const tags: string[][] = [["d", params.dTag]];
 
         if (params.title) {
@@ -1164,18 +1182,24 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.description) {
           tags.push(["summary", params.description]);
         }
-        if (params.price && params.currency) {
-          tags.push(["price", params.price, params.currency]);
+        const price = params.price || oldPrice?.[1];
+        const currency = params.currency || oldPrice?.[2];
+        if ((params.price || params.currency) && price && currency) {
+          tags.push(["price", price, currency]);
         }
         if (params.location) {
           tags.push(["location", params.location]);
         }
-        if (params.shippingOption) {
+        const shippingOption = params.shippingOption || oldShipping?.[1];
+        if ((params.shippingOption || params.shippingCost) && shippingOption) {
+          // an old cost only carries over while the shipping type is the same
+          const oldCost =
+            shippingOption === oldShipping?.[1] ? oldShipping?.[2] : undefined;
           tags.push([
             "shipping",
-            params.shippingOption,
-            params.shippingCost || "0",
-            params.currency || "",
+            shippingOption,
+            params.shippingCost || oldCost || "0",
+            params.currency || oldShipping?.[3] || "",
           ]);
         }
         if (params.images) {
@@ -1264,11 +1288,29 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         const created_at = Math.floor(Date.now() / 1000);
         tags.push(["published_at", String(created_at)]);
 
+        const replaced = new Set(tags.map((tag) => tag[0]));
+        // an empty list clears the field, so it replaces the old tags too
+        const lists: [unknown, string][] = [
+          [params.images, "image"],
+          [params.categories, "t"],
+          [params.sizes, "size"],
+          [params.volumes, "volume"],
+          [params.bulk, "bulk"],
+          [params.pickupLocations, "pickup_location"],
+          [params.weights, "weight"],
+          [params.requiredCustomerInfo, "required_customer_info"],
+          [params.subscriptionFrequencies, "subscription_frequency"],
+        ];
+        for (const [value, name] of lists) {
+          if (value) replaced.add(name);
+        }
+        tags.push(...existing.tags.filter((tag) => !replaced.has(tag[0]!)));
+
         const eventTemplate: EventTemplate = {
           created_at,
           kind: 30402,
           tags,
-          content: params.description || "",
+          content: params.description || existing.content,
         };
 
         const { event: signedEvent, delivery } =

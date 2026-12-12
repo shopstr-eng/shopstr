@@ -39,6 +39,10 @@ import {
   updatePendingMintQuote,
 } from "@/utils/cashu/pending-mint-operations";
 import { getPendingSellerLightningPayouts } from "@/utils/payments/pending-lightning-payouts";
+import {
+  isHodlEscrowFeatureEnabled,
+  quoteHodlCheckout,
+} from "@/utils/lightning/hodl-order-client";
 import { NostrWebLNProvider } from "@getalby/sdk";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
 import type { ProductTotalsInSats } from "@/utils/cart-totals";
@@ -129,12 +133,19 @@ jest.mock("@heroui/react", () => {
     );
 
   return {
-    Button: ({ children, onClick, isDisabled, disabled, isLoading }: any) =>
+    Button: ({
+      children,
+      onClick,
+      onPress,
+      isDisabled,
+      disabled,
+      isLoading,
+    }: any) =>
       React.createElement(
         "button",
         {
           type: "button",
-          onClick,
+          onClick: onClick ?? onPress,
           disabled: isDisabled ?? disabled,
           "data-loading": isLoading ? "true" : undefined,
         },
@@ -204,6 +215,12 @@ jest.mock("@/utils/cashu/pending-mint-operations", () => ({
   updatePendingMintQuote: jest.fn(),
   getPendingMintQuotes: jest.fn().mockReturnValue([]),
   removePendingMintQuote: jest.fn(),
+}));
+
+jest.mock("@/utils/lightning/hodl-order-client", () => ({
+  ...jest.requireActual("@/utils/lightning/hodl-order-client"),
+  isHodlEscrowFeatureEnabled: jest.fn().mockReturnValue(false),
+  quoteHodlCheckout: jest.fn(),
 }));
 
 jest.mock("@/utils/cashu/wallet-recovery", () => ({
@@ -1311,10 +1328,35 @@ describe("sendTokens — per-product loop", () => {
     ).toBe(true);
   });
 
-  it("does not report success or send an order-payment event while a Lightning melt is pending", async () => {
+  it("keeps the address out of a pending Lightning payout for a pickup-only item", async () => {
     const setItemSpy = jest.spyOn(Storage.prototype, "setItem");
-    const { products, setCashuPaymentSent, setCashuPaymentFailed } =
-      renderSingleSellerCashuCheckout();
+    const products = [
+      makeCartProduct({
+        id: "prod-a",
+        pubkey: "seller_a",
+        shippingType: "Pickup",
+      }),
+      makeCartProduct({
+        id: "prod-b",
+        pubkey: "seller_b",
+        shippingType: "Free",
+      }),
+    ];
+    mockGetLocalStorageData.mockReturnValue({
+      ...DEFAULT_LOCAL_STORAGE_DATA,
+      tokens: [{ id: "ks1", amount: 2000, secret: "s1" }],
+    });
+    const { setCashuPaymentSent, setCashuPaymentFailed } =
+      renderCartInvoiceCard(products);
+    fireEvent.click(screen.getByRole("button", { name: /^Mixed delivery/ }));
+    fillShippingForm({
+      Name: "Grace Hopper",
+      Address: "456 Oak Ave",
+      City: "Arlington",
+      "Postal Code": "22201",
+      "State/Province": "VA",
+      Country: "USA",
+    });
     mockFetchJsonOnce(makeCartQuoteResponse(products));
     mockResolveSellerCheckoutProfile.mockResolvedValueOnce({
       content: {
@@ -1377,6 +1419,7 @@ describe("sendTokens — per-product loop", () => {
         ],
       }),
     ]);
+    expect(getPendingSellerLightningPayouts()[0]?.address).toBeUndefined();
     expect(setItemSpy).toHaveBeenCalledWith(
       "tokens",
       JSON.stringify([{ id: "ks1", amount: 17, secret: "keep" }])
@@ -1460,7 +1503,7 @@ describe("sendTokens — per-product loop", () => {
         quantity: 3,
         paymentType: "ecash",
         paymentReference: "cashuAmocktoken",
-        address: "Grace Hopper, 456 Oak Ave, Arlington, VA, 22201, USA",
+        address: undefined,
         pickup: "Warehouse Counter",
         donationAmount: 63,
         donationPercentage: 2.1,
@@ -1472,7 +1515,16 @@ describe("sendTokens — per-product loop", () => {
         subject === "order-receipt" &&
         options?.productData?.id === "coffee"
     );
-    expect(receiptCall?.[4]).toEqual(expect.objectContaining({ quantity: 3 }));
+    expect(receiptCall?.[4]).toEqual(
+      expect.objectContaining({ quantity: 3, pickup: "Warehouse Counter" })
+    );
+    expect(receiptCall?.[4]?.address).toBeUndefined();
+    const digitalPayment = mockConstructGiftWrappedEvent.mock.calls.find(
+      ([, recipient, , subject]) =>
+        recipient === "seller_download" && subject === "order-payment"
+    );
+    expect(digitalPayment).toBeDefined();
+    expect(digitalPayment?.[4]?.address).toBeUndefined();
   }, 12000);
 
   it("recovers the unspent remainder after a later seller swap fails", async () => {
@@ -1759,7 +1811,10 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
     expect(await screen.findByText("Lightning Invoice")).toBeInTheDocument();
   });
 
-  function renderMixedShippingAndPickupCart(pickupQuantity = 1) {
+  function renderMixedShippingAndPickupCart(
+    pickupQuantity = 1,
+    pickupLocations?: string[]
+  ) {
     const shipped = makeCartProduct({
       id: "shipped-item",
       pubkey: "seller_shipped",
@@ -1771,6 +1826,7 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
       pubkey: "seller_pickup",
       title: "Bakery Box",
       shippingType: "Free/Pickup",
+      pickupLocations,
     });
     const products = [shipped, pickup];
     mockGetLocalStorageData.mockReturnValue({
@@ -1829,7 +1885,62 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
         message.startsWith("Please ship the product")
     );
     expect(shipCall).toBeUndefined();
+
+    const shippingPayment = mockConstructGiftWrappedEvent.mock.calls.find(
+      ([, recipient, , subject]) =>
+        recipient === "seller_shipped" && subject === "order-payment"
+    );
+    expect(shippingPayment?.[4]?.address).toBe(
+      "Grace Hopper, 456 Oak Ave, Arlington, VA, 22201, USA"
+    );
   }, 12000);
+
+  it("includes the address only in the HODL payload for the item being shipped", async () => {
+    const mockHodlEnabled = jest.mocked(isHodlEscrowFeatureEnabled);
+    const mockHodlQuote = jest.mocked(quoteHodlCheckout);
+    mockHodlEnabled.mockReturnValue(true);
+    mockHodlQuote.mockResolvedValue(1000);
+    try {
+      renderMixedShippingAndPickupCart(1, ["Bakery counter"]);
+      fireEvent.click(screen.getByRole("button", { name: /^Pickup/ }));
+      fireEvent.change(screen.getByLabelText(/Bakery Box - Pickup Location/i), {
+        target: { value: "Bakery counter" },
+      });
+      fillShippingForm({
+        Name: "Grace Hopper",
+        Address: "456 Oak Ave",
+        City: "Arlington",
+        "Postal Code": "22201",
+        "State/Province": "VA",
+        Country: "USA",
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Review Lightning Escrow" })
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Review escrow prices" })
+      );
+      await screen.findByText("Escrow total: 2000 sats");
+      expect(mockHodlQuote).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          productId: "shipped-item",
+          formType: "shipping",
+          fulfillment: expect.objectContaining({
+            address: "Grace Hopper, 456 Oak Ave, Arlington, VA, 22201, USA",
+          }),
+        })
+      );
+      const pickup = mockHodlQuote.mock.calls.find(
+        ([, params]) => params.productId === "pickup-item"
+      )?.[1];
+      expect(pickup?.formType).toBe("contact");
+      expect(pickup?.fulfillment?.address).toBeUndefined();
+      expect(pickup?.fulfillment?.pickupLocation).toBe("Bakery counter");
+    } finally {
+      mockHodlEnabled.mockReturnValue(false);
+    }
+  });
 
   it("still routes a Free/Pickup item to the shipping path when the buyer picks Free shipping", async () => {
     const { products, productTotalsInSats, setCashuPaymentSent } =
