@@ -76,6 +76,10 @@ interface QuantitySelectorProps {
 
 function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
   const stock = useMemo(() => getCartItemStock(product), [product]);
+  // The typed text is only checked when the buyer leaves the field, so they
+  // can clear it or start with 0 without it jumping back to 1 mid-typing.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [note, setNote] = useState("");
   if (stock === undefined) return null;
 
   const max = Math.floor(stock);
@@ -83,8 +87,25 @@ function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
     return <p className="mt-2 text-sm text-red-500">Out of stock</p>;
   }
 
-  const changeQuantity = (next: number) =>
+  const changeQuantity = (next: number) => {
+    setNote("");
     onChange(Math.min(Math.max(next, 1), max));
+  };
+
+  const commitDraft = () => {
+    if (draft === null) return;
+    const typed = parseInt(draft, 10);
+    if (!(typed >= 1)) {
+      setNote("Quantity set to 1");
+      onChange(1);
+    } else if (typed > max) {
+      setNote(`Only ${max} in stock, quantity set to ${max}`);
+      onChange(max);
+    } else {
+      onChange(typed);
+    }
+    setDraft(null);
+  };
 
   return (
     <div className="mt-2">
@@ -101,8 +122,12 @@ function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
         <input
           aria-label="Quantity"
           type="number"
-          value={value}
-          onChange={(e) => changeQuantity(parseInt(e.target.value, 10) || 1)}
+          value={draft ?? value}
+          onChange={(e) => {
+            setNote("");
+            setDraft(e.target.value);
+          }}
+          onBlur={commitDraft}
           min={1}
           max={max}
           className="w-12 rounded-md bg-white text-center text-gray-900 outline-none dark:bg-gray-800 dark:text-gray-100 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
@@ -116,8 +141,13 @@ function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
           <PlusIcon className="h-4 w-4" />
         </button>
       </div>
-      {value === max && max > 1 && (
-        <p className="mt-1 text-xs text-red-500">Maximum quantity reached</p>
+      {note ? (
+        <p className="mt-1 text-xs text-red-500">{note}</p>
+      ) : (
+        value === max &&
+        max > 1 && (
+          <p className="mt-1 text-xs text-red-500">Maximum quantity reached</p>
+        )
       )}
     </div>
   );
