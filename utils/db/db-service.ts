@@ -5,7 +5,7 @@ import { Pool, PoolClient } from "pg";
 import { NostrEvent } from "../types/types";
 import { selectPreferredReplaceableEvent } from "../nostr/replaceable-events";
 import { getConfiguredArbiterNostrPubkey } from "../nostr/arbiter-pubkey";
-import { findListingBySlug } from "../url-slugs";
+import { listingPubkeySuffix } from "../url-slugs";
 import { normalizeDiscountCode } from "../discount-code";
 import {
   PRODUCT_KIND,
@@ -255,6 +255,14 @@ export async function getInitializedDbPool(): Promise<Pool> {
   return getDbPool();
 }
 
+// Mirror titleToSlug on the first title tag. Spell out JS whitespace so the
+// database locale doesn't change which characters become hyphens.
+const listingSlugSql = `btrim(regexp_replace(
+  translate(jsonb_path_query_first(tags, 'strict $[*] ? (@[0] == "title")', '{}', true) ->> 1,
+            $chars$#?&/\\%=+<>{}|^~[]\`@!$*()"';:,$chars$, ''),
+  '[-\\u0009-\\u000D \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+',
+  '-', 'g'), '-')`;
+
 // Auto-create all tables if they don't exist
 async function initializeTables(): Promise<void> {
   if (tablesInitialized) return;
@@ -286,6 +294,9 @@ async function initializeTables(): Promise<void> {
 
       CREATE INDEX IF NOT EXISTS idx_product_events_pubkey ON product_events(pubkey);
       CREATE INDEX IF NOT EXISTS idx_product_events_created_at ON product_events(created_at DESC);
+      -- Hash indexes support equality without imposing a size limit on titles.
+      CREATE INDEX IF NOT EXISTS idx_product_events_slug
+        ON product_events USING hash ((${listingSlugSql}));
 
       -- NIP-09 tombstones so deleted listings are not re-cached from relays
       CREATE TABLE IF NOT EXISTS deleted_product_events (
@@ -3586,57 +3597,18 @@ export async function fetchProductByListingSlug(
   let client;
   try {
     client = await dbPool.connect();
-    const result = await client.query(
+    // Prefer a seller match, but allow a literal title ending in eight hex digits.
+    const suffix = slug.match(listingPubkeySuffix);
+    const result = await client.query<NostrEvent>(
       `SELECT id, pubkey, created_at, kind, tags, content, sig
        FROM product_events
-       WHERE EXISTS (
-         SELECT 1 FROM jsonb_array_elements(tags) t WHERE t->>0 = 'title'
-       )
-       ORDER BY created_at DESC`
+       WHERE ${listingSlugSql} = $1
+          OR (${listingSlugSql} = $2 AND left(pubkey, 8) = $3)
+       ORDER BY (${listingSlugSql} = $2) DESC, created_at DESC
+       LIMIT 1`,
+      [slug, suffix?.[1] ?? null, suffix?.[2] ?? null]
     );
-    const matchingRow = findListingBySlug(
-      slug,
-      result.rows
-        .map((row) => {
-          const tags: string[][] = row.tags;
-          const titleTag = tags.find((t) => t[0] === "title");
-          const title = titleTag?.[1];
-
-          if (!title) {
-            return null;
-          }
-
-          return {
-            row,
-            id: row.id,
-            pubkey: row.pubkey,
-            title,
-          };
-        })
-        .filter(
-          (
-            candidate
-          ): candidate is {
-            row: (typeof result.rows)[number];
-            id: string;
-            pubkey: string;
-            title: string;
-          } => candidate !== null
-        )
-    );
-
-    if (!matchingRow) return null;
-
-    const row = matchingRow.row;
-    return {
-      id: row.id,
-      pubkey: row.pubkey,
-      created_at: row.created_at,
-      kind: row.kind,
-      tags: row.tags,
-      content: row.content,
-      sig: row.sig,
-    };
+    return result.rows[0] ?? null;
   } catch (error) {
     console.error("Failed to fetch product by listing slug:", error);
     return null;

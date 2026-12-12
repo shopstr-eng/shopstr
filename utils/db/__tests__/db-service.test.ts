@@ -1445,142 +1445,34 @@ describe("db-service helpers", () => {
       });
     });
 
-    test("fetchProductByListingSlug maps JSONB tags to slug candidates and delegates matching", async () => {
+    test.each<[string, string | null, string | null]>([
+      ["Listing-A", null, null],
+      ["Listing-A-deadbeef", "Listing-A", "deadbeef"],
+    ])("bounds the database lookup for %s", async (slug, base, prefix) => {
       await jest.isolateModulesAsync(async () => {
         const prev = process.env.DATABASE_URL;
         process.env.DATABASE_URL = "postgres://test@localhost/testdb";
+        const client = {
+          query: jest.fn().mockResolvedValue({ rows: [] }),
+          release: jest.fn(),
+        };
+        jest.doMock("pg", () => ({
+          Pool: class {
+            connect = async () => client;
+            on = jest.fn();
+          },
+        }));
         try {
-          const rows = [
-            {
-              id: "product-1",
-              pubkey: "seller1234abcd",
-              created_at: 123,
-              kind: 30402,
-              tags: [
-                ["title", "Listing A"],
-                ["d", "listing-a"],
-              ],
-              content: "matched content",
-              sig: "sig-1",
-            },
-          ];
-          const matchingCandidate = {
-            row: rows[0],
-            id: "product-1",
-            pubkey: "seller1234abcd",
-            title: "Listing A",
-          };
-
-          const client: MockDbClient = {
-            query: jest.fn(async () => ({ rows, rowCount: 1 })),
-            release: jest.fn(),
-          };
-
-          const pool: MockDbPool = {
-            connect: jest.fn(async () => client),
-            on: jest.fn(),
-            end: jest.fn(async () => undefined),
-          };
-
-          const findListingBySlug = jest.fn(() => matchingCandidate);
-
-          jest.doMock("../../url-slugs", () => ({
-            findListingBySlug,
-          }));
-
-          jest.doMock("pg", () => ({
-            Pool: class {
-              constructor() {
-                return pool;
-              }
-            },
-          }));
-
-          const mod = await import("../db-service");
-          const event =
-            await mod.fetchProductByListingSlug("Listing-A-seller12");
-
-          expect(findListingBySlug).toHaveBeenCalledWith("Listing-A-seller12", [
-            matchingCandidate,
-          ]);
-          expect(event).toEqual({
-            id: "product-1",
-            pubkey: "seller1234abcd",
-            created_at: 123,
-            kind: 30402,
-            tags: [
-              ["title", "Listing A"],
-              ["d", "listing-a"],
-            ],
-            content: "matched content",
-            sig: "sig-1",
-          });
-        } finally {
-          jest.unmock("../../url-slugs");
-          process.env.DATABASE_URL = prev;
-        }
-      });
-    });
-
-    test("fetchProductByListingSlug ignores rows without title tags and returns null when nothing matches", async () => {
-      await jest.isolateModulesAsync(async () => {
-        const prev = process.env.DATABASE_URL;
-        process.env.DATABASE_URL = "postgres://test@localhost/testdb";
-        try {
-          const rows = [
-            {
-              id: "product-no-title-1",
-              pubkey: "seller-1",
-              created_at: 123,
-              kind: 30402,
-              tags: [["price", "10"]],
-              content: "untitled-1",
-              sig: "sig-1",
-            },
-            {
-              id: "product-no-title-2",
-              pubkey: "seller-2",
-              created_at: 124,
-              kind: 30402,
-              tags: [["d", "listing-a"]],
-              content: "untitled-2",
-              sig: "sig-2",
-            },
-          ];
-          const client: MockDbClient = {
-            query: jest.fn(async () => ({ rows, rowCount: 2 })),
-            release: jest.fn(),
-          };
-
-          const pool: MockDbPool = {
-            connect: jest.fn(async () => client),
-            on: jest.fn(),
-            end: jest.fn(async () => undefined),
-          };
-
-          const findListingBySlug = jest.fn(() => null);
-
-          jest.doMock("../../url-slugs", () => ({
-            findListingBySlug,
-          }));
-
-          jest.doMock("pg", () => ({
-            Pool: class {
-              constructor() {
-                return pool;
-              }
-            },
-          }));
-
-          const mod = await import("../db-service");
-          await expect(
-            mod.fetchProductByListingSlug("Listing-A")
-          ).resolves.toBeNull();
-          expect(findListingBySlug).toHaveBeenCalledWith("Listing-A", []);
+          const db = await import("../db-service");
+          await expect(db.fetchProductByListingSlug(slug)).resolves.toBeNull();
+          expect(client.query).toHaveBeenCalledWith(
+            expect.stringContaining("LIMIT 1"),
+            [slug, base, prefix]
+          );
           expect(client.release).toHaveBeenCalled();
         } finally {
-          jest.unmock("../../url-slugs");
-          process.env.DATABASE_URL = prev;
+          jest.unmock("pg");
+          restoreEnv("DATABASE_URL", prev);
         }
       });
     });
@@ -5341,6 +5233,54 @@ describe("db-service helpers", () => {
             pubkey: "seller-2",
             content: "no d listing",
           });
+        });
+      }
+    );
+
+    maybeItTc(
+      "matches normalized titles and prefers seller suffixes over literal titles",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+          const { titleToSlug } = await import("../../url-slugs");
+          const title = " --Café!?\\/ #\u00a0\t--Mug++ -- ";
+          const slug = titleToSlug(title);
+          await db.cacheEvents([
+            productEvent({
+              id: "seller-match",
+              pubkey: "deadbeef" + "a".repeat(56),
+              tags: [
+                ["d", "mug"],
+                ["title", title],
+                ["title", "Ignored"],
+              ],
+            }),
+            productEvent({
+              id: "literal",
+              created_at: 2,
+              tags: [["title", slug + "-deadbeef"]],
+            }),
+            productEvent({
+              id: "literal-only",
+              created_at: 3,
+              tags: [["title", slug + "-cafebabe"]],
+            }),
+          ]);
+          for (const link of [slug, slug + "-deadbeef"]) {
+            await expect(
+              db.fetchProductByListingSlug(link)
+            ).resolves.toMatchObject({
+              id: "seller-match",
+            });
+          }
+          await expect(
+            db.fetchProductByListingSlug(slug + "-cafebabe")
+          ).resolves.toMatchObject({
+            id: "literal-only",
+          });
+          await expect(
+            db.fetchProductByListingSlug("Ignored")
+          ).resolves.toBeNull();
         });
       }
     );
