@@ -113,8 +113,12 @@ async function fetchJson(
       },
     });
 
-    if (!response.ok) return { ok: false, reason: "request" };
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { ok: false, reason: "request" };
+    }
     if (!hasBrowserCors(response, requestOrigin)) {
+      await response.body?.cancel();
       return { ok: false, reason: "cors" };
     }
 

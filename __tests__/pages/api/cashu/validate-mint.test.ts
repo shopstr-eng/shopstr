@@ -60,7 +60,8 @@ function failedResponse(allowOrigin = "*") {
 // A body that hands out one chunk per read, to see how much was read.
 function chunkedResponse(
   chunks: Uint8Array[],
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  status = 200
 ) {
   const seen = { reads: 0, cancelled: false };
   const body = new ReadableStream<Uint8Array>(
@@ -78,6 +79,7 @@ function chunkedResponse(
     { highWaterMark: 0 }
   );
   const response = new Response(body, {
+    status,
     headers: { "access-control-allow-origin": "*", ...headers },
   });
   return { response, seen };
@@ -412,5 +414,27 @@ describe("/api/cashu/validate-mint", () => {
     expect(res.jsonBody).toMatchObject({
       nuts: { "10": { note: "é" } },
     });
+  });
+
+  it("cancels the unread response body when the mint returns a non-OK status", async () => {
+    const { response, seen } = chunkedResponse(oversized, {}, 500);
+    (global.fetch as jest.Mock).mockResolvedValueOnce(response);
+
+    const res = await validate();
+
+    expect(res.statusCode).toBe(400);
+    expect(seen).toEqual({ reads: 0, cancelled: true });
+  });
+
+  it("cancels the unread response body when CORS headers are missing or disallowed", async () => {
+    const { response, seen } = chunkedResponse(oversized, {
+      "access-control-allow-origin": "https://other.example.com",
+    });
+    (global.fetch as jest.Mock).mockResolvedValueOnce(response);
+
+    const res = await validate();
+
+    expect(res.statusCode).toBe(400);
+    expect(seen).toEqual({ reads: 0, cancelled: true });
   });
 });
