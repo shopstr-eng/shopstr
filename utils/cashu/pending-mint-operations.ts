@@ -127,13 +127,33 @@ export interface RecoveryResult {
   abandoned: number;
 }
 
+let inFlightRecovery: Promise<RecoveryResult> | null = null;
+
 /**
  * Walk every pending mint quote in localStorage and attempt to advance it to
  * a terminal state (claimed, abandoned, or still-pending-but-unpaid).
  *
  * Safe to invoke on every app boot; uses the mint as the source of truth.
+ * Concurrent calls share the same in-flight pass so quotes are never claimed
+ * twice in parallel.
  */
-export async function recoverPendingMintQuotes(
+export function recoverPendingMintQuotes(
+  deps: RecoveryDeps
+): Promise<RecoveryResult> {
+  if (inFlightRecovery) {
+    return inFlightRecovery;
+  }
+
+  const run = runRecoverPendingMintQuotes(deps).finally(() => {
+    if (inFlightRecovery === run) {
+      inFlightRecovery = null;
+    }
+  });
+  inFlightRecovery = run;
+  return run;
+}
+
+async function runRecoverPendingMintQuotes(
   deps: RecoveryDeps
 ): Promise<RecoveryResult> {
   const log = deps.logger ?? console;
