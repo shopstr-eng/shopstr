@@ -308,9 +308,16 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
         .map((e: NostrEvent) => parseTags(e))
         .filter((p: ProductData | undefined): p is ProductData => !!p);
 
-      let matchingEvent: NostrEvent | undefined;
+      // An event id names exactly one listing, so check it before titles and
+      // d-tags, which another listing could happen to share with that id.
+      let matchingEvent: NostrEvent | undefined =
+        productContext.productEvents.find(
+          (e: NostrEvent) => e.id === productIdString
+        );
 
-      const slugMatch = findProductBySlug(productIdString, allParsed);
+      const slugMatch = matchingEvent
+        ? undefined
+        : findProductBySlug(productIdString, allParsed);
       if (slugMatch) {
         matchingEvent = productContext.productEvents.find(
           (e: NostrEvent) => e.id === slugMatch.id
@@ -399,6 +406,12 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
         eventMatchesListingIdentifier(rawEvent, productIdString)) ||
       findProductBySlug(productIdString, allParsed)?.id === productData.id;
     if (!productMatchesRoute) {
+      return;
+    }
+
+    // Keep explicit id links as they are: the title slug may be shared with
+    // a duplicate listing that is not loaded yet, and would then open it.
+    if (productIdString === productData.id) {
       return;
     }
 
