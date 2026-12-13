@@ -56,7 +56,7 @@ import {
 import {
   applyWalletConfigContent,
   generateCashuWalletKeypair,
-  LatestWalletKeypair,
+  type WalletConfigState,
 } from "@/utils/cashu/wallet-config";
 import {
   BUYER_P2PK_ESCROW_EVENT_KIND,
@@ -2178,9 +2178,12 @@ export const fetchCashuWallet = async (
       let mostRecentWalletEvent: NostrEvent | null = null;
       const proofEvents: any[] = [];
       const cashuRelays: string[] = [];
-      const cashuMints: string[] = [];
+      let cashuMints: string[] = [];
       const cashuMintSet: Set<string> = new Set();
-      let latestKeypair: LatestWalletKeypair | null = null;
+      let walletConfig: WalletConfigState = {
+        latestKeypair: null,
+        preferredMintConfig: null,
+      };
       let cashuProofs: Proof[] = [...tokens]; // Start with existing tokens
       const incomingSpendingHistory: [][] = [];
 
@@ -2199,12 +2202,12 @@ export const fetchCashuWallet = async (
                 userPubkey,
                 event.content
               );
-              latestKeypair = applyWalletConfigContent(
+              walletConfig = applyWalletConfigContent(
                 decrypted,
-                event.created_at,
+                event,
                 cashuMintSet,
                 cashuMints,
-                latestKeypair
+                walletConfig
               );
             } catch (error) {
               console.error(
@@ -2326,12 +2329,12 @@ export const fetchCashuWallet = async (
                 userPubkey,
                 event.content
               );
-              latestKeypair = applyWalletConfigContent(
+              walletConfig = applyWalletConfigContent(
                 decrypted,
-                event.created_at,
+                event,
                 cashuMintSet,
                 cashuMints,
-                latestKeypair
+                walletConfig
               );
             } catch (decryptError) {
               console.error(
@@ -2382,6 +2385,18 @@ export const fetchCashuWallet = async (
         }
       }
 
+      // Shopstr uses the first mint for wallet actions. Keep the config's
+      // order ahead of mints discovered from proofs or legacy events.
+      if (walletConfig.preferredMintConfig) {
+        cashuMints = [
+          ...new Set([
+            ...walletConfig.preferredMintConfig.mints,
+            ...cashuMints,
+          ]),
+        ];
+      }
+
+      let { latestKeypair } = walletConfig;
       // Generate a new wallet identity only when the relay fetch definitively
       // returned (even if empty). A failed relay fetch means we cannot confirm
       // that no identity exists — generating one would silently replace a real

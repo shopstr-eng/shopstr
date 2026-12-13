@@ -186,15 +186,15 @@ describe("wallet-config", () => {
   });
 
   describe("applyWalletConfigContent", () => {
-    it("merges mints and tracks newest v1 keypair", () => {
+    it("keeps discovered mints and tracks the newest config order and keypair", () => {
       const mintSet = new Set<string>();
       const mints: string[] = [];
       let latest = applyWalletConfigContent(
         JSON.stringify([["mint", "https://legacy"]]),
-        50,
+        { id: "legacy", created_at: 50 },
         mintSet,
         mints,
-        null
+        { latestKeypair: null, preferredMintConfig: null }
       );
       latest = applyWalletConfigContent(
         JSON.stringify({
@@ -203,7 +203,7 @@ describe("wallet-config", () => {
           cashuPrivkey: OLD_CASHU_PRIVKEY,
           mints: ["https://old"],
         }),
-        100,
+        { id: "old", created_at: 100 },
         mintSet,
         mints,
         latest
@@ -215,7 +215,7 @@ describe("wallet-config", () => {
           cashuPrivkey: NEW_CASHU_PRIVKEY,
           mints: ["https://new", "https://legacy"],
         }),
-        200,
+        { id: "new", created_at: 200 },
         mintSet,
         mints,
         latest
@@ -223,9 +223,16 @@ describe("wallet-config", () => {
 
       expect(mints).toEqual(["https://legacy", "https://old", "https://new"]);
       expect(latest).toEqual({
-        createdAt: 200,
-        cashuPubkey: NEW_CASHU_PUBKEY,
-        cashuPrivkey: NEW_CASHU_PRIVKEY,
+        latestKeypair: {
+          createdAt: 200,
+          cashuPubkey: NEW_CASHU_PUBKEY,
+          cashuPrivkey: NEW_CASHU_PRIVKEY,
+        },
+        preferredMintConfig: {
+          id: "new",
+          created_at: 200,
+          mints: ["https://new", "https://legacy"],
+        },
       });
     });
   });

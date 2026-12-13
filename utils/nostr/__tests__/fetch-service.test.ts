@@ -6118,6 +6118,145 @@ describe("fetchCashuWallet", () => {
     jest.clearAllMocks();
   });
 
+  describe("active mint", () => {
+    const mintA = "https://mint-a.example";
+    const mintB = "https://mint-b.example";
+    const proofMint = "https://proof-mint.example";
+    const userPubkey = "a".repeat(64);
+    const config = (id: string, created_at: number, mints: string[]) =>
+      makeBaseEvent({
+        id,
+        kind: 17375,
+        pubkey: userPubkey,
+        created_at,
+        content: JSON.stringify([
+          ["privkey", "11".repeat(32)],
+          ...mints.map((mint) => ["mint", mint]),
+        ]),
+      });
+    const older = config("b".repeat(64), 100, [mintA, mintB]);
+    const newer = config("a".repeat(64), 200, [mintB, mintA]);
+    const proof = { id: "proof-keyset", secret: "proof-secret", amount: 1 };
+    const proofEvent = makeBaseEvent({
+      id: "c".repeat(64),
+      kind: 7375,
+      pubkey: userPubkey,
+      created_at: 300,
+      content: JSON.stringify({ mint: proofMint, proofs: [proof] }),
+    });
+
+    it.each([
+      {
+        name: "uses the newer relay config over the cache",
+        cached: [older],
+        relayed: [newer],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "uses the newer cached config over the relay",
+        cached: [newer],
+        relayed: [older],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "uses the lower event ID when config timestamps match",
+        cached: [{ ...older, created_at: newer.created_at }],
+        relayed: [newer],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "keeps a newer cached token and its mint without making it active",
+        cached: [proofEvent, newer],
+        relayed: [],
+        expectedMints: [mintB, mintA, proofMint],
+        expectedProofs: [proof],
+      },
+      {
+        name: "uses the config with mints when a newer config lists none",
+        cached: [older],
+        relayed: [newer, config("d".repeat(64), 300, [])],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "publishes the preferred mint first when creating a wallet identity",
+        cached: [proofEvent],
+        relayed: [{ ...newer, content: JSON.stringify([["mint", mintB]]) }],
+        expectedMints: [mintB, proofMint],
+        expectedProofs: [proof],
+        publishesConfig: true,
+      },
+    ])(
+      "$name",
+      async ({
+        cached,
+        relayed,
+        expectedMints,
+        expectedProofs = [],
+        publishesConfig = false,
+      }) => {
+        const publishWalletEvent = jest.fn().mockResolvedValue(undefined);
+        jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+          getLocalStorageData: jest.fn(() => ({ tokens: [] })),
+          publishWalletEvent,
+        }));
+        jest.doMock("@cashu/cashu-ts", () => ({
+          Mint: jest.fn(),
+          Wallet: jest.fn(() => ({
+            loadMint: jest.fn().mockResolvedValue(undefined),
+            checkProofsStates: jest.fn().mockResolvedValue([]),
+          })),
+          hashToCurve: jest.fn(() => ({ toHex: () => "proof-y" })),
+        }));
+
+        const { fetchCashuWallet } = await import("../fetch-service");
+        global.fetch = jest
+          .fn()
+          .mockResolvedValue(makeDbPayload(cached)) as typeof global.fetch;
+        const nostr = {
+          fetch: jest
+            .fn()
+            .mockResolvedValueOnce(relayed)
+            .mockResolvedValueOnce([]),
+        } as unknown as NostrManager;
+        const signer: NostrSigner = {
+          connect: jest.fn(),
+          getPubKey: jest.fn().mockResolvedValue(userPubkey),
+          sign: jest.fn(),
+          encrypt: jest.fn(),
+          decrypt: jest.fn(async (_pubkey: string, content: string) => content),
+          close: jest.fn(),
+          toJSON: jest.fn(),
+        };
+        const editWalletContext = jest.fn();
+
+        const result = await fetchCashuWallet(
+          nostr,
+          signer,
+          ["wss://relay.example"],
+          editWalletContext
+        );
+
+        expect(result.cashuMints).toEqual(expectedMints);
+        expect(result.cashuProofs).toEqual(expectedProofs);
+        expect(editWalletContext).toHaveBeenLastCalledWith(
+          result.proofEvents,
+          expectedMints,
+          expectedProofs,
+          false,
+          expect.any(Object)
+        );
+        if (publishesConfig) {
+          expect(publishWalletEvent).toHaveBeenCalledWith(
+            nostr,
+            signer,
+            expect.any(Object),
+            { mints: expectedMints }
+          );
+        }
+      }
+    );
+  });
+
   it("returns empty wallet state without touching relays or cache when no signer pubkey is available", async () => {
     jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
       getLocalStorageData: jest.fn(() => ({

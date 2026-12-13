@@ -1683,6 +1683,17 @@ describe("check_discount_code", () => {
     expect(payload._meta.resultCount).toBe(1);
   });
 
+  it("matches a code typed in lower case against the stored upper-case code", async () => {
+    const { query } = mockDbPool(() => ({
+      rows: [{ discount_percentage: 20, expiration: null }],
+    }));
+    const tool = getCallback();
+
+    await tool({ code: "summer20", sellerPubkey: TEST_PUBKEY });
+
+    expect(query.mock.calls[0]![1]).toEqual(["SUMMER20", TEST_PUBKEY]);
+  });
+
   it("returns {valid:true, discount_percentage} for a code with no expiration (permanent)", async () => {
     mockDbPool(() => ({
       rows: [{ discount_percentage: 10, expiration: null }],

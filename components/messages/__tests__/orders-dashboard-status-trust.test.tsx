@@ -536,9 +536,11 @@ describe("OrdersDashboard return requests", () => {
 
   async function loadInbox(wrap: NostrEvent, signer: NostrSigner) {
     const nostr = {
-      fetchWithStatus: jest
-        .fn()
-        .mockResolvedValue({ events: [wrap], complete: true }),
+      fetch: jest.fn().mockResolvedValue([wrap]),
+      fetchWithStatus: jest.fn().mockResolvedValue({
+        events: [wrap],
+        complete: true,
+      }),
     };
     const editChatContext = jest.fn();
     await fetchGiftWrappedChatsAndMessages(

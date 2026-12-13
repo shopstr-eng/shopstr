@@ -5,6 +5,7 @@ import {
   fetchProductByIdFromDb,
   getDbPool,
 } from "@/utils/db/db-service";
+import { normalizeDiscountCode } from "@/utils/discount-code";
 import { buildPricingBlock } from "@/utils/parsers/product-tag-helpers";
 import {
   parseProductEvent,
@@ -210,8 +211,9 @@ async function validateDiscountCodeStrict(
     }>(
       `SELECT discount_percentage, expiration
        FROM discount_codes
-       WHERE code = $1 AND pubkey = $2`,
-      [code.trim(), pubkey]
+       WHERE UPPER(code) = $1 AND pubkey = $2
+       ORDER BY (code = $1) DESC LIMIT 1`,
+      [normalizeDiscountCode(code), pubkey]
     );
 
     if (result.rows.length === 0) return { valid: false };
