@@ -17,6 +17,8 @@ import {
   fetchProductByIdFromDb,
   getDbPool,
   fetchProductByDTagAndPubkey,
+  fetchCachedEvents,
+  fetchShopProfileByPubkeyFromDb,
 } from "@/utils/db/db-service";
 import { v4 as uuidv4 } from "uuid";
 import { registerTool } from "./register-tool";
@@ -245,6 +247,20 @@ async function publishOrQueue(
   return { relayDelivered, queuedForRetry };
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A profile event's content, or an empty object when there is none to read. */
+function parseProfileContent(event?: NostrEvent | null): Record<string, any> {
+  try {
+    const content = JSON.parse(event?.content || "{}");
+    return isPlainObject(content) ? content : {};
+  } catch {
+    return {};
+  }
+}
+
 export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
   const baseUrl = `http://localhost:${process.env.PORT || 5000}`;
   const context = { apiKeyId: apiKey.id, pubkey: apiKey.pubkey };
@@ -257,7 +273,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "set_user_profile",
-    "Create or update your Nostr user profile (kind 0). Sets metadata like name, about, picture, lightning address, etc.",
+    "Create or update your Nostr user profile (kind 0). Sets metadata like name, about, picture, lightning address, etc. Fields you leave out keep their current value.",
     {
       name: z.string().optional().describe("Display name"),
       display_name: z.string().optional().describe("Full display name"),
@@ -291,24 +307,32 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
-        const content: Record<string, any> = {};
-        if (params.name) content.name = params.name;
-        if (params.display_name) content.display_name = params.display_name;
-        if (params.about) content.about = params.about;
-        if (params.picture) content.picture = params.picture;
-        if (params.banner) content.banner = params.banner;
-        if (params.lud16) content.lud16 = params.lud16;
-        if (params.nip05) content.nip05 = params.nip05;
-        if (params.website) content.website = params.website;
-        if (params.fiat_options) content.fiat_options = params.fiat_options;
-        if (params.payment_preference)
+        // The new event replaces the old one, so start from the current profile.
+        const [existing] = await fetchCachedEvents(
+          0,
+          { pubkey: signer.getPubKey(), limit: 1 },
+          { rethrow: true }
+        );
+        const content = parseProfileContent(existing);
+        if (params.name !== undefined) content.name = params.name;
+        if (params.display_name !== undefined)
+          content.display_name = params.display_name;
+        if (params.about !== undefined) content.about = params.about;
+        if (params.picture !== undefined) content.picture = params.picture;
+        if (params.banner !== undefined) content.banner = params.banner;
+        if (params.lud16 !== undefined) content.lud16 = params.lud16;
+        if (params.nip05 !== undefined) content.nip05 = params.nip05;
+        if (params.website !== undefined) content.website = params.website;
+        if (params.fiat_options !== undefined)
+          content.fiat_options = params.fiat_options;
+        if (params.payment_preference !== undefined)
           content.payment_preference = params.payment_preference;
 
         const eventTemplate: EventTemplate = {
           created_at: Math.floor(Date.now() / 1000),
           content: JSON.stringify(content),
           kind: 0,
-          tags: [],
+          tags: existing?.tags ?? [],
         };
 
         const { event: signedEvent, delivery } =
@@ -334,7 +358,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "set_shop_profile",
-    "Create or update your shop profile (kind 30019). Sets shop metadata like name, about, picture, banner, settings, and storefront configuration.",
+    "Create or update your shop profile (kind 30019). Sets shop metadata like name, about, picture, banner, settings, and storefront configuration. Fields you leave out keep their current value.",
     {
       name: z.string().optional().describe("Shop name"),
       about: z.string().optional().describe("Shop description"),
@@ -598,47 +622,64 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
       try {
         const pubkey = signer.getPubKey();
-        const content: Record<string, any> = {};
-        if (params.name) content.name = params.name;
-        if (params.about) content.about = params.about;
-        if (params.merchants) content.merchants = params.merchants;
-        if (params.paymentMethodDiscounts)
+        // The new event replaces the old one, so start from the current profile.
+        const existing = parseProfileContent(
+          await fetchShopProfileByPubkeyFromDb(pubkey, { rethrow: true })
+        );
+        const content: Record<string, any> = { ...existing };
+        if (params.name !== undefined) content.name = params.name;
+        if (params.about !== undefined) content.about = params.about;
+        if (params.merchants !== undefined)
+          content.merchants = params.merchants;
+        if (params.paymentMethodDiscounts !== undefined)
           content.paymentMethodDiscounts = params.paymentMethodDiscounts;
         const ui: Record<string, any> = {};
-        if (params.picture) ui.picture = params.picture;
-        if (params.banner) ui.banner = params.banner;
-        if (params.theme) ui.theme = params.theme;
+        if (params.picture !== undefined) ui.picture = params.picture;
+        if (params.banner !== undefined) ui.banner = params.banner;
+        if (params.theme !== undefined) ui.theme = params.theme;
         if (params.darkMode !== undefined) ui.darkMode = params.darkMode;
-        if (Object.keys(ui).length > 0) content.ui = ui;
-        if (params.freeShippingThreshold)
+        if (Object.keys(ui).length > 0) {
+          content.ui = {
+            ...(isPlainObject(existing.ui) ? existing.ui : {}),
+            ...ui,
+          };
+        }
+        if (params.freeShippingThreshold !== undefined)
           content.freeShippingThreshold = params.freeShippingThreshold;
-        if (params.freeShippingCurrency)
+        if (params.freeShippingCurrency !== undefined)
           content.freeShippingCurrency = params.freeShippingCurrency;
 
         const storefront: Record<string, any> = {};
-        if (params.storefrontColorScheme)
+        if (params.storefrontColorScheme !== undefined)
           storefront.colorScheme = params.storefrontColorScheme;
-        if (params.storefrontProductLayout)
+        if (params.storefrontProductLayout !== undefined)
           storefront.productLayout = params.storefrontProductLayout;
-        if (params.storefrontLandingPageStyle)
+        if (params.storefrontLandingPageStyle !== undefined)
           storefront.landingPageStyle = params.storefrontLandingPageStyle;
-        if (params.shopSlug) storefront.shopSlug = params.shopSlug;
-        if (params.storefrontFontHeading)
+        if (params.shopSlug !== undefined)
+          storefront.shopSlug = params.shopSlug;
+        if (params.storefrontFontHeading !== undefined)
           storefront.fontHeading = params.storefrontFontHeading;
-        if (params.storefrontFontBody)
+        if (params.storefrontFontBody !== undefined)
           storefront.fontBody = params.storefrontFontBody;
-        if (params.storefrontSections)
+        if (params.storefrontSections !== undefined)
           storefront.sections = params.storefrontSections;
-        if (params.storefrontPages) storefront.pages = params.storefrontPages;
-        if (params.storefrontFooter)
+        if (params.storefrontPages !== undefined)
+          storefront.pages = params.storefrontPages;
+        if (params.storefrontFooter !== undefined)
           storefront.footer = params.storefrontFooter;
-        if (params.storefrontNavLinks)
+        if (params.storefrontNavLinks !== undefined)
           storefront.navLinks = params.storefrontNavLinks;
         if (params.showCommunityPage !== undefined)
           storefront.showCommunityPage = params.showCommunityPage;
         if (params.showWalletPage !== undefined)
           storefront.showWalletPage = params.showWalletPage;
-        if (Object.keys(storefront).length > 0) content.storefront = storefront;
+        if (Object.keys(storefront).length > 0) {
+          content.storefront = {
+            ...(isPlainObject(existing.storefront) ? existing.storefront : {}),
+            ...storefront,
+          };
+        }
 
         const eventTemplate: EventTemplate = {
           created_at: Math.floor(Date.now() / 1000),
