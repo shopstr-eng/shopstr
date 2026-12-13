@@ -610,6 +610,7 @@ describe("publishReportEvent", () => {
       reportType: "illegal",
       reportedPubkey: "seller-pubkey",
       reportedEventId: "listing-event-id",
+      reportedAddress: "30402:seller-pubkey:coffee",
     });
 
     expect(signer.sign).toHaveBeenCalledTimes(1);
@@ -619,6 +620,7 @@ describe("publishReportEvent", () => {
       kind: 1984,
       tags: [
         ["e", "listing-event-id", "illegal"],
+        ["a", "30402:seller-pubkey:coffee"],
         ["p", "seller-pubkey"],
       ],
     });
@@ -628,6 +630,7 @@ describe("publishReportEvent", () => {
         kind: 1984,
         tags: [
           ["e", "listing-event-id", "illegal"],
+          ["a", "30402:seller-pubkey:coffee"],
           ["p", "seller-pubkey"],
         ],
       }),
