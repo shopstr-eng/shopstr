@@ -5,6 +5,7 @@ import {
   getDbPool,
 } from "@/utils/db/db-service";
 import { registerReadTools } from "@/mcp/tools/read-tools";
+import type { ToolContext } from "@/mcp/audit-log";
 import type { NostrEvent } from "@/utils/types/types";
 
 jest.mock("@/utils/db/db-service", () => ({
@@ -40,7 +41,7 @@ const readToolRegistry = new Map<
   { options: any; callback: ToolCallback }
 >();
 
-function registerToolsForTest() {
+function registerToolsForTest(context?: ToolContext) {
   const callbacks = new Map<string, ToolCallback>();
   const server = {
     registerTool: jest.fn(
@@ -50,7 +51,7 @@ function registerToolsForTest() {
       }
     ),
   };
-  registerReadTools(server as unknown as McpServer);
+  registerReadTools(server as unknown as McpServer, context);
   return callbacks;
 }
 
@@ -1101,6 +1102,65 @@ function olderSellerListing(sql: string, params?: unknown[]) {
   };
 }
 
+describe("search_products beyond the newest 500 listings", () => {
+  function getCallback() {
+    return getTool(registerToolsForTest(), "search_products");
+  }
+
+  // Like the product list query: newest first, cut by limit and offset.
+  function marketplaceWithOlderHoney(total: number) {
+    const rows = [
+      ...Array.from({ length: total }, (_, index) =>
+        makeProductRow({
+          id: `other-${index}`,
+          pubkey: `seller-${index}`,
+          tags: [["title", `Soap ${index}`]],
+        })
+      ),
+      makeProductRow({
+        id: "older-honey",
+        pubkey: "honey-seller",
+        tags: [["title", "Wild honey"]],
+      }),
+    ];
+    return mockDbPool((_sql: string, params?: unknown[]) => {
+      const [limit, offset] = params as [number, number];
+      return { rows: rows.slice(offset, offset + limit) };
+    });
+  }
+
+  it("finds a listing that is older than the newest 500", async () => {
+    const { query } = marketplaceWithOlderHoney(500);
+    const tool = getCallback();
+
+    const result = await tool({ keyword: "honey" });
+
+    const payload = textPayload(result);
+    expect(payload.products.map((p: any) => p.id)).toEqual(["older-honey"]);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies limit after filtering, not before", async () => {
+    marketplaceWithOlderHoney(1200);
+    const tool = getCallback();
+
+    const result = await tool({ keyword: "soap", limit: 2 });
+
+    expect(textPayload(result).products).toHaveLength(2);
+  });
+
+  it("reads only the newest page when no filter is given", async () => {
+    const { query } = marketplaceWithOlderHoney(1200);
+    const tool = getCallback();
+
+    const result = await tool({});
+
+    expect(textPayload(result).products).toHaveLength(500);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0]![1]).toEqual([500, 0]);
+  });
+});
+
 describe("get_company_details", () => {
   function getCallback() {
     return getTool(registerToolsForTest(), "get_company_details");
@@ -1317,6 +1377,52 @@ describe("get_company_details", () => {
     });
   });
 
+  it("keeps prices in different currencies in separate ranges", async () => {
+    mockMultiTableDbPool({
+      profile_events: [makeProfileRow({ kind: 30019 })],
+      product_events: [
+        ["a", "5", "USD"],
+        ["b", "20", "USD"],
+        ["c", "50000", "sats"],
+      ].map(([id, price, currency]) =>
+        makeProductRow({ id, tags: [["price", price!, currency!]] })
+      ),
+    });
+    const tool = getCallback();
+
+    const { paymentInfo } = textPayload(await tool({ pubkey: TEST_PUBKEY }));
+
+    expect(paymentInfo.priceRange).toBeNull();
+    expect(paymentInfo.priceRanges).toEqual([
+      { currency: "USD", min: 5, max: 20, count: 2 },
+      { currency: "sats", min: 50000, max: 50000, count: 1 },
+    ]);
+  });
+
+  it("puts 'USD' and 'usd' prices in one range", async () => {
+    mockMultiTableDbPool({
+      profile_events: [makeProfileRow({ kind: 30019 })],
+      product_events: [
+        ["a", "10", "USD"],
+        ["b", "25", "usd"],
+      ].map(([id, price, currency]) =>
+        makeProductRow({ id, tags: [["price", price!, currency!]] })
+      ),
+    });
+    const tool = getCallback();
+
+    const { paymentInfo } = textPayload(await tool({ pubkey: TEST_PUBKEY }));
+
+    expect(paymentInfo.priceRange).toEqual({
+      min: 10,
+      max: 25,
+      currency: "USD",
+    });
+    expect(paymentInfo.priceRanges).toEqual([
+      { currency: "USD", min: 10, max: 25, count: 2 },
+    ]);
+  });
+
   it("falls back to 'sats' for priceRange.currency when the first product has no currency", async () => {
     mockMultiTableDbPool({
       profile_events: [makeProfileRow({ kind: 30019 })],
@@ -1420,6 +1526,74 @@ describe("get_company_details", () => {
       error: "DB fetch failed",
       code: "DB_ERROR",
     });
+  });
+});
+
+describe("hidden listings", () => {
+  const rows = [
+    makeProductRow({ id: "public", tags: [["title", "Honey"]] }),
+    makeProductRow({
+      id: "secret",
+      tags: [
+        ["title", "Secret Honey"],
+        ["visibility", "hidden"],
+      ],
+    }),
+  ];
+
+  async function listedIds(tool: string, context?: ToolContext) {
+    const callback = getTool(registerToolsForTest(context), tool);
+    const args =
+      tool === "search_products"
+        ? { keyword: "honey" }
+        : { pubkey: TEST_PUBKEY };
+    const payload = textPayload(await callback(args));
+    const items = payload.products.items ?? payload.products;
+    return items.map((p: { id: string }) => p.id);
+  }
+
+  beforeEach(() => {
+    mockStorefrontDbPool({ profiles: [makeProfileRow()], products: rows });
+    jest
+      .mocked(fetchProductByIdFromDb)
+      .mockImplementation(
+        async (id) => (rows.find((row) => row.id === id) as NostrEvent) ?? null
+      );
+  });
+
+  it("search_products leaves them out for everyone, their seller included", async () => {
+    expect(await listedIds("search_products")).toEqual(["public"]);
+    expect(await listedIds("search_products", { pubkey: TEST_PUBKEY })).toEqual(
+      ["public"]
+    );
+  });
+
+  it.each(["get_company_details", "get_storefront"])(
+    "%s leaves them out for everyone but their seller",
+    async (tool) => {
+      expect(await listedIds(tool)).toEqual(["public"]);
+      expect(await listedIds(tool, { pubkey: "b".repeat(64) })).toEqual([
+        "public",
+      ]);
+      expect(await listedIds(tool, { pubkey: TEST_PUBKEY })).toEqual([
+        "public",
+        "secret",
+      ]);
+    }
+  );
+
+  it("get_product_details answers 'Product not found' unless the seller asks", async () => {
+    const args = { productId: "secret" };
+    const stranger = getTool(registerToolsForTest(), "get_product_details");
+    const result = await stranger(args);
+    expect(result.isError).toBe(true);
+    expect(textPayload(result).error).toBe("Product not found");
+
+    const seller = getTool(
+      registerToolsForTest({ pubkey: TEST_PUBKEY }),
+      "get_product_details"
+    );
+    expect(textPayload(await seller(args)).id).toBe("secret");
   });
 });
 
@@ -1624,6 +1798,17 @@ describe("check_discount_code", () => {
     expect(payload._meta.resultCount).toBe(1);
   });
 
+  it("matches a code typed in lower case against the stored upper-case code", async () => {
+    const { query } = mockDbPool(() => ({
+      rows: [{ discount_percentage: 20, expiration: null }],
+    }));
+    const tool = getCallback();
+
+    await tool({ code: "summer20", sellerPubkey: TEST_PUBKEY });
+
+    expect(query.mock.calls[0]![1]).toEqual(["SUMMER20", TEST_PUBKEY]);
+  });
+
   it("returns {valid:true, discount_percentage} for a code with no expiration (permanent)", async () => {
     mockDbPool(() => ({
       rows: [{ discount_percentage: 10, expiration: null }],
@@ -1665,6 +1850,18 @@ describe("check_discount_code", () => {
     const tool = getCallback();
 
     await tool({ code: "SUMMER20", sellerPubkey: TEST_PUBKEY });
+
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("SELECT discount_percentage, expiration"),
+      ["SUMMER20", TEST_PUBKEY]
+    );
+  });
+
+  it("ignores spaces around the code", async () => {
+    const { query } = mockDbPool(() => ({ rows: [] }));
+    const tool = getCallback();
+
+    await tool({ code: " SUMMER20 ", sellerPubkey: TEST_PUBKEY });
 
     expect(query).toHaveBeenCalledWith(
       expect.stringContaining("SELECT discount_percentage, expiration"),

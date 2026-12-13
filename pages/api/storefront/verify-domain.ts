@@ -6,9 +6,18 @@ import {
   verifySignedHttpRequestProof,
 } from "@/utils/nostr/request-auth";
 import { applyRateLimit } from "@/utils/rate-limit";
-import { checkCustomDomainDns } from "@/utils/storefront-domain-dns";
+import {
+  checkCustomDomainDns,
+  customDomainOwnershipRecord,
+  hasCustomDomainOwnershipRecord,
+} from "@/utils/storefront-domain-dns";
 
 const pool = getDbPool();
+
+function ownershipMessage(domain: string, pubkey: string): string {
+  const { host, value } = customDomainOwnershipRecord(domain, pubkey);
+  return `Your domain points to Shopstr. To confirm it is yours, add a TXT record at ${host} with the value ${value}, then verify again.`;
+}
 
 // Each call performs DNS lookups + DB writes; tight per-IP cap.
 const RATE_LIMIT = { limit: 30, windowMs: 60 * 1000 };
@@ -45,7 +54,10 @@ export default async function handler(
     }
 
     const domain = result.rows[0].domain;
-    const { dnsOk: verified } = await checkCustomDomainDns(domain);
+    const { dnsOk } = await checkCustomDomainDns(domain);
+    const ownershipOk =
+      dnsOk && (await hasCustomDomainOwnershipRecord(domain, ownerPubkey));
+    const verified = dnsOk && ownershipOk;
 
     if (verified) {
       await pool.query(
@@ -59,7 +71,9 @@ export default async function handler(
       verified,
       message: verified
         ? "Domain verified successfully!"
-        : "DNS records not found yet. Make sure your CNAME record points to shopstr.market and wait for DNS propagation (can take up to 48 hours).",
+        : dnsOk
+          ? ownershipMessage(domain, ownerPubkey)
+          : "DNS records not found yet. Make sure your CNAME record points to shopstr.market and wait for DNS propagation (can take up to 48 hours).",
     });
   } catch (error) {
     console.error("Domain verification error:", error);

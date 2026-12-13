@@ -42,7 +42,8 @@ export default function SectionProducts({
         />
       ) : (
         <StorefrontProductGrid
-          products={displayProducts}
+          products={products}
+          limit={limit}
           layout={layout}
           colors={colors}
         />

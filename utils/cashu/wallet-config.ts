@@ -1,5 +1,6 @@
 import { generateSecretKey, getPublicKey } from "nostr-tools";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { compareReplaceableEvents } from "@/utils/nostr/replaceable-events";
 import type {
   TemporaryWalletConfigV1,
   WalletConfig,
@@ -123,6 +124,13 @@ export type LatestWalletKeypair = {
   cashuPrivkey?: string;
 };
 
+type WalletConfigEvent = { id: string; created_at: number };
+
+export type WalletConfigState = {
+  latestKeypair: LatestWalletKeypair | null;
+  preferredMintConfig: (WalletConfigEvent & { mints: string[] }) | null;
+};
+
 export function updateLatestWalletKeypair(
   current: LatestWalletKeypair | null,
   eventCreatedAt: number,
@@ -145,15 +153,36 @@ export function updateLatestWalletKeypair(
 
 export function applyWalletConfigContent(
   decrypted: string,
-  eventCreatedAt: number,
+  event: WalletConfigEvent,
   mintSet: Set<string>,
   mints: string[],
-  latestKeypair: LatestWalletKeypair | null
-): LatestWalletKeypair | null {
-  const data = JSON.parse(decrypted);
-  const parsed = parseWalletConfigContent(data);
+  current: WalletConfigState
+): WalletConfigState {
+  const parsed = parseWalletConfigContent(JSON.parse(decrypted));
   addParsedMints(parsed, mintSet, mints);
-  return updateLatestWalletKeypair(latestKeypair, eventCreatedAt, parsed);
+
+  const candidate = {
+    id: event.id,
+    created_at: event.created_at,
+    mints: parsed.mints.filter(Boolean),
+  };
+  let { preferredMintConfig } = current;
+  if (
+    candidate.mints.length > 0 &&
+    (!preferredMintConfig ||
+      compareReplaceableEvents(candidate, preferredMintConfig) < 0)
+  ) {
+    preferredMintConfig = candidate;
+  }
+
+  return {
+    latestKeypair: updateLatestWalletKeypair(
+      current.latestKeypair,
+      event.created_at,
+      parsed
+    ),
+    preferredMintConfig,
+  };
 }
 
 export function generateCashuWalletKeypair(): {

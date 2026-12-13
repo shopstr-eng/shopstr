@@ -3,6 +3,13 @@ import { getEncodedToken, type Proof } from "@cashu/cashu-ts";
 const applyRateLimitMock = jest.fn();
 const verifyNip98RequestMock = jest.fn();
 const registerP2pkEscrowOrderMock = jest.fn();
+const getOrderParticipantsMock = jest.fn();
+const fetchAllProfilesFromDbMock = jest.fn();
+const verifyEventMock = jest.fn();
+
+jest.mock("nostr-tools", () => ({
+  verifyEvent: (...args: unknown[]) => verifyEventMock(...args),
+}));
 
 jest.mock("@/utils/rate-limit", () => ({
   applyRateLimit: (...args: unknown[]) => applyRateLimitMock(...args),
@@ -15,6 +22,10 @@ jest.mock("@/utils/nostr/nip98-auth", () => ({
 jest.mock("@/utils/db/db-service", () => ({
   registerP2pkEscrowOrder: (...args: unknown[]) =>
     registerP2pkEscrowOrderMock(...args),
+  getOrderParticipants: (...args: unknown[]) =>
+    getOrderParticipantsMock(...args),
+  fetchAllProfilesFromDb: (...args: unknown[]) =>
+    fetchAllProfilesFromDbMock(...args),
 }));
 
 import handler from "@/pages/api/db/register-escrow-order";
@@ -92,6 +103,29 @@ describe("/api/db/register-escrow-order keyset ids", () => {
       ok: true,
       pubkey: "1".repeat(64),
     });
+    getOrderParticipantsMock.mockResolvedValue({
+      buyerPubkey: "1".repeat(64),
+      sellerPubkey: "2".repeat(64),
+      productAddress: `30402:${"2".repeat(64)}:item-1`,
+    });
+    fetchAllProfilesFromDbMock.mockResolvedValue([
+      {
+        id: "profile-event-1",
+        pubkey: "2".repeat(64),
+        created_at: 1_700_000_000,
+        kind: 0,
+        tags: [],
+        content: JSON.stringify({
+          p2pk: {
+            enabled: true,
+            pubkey: SELLER_CASHU_PUBKEY.slice(2),
+            refundDelayDays: 7,
+          },
+        }),
+        sig: "sig",
+      },
+    ]);
+    verifyEventMock.mockReturnValue(true);
     registerP2pkEscrowOrderMock.mockResolvedValue("created");
   });
 

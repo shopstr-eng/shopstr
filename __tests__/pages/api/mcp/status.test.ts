@@ -5,12 +5,14 @@ import handler from "@/pages/api/mcp/status";
 import {
   fetchAllProfilesFromDb,
   fetchCachedEvents,
+  fetchMcpStatusCountsFromDb,
   fetchProductStatsFromDb,
 } from "@/utils/db/db-service";
 
 jest.mock("@/utils/db/db-service", () => ({
   fetchAllProfilesFromDb: jest.fn(),
   fetchCachedEvents: jest.fn(),
+  fetchMcpStatusCountsFromDb: jest.fn(),
   fetchProductStatsFromDb: jest.fn(),
 }));
 
@@ -47,6 +49,35 @@ describe("/api/mcp/status", () => {
   beforeEach(() => {
     jest.mocked(fetchAllProfilesFromDb).mockResolvedValue([]);
     jest.mocked(fetchCachedEvents).mockResolvedValue([]);
+    jest.mocked(fetchMcpStatusCountsFromDb).mockResolvedValue({
+      shopProfiles: 0,
+      latestProfileCreatedAt: 0,
+      reviews: 0,
+      latestReviewCreatedAt: 0,
+    });
+  });
+
+  it("reports shop and review counts without loading every row", async () => {
+    jest.mocked(fetchProductStatsFromDb).mockResolvedValue({
+      count: 0,
+      latestCreatedAt: 0,
+    });
+    jest.mocked(fetchMcpStatusCountsFromDb).mockResolvedValue({
+      shopProfiles: 42,
+      latestProfileCreatedAt: 1_700_000_000,
+      reviews: 7,
+      latestReviewCreatedAt: 0,
+    });
+
+    const res = await getStatus();
+
+    expect(res.body.data.companies).toEqual({
+      count: 42,
+      lastUpdated: "2023-11-14T22:13:20.000Z",
+    });
+    expect(res.body.data.reviews).toEqual({ count: 7, lastUpdated: null });
+    expect(fetchAllProfilesFromDb).not.toHaveBeenCalled();
+    expect(fetchCachedEvents).not.toHaveBeenCalled();
   });
 
   it("reports the total listing count and the newest listing time", async () => {

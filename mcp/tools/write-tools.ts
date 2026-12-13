@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { invalidShippingEstimate, shippingEta } from "@/utils/shipping-eta";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   McpNostrSigner,
@@ -15,6 +16,9 @@ import {
   cacheEvent,
   fetchProductByIdFromDb,
   getDbPool,
+  fetchProductByDTagAndPubkey,
+  fetchCachedEvents,
+  fetchShopProfileByPubkeyFromDb,
 } from "@/utils/db/db-service";
 import { v4 as uuidv4 } from "uuid";
 import { registerTool } from "./register-tool";
@@ -22,6 +26,8 @@ import {
   checkCustomDomainDns,
   CUSTOM_DOMAIN_CNAME_TARGET,
   CUSTOM_DOMAIN_KNOWN_IPS,
+  customDomainOwnershipRecord,
+  hasCustomDomainOwnershipRecord,
 } from "@/utils/storefront-domain-dns";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
 import {
@@ -116,6 +122,78 @@ function errorResponse(message: string, details: string, startTime: number) {
   };
 }
 
+// An unparseable date would be published as `valid_until: "NaN"`, which readers drop, so the
+// listing would never expire; a past date publishes a listing that is already expired. Returns
+// the error to answer with, or null when the date is usable.
+function invalidExpirationResponse(
+  expiration: string | undefined,
+  startTime: number
+) {
+  if (!expiration) return null;
+  const problem = expirationProblem(expiration, Date.now());
+  if (!problem) return null;
+  return errorResponse("Invalid expiration date", problem, startTime);
+}
+
+// Strict ISO 8601 (YYYY-MM-DD, optional time with a required timezone), checked before
+// `Date.parse`. `Date.parse` alone is too lenient: it accepts "1" (-> 2000-12-31), "0"
+// (-> 1999-12-31), non-ISO forms like "12/31/2026" (read in the server's local timezone), and
+// silently rolls impossible dates over ("2026-02-30" -> 2026-03-02), any of which would publish a
+// wrong `valid_until`. The timestamp writers use `new Date(...)`, which shares this parsing.
+// The timezone group is optional here so a time without one gets its own message below.
+const ISO_8601_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+
+const ISO_8601_EXAMPLE = "2030-12-31T23:59:59Z";
+
+// Why `value` cannot be a listing expiration, or null when it can. The seller form only offers
+// times from now on (`min` on its datetime input), so a past expiration is refused here too.
+function expirationProblem(value: string, now: number): string | null {
+  const unreadable = `Could not read "${value}" as a date. Use ISO 8601, for example ${ISO_8601_EXAMPLE}.`;
+  const match = ISO_8601_RE.exec(value);
+  if (!match || !isValidIso8601Date(match, value)) return unreadable;
+
+  // A date alone is read as UTC midnight, but a time without a zone is read in the server's
+  // timezone, so the same input would expire at different moments on different servers.
+  if (match[4] !== undefined && match[7] === undefined) {
+    return `"${value}" has a time but no timezone. Add Z or an offset such as +05:30, for example ${ISO_8601_EXAMPLE}.`;
+  }
+
+  if (Date.parse(value) <= now) {
+    return `"${value}" is not in the future, so the listing would be published already expired. Use a later date, for example ${ISO_8601_EXAMPLE}.`;
+  }
+  return null;
+}
+
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return DAYS_IN_MONTH[month - 1]!;
+}
+
+function isValidIso8601Date(match: RegExpExecArray, value: string): boolean {
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > daysInMonth(year, month)) return false;
+
+  // Reject an out-of-range time (incl. ISO 24:00 / leap-second 60) that `Date` would roll over.
+  if (match[4] !== undefined) {
+    if (Number(match[4]) > 23) return false;
+    if (Number(match[5]) > 59) return false;
+    if (match[6] !== undefined && Number(match[6]) > 59) return false;
+  }
+
+  // Final safety: `Date` must actually parse it to a finite timestamp.
+  return !Number.isNaN(Date.parse(value));
+}
+
 function walletErrorResponse(
   fallbackMessage: string,
   error: unknown,
@@ -169,6 +247,20 @@ async function publishOrQueue(
   return { relayDelivered, queuedForRetry };
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A profile event's content, or an empty object when there is none to read. */
+function parseProfileContent(event?: NostrEvent | null): Record<string, any> {
+  try {
+    const content = JSON.parse(event?.content || "{}");
+    return isPlainObject(content) ? content : {};
+  } catch {
+    return {};
+  }
+}
+
 export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
   const baseUrl = `http://localhost:${process.env.PORT || 5000}`;
   const context = { apiKeyId: apiKey.id, pubkey: apiKey.pubkey };
@@ -181,7 +273,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "set_user_profile",
-    "Create or update your Nostr user profile (kind 0). Sets metadata like name, about, picture, lightning address, etc.",
+    "Create or update your Nostr user profile (kind 0). Sets metadata like name, about, picture, lightning address, etc. Fields you leave out keep their current value.",
     {
       name: z.string().optional().describe("Display name"),
       display_name: z.string().optional().describe("Full display name"),
@@ -215,24 +307,32 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
-        const content: Record<string, any> = {};
-        if (params.name) content.name = params.name;
-        if (params.display_name) content.display_name = params.display_name;
-        if (params.about) content.about = params.about;
-        if (params.picture) content.picture = params.picture;
-        if (params.banner) content.banner = params.banner;
-        if (params.lud16) content.lud16 = params.lud16;
-        if (params.nip05) content.nip05 = params.nip05;
-        if (params.website) content.website = params.website;
-        if (params.fiat_options) content.fiat_options = params.fiat_options;
-        if (params.payment_preference)
+        // The new event replaces the old one, so start from the current profile.
+        const [existing] = await fetchCachedEvents(
+          0,
+          { pubkey: signer.getPubKey(), limit: 1 },
+          { rethrow: true }
+        );
+        const content = parseProfileContent(existing);
+        if (params.name !== undefined) content.name = params.name;
+        if (params.display_name !== undefined)
+          content.display_name = params.display_name;
+        if (params.about !== undefined) content.about = params.about;
+        if (params.picture !== undefined) content.picture = params.picture;
+        if (params.banner !== undefined) content.banner = params.banner;
+        if (params.lud16 !== undefined) content.lud16 = params.lud16;
+        if (params.nip05 !== undefined) content.nip05 = params.nip05;
+        if (params.website !== undefined) content.website = params.website;
+        if (params.fiat_options !== undefined)
+          content.fiat_options = params.fiat_options;
+        if (params.payment_preference !== undefined)
           content.payment_preference = params.payment_preference;
 
         const eventTemplate: EventTemplate = {
           created_at: Math.floor(Date.now() / 1000),
           content: JSON.stringify(content),
           kind: 0,
-          tags: [],
+          tags: existing?.tags ?? [],
         };
 
         const { event: signedEvent, delivery } =
@@ -258,7 +358,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "set_shop_profile",
-    "Create or update your shop profile (kind 30019). Sets shop metadata like name, about, picture, banner, settings, and storefront configuration.",
+    "Create or update your shop profile (kind 30019). Sets shop metadata like name, about, picture, banner, settings, and storefront configuration. Fields you leave out keep their current value.",
     {
       name: z.string().optional().describe("Shop name"),
       about: z.string().optional().describe("Shop description"),
@@ -522,47 +622,64 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
       try {
         const pubkey = signer.getPubKey();
-        const content: Record<string, any> = {};
-        if (params.name) content.name = params.name;
-        if (params.about) content.about = params.about;
-        if (params.merchants) content.merchants = params.merchants;
-        if (params.paymentMethodDiscounts)
+        // The new event replaces the old one, so start from the current profile.
+        const existing = parseProfileContent(
+          await fetchShopProfileByPubkeyFromDb(pubkey, { rethrow: true })
+        );
+        const content: Record<string, any> = { ...existing };
+        if (params.name !== undefined) content.name = params.name;
+        if (params.about !== undefined) content.about = params.about;
+        if (params.merchants !== undefined)
+          content.merchants = params.merchants;
+        if (params.paymentMethodDiscounts !== undefined)
           content.paymentMethodDiscounts = params.paymentMethodDiscounts;
         const ui: Record<string, any> = {};
-        if (params.picture) ui.picture = params.picture;
-        if (params.banner) ui.banner = params.banner;
-        if (params.theme) ui.theme = params.theme;
+        if (params.picture !== undefined) ui.picture = params.picture;
+        if (params.banner !== undefined) ui.banner = params.banner;
+        if (params.theme !== undefined) ui.theme = params.theme;
         if (params.darkMode !== undefined) ui.darkMode = params.darkMode;
-        if (Object.keys(ui).length > 0) content.ui = ui;
-        if (params.freeShippingThreshold)
+        if (Object.keys(ui).length > 0) {
+          content.ui = {
+            ...(isPlainObject(existing.ui) ? existing.ui : {}),
+            ...ui,
+          };
+        }
+        if (params.freeShippingThreshold !== undefined)
           content.freeShippingThreshold = params.freeShippingThreshold;
-        if (params.freeShippingCurrency)
+        if (params.freeShippingCurrency !== undefined)
           content.freeShippingCurrency = params.freeShippingCurrency;
 
         const storefront: Record<string, any> = {};
-        if (params.storefrontColorScheme)
+        if (params.storefrontColorScheme !== undefined)
           storefront.colorScheme = params.storefrontColorScheme;
-        if (params.storefrontProductLayout)
+        if (params.storefrontProductLayout !== undefined)
           storefront.productLayout = params.storefrontProductLayout;
-        if (params.storefrontLandingPageStyle)
+        if (params.storefrontLandingPageStyle !== undefined)
           storefront.landingPageStyle = params.storefrontLandingPageStyle;
-        if (params.shopSlug) storefront.shopSlug = params.shopSlug;
-        if (params.storefrontFontHeading)
+        if (params.shopSlug !== undefined)
+          storefront.shopSlug = params.shopSlug;
+        if (params.storefrontFontHeading !== undefined)
           storefront.fontHeading = params.storefrontFontHeading;
-        if (params.storefrontFontBody)
+        if (params.storefrontFontBody !== undefined)
           storefront.fontBody = params.storefrontFontBody;
-        if (params.storefrontSections)
+        if (params.storefrontSections !== undefined)
           storefront.sections = params.storefrontSections;
-        if (params.storefrontPages) storefront.pages = params.storefrontPages;
-        if (params.storefrontFooter)
+        if (params.storefrontPages !== undefined)
+          storefront.pages = params.storefrontPages;
+        if (params.storefrontFooter !== undefined)
           storefront.footer = params.storefrontFooter;
-        if (params.storefrontNavLinks)
+        if (params.storefrontNavLinks !== undefined)
           storefront.navLinks = params.storefrontNavLinks;
         if (params.showCommunityPage !== undefined)
           storefront.showCommunityPage = params.showCommunityPage;
         if (params.showWalletPage !== undefined)
           storefront.showWalletPage = params.showWalletPage;
-        if (Object.keys(storefront).length > 0) content.storefront = storefront;
+        if (Object.keys(storefront).length > 0) {
+          content.storefront = {
+            ...(isPlainObject(existing.storefront) ? existing.storefront : {}),
+            ...storefront,
+          };
+        }
 
         const eventTemplate: EventTemplate = {
           created_at: Math.floor(Date.now() / 1000),
@@ -814,6 +931,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (apiKey.permissions !== "full_access") return permissionError();
       const signer = await getSigner(apiKey);
       if (!signer) return noSignerError();
+      const badExpiration = invalidExpirationResponse(
+        params.expiration,
+        startTime
+      );
+      if (badExpiration) return badExpiration;
 
       try {
         const pubkey = signer.getPubKey();
@@ -1001,7 +1123,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "update_product_listing",
-    "Update an existing product listing by publishing a new event with the same d-tag. All fields are optional — only provided fields will be included.",
+    "Update an existing product listing by publishing a new event with the same d-tag. All fields are optional — fields you leave out keep their current value.",
     {
       dTag: z.string().describe("The d-tag of the listing to update"),
       title: z.string().optional().describe("Updated product title"),
@@ -1069,8 +1191,30 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (apiKey.permissions !== "full_access") return permissionError();
       const signer = await getSigner(apiKey);
       if (!signer) return noSignerError();
+      const badExpiration = invalidExpirationResponse(
+        params.expiration,
+        startTime
+      );
+      if (badExpiration) return badExpiration;
 
       try {
+        // The new event replaces the old one, so anything not carried over
+        // from the current listing is lost.
+        const existing = await fetchProductByDTagAndPubkey(
+          params.dTag,
+          signer.getPubKey(),
+          { rethrow: true }
+        );
+        if (!existing) {
+          return errorResponse(
+            "Listing not found",
+            `No listing with d-tag "${params.dTag}" for this account`,
+            startTime
+          );
+        }
+        const oldPrice = existing.tags.find((tag) => tag[0] === "price");
+        const oldShipping = existing.tags.find((tag) => tag[0] === "shipping");
+
         const tags: string[][] = [["d", params.dTag]];
 
         if (params.title) {
@@ -1080,18 +1224,24 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.description) {
           tags.push(["summary", params.description]);
         }
-        if (params.price && params.currency) {
-          tags.push(["price", params.price, params.currency]);
+        const price = params.price || oldPrice?.[1];
+        const currency = params.currency || oldPrice?.[2];
+        if ((params.price || params.currency) && price && currency) {
+          tags.push(["price", price, currency]);
         }
         if (params.location) {
           tags.push(["location", params.location]);
         }
-        if (params.shippingOption) {
+        const shippingOption = params.shippingOption || oldShipping?.[1];
+        if ((params.shippingOption || params.shippingCost) && shippingOption) {
+          // an old cost only carries over while the shipping type is the same
+          const oldCost =
+            shippingOption === oldShipping?.[1] ? oldShipping?.[2] : undefined;
           tags.push([
             "shipping",
-            params.shippingOption,
-            params.shippingCost || "0",
-            params.currency || "",
+            shippingOption,
+            params.shippingCost || oldCost || "0",
+            params.currency || oldShipping?.[3] || "",
           ]);
         }
         if (params.images) {
@@ -1180,11 +1330,29 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         const created_at = Math.floor(Date.now() / 1000);
         tags.push(["published_at", String(created_at)]);
 
+        const replaced = new Set(tags.map((tag) => tag[0]));
+        // an empty list clears the field, so it replaces the old tags too
+        const lists: [unknown, string][] = [
+          [params.images, "image"],
+          [params.categories, "t"],
+          [params.sizes, "size"],
+          [params.volumes, "volume"],
+          [params.bulk, "bulk"],
+          [params.pickupLocations, "pickup_location"],
+          [params.weights, "weight"],
+          [params.requiredCustomerInfo, "required_customer_info"],
+          [params.subscriptionFrequencies, "subscription_frequency"],
+        ];
+        for (const [value, name] of lists) {
+          if (value) replaced.add(name);
+        }
+        tags.push(...existing.tags.filter((tag) => !replaced.has(tag[0]!)));
+
         const eventTemplate: EventTemplate = {
           created_at,
           kind: 30402,
           tags,
-          content: params.description || "",
+          content: params.description || existing.content,
         };
 
         const { event: signedEvent, delivery } =
@@ -1297,7 +1465,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
               .describe(
                 "Rating category. Shopstr uses 'thumb' (overall), 'quality', 'accuracy', 'value', 'delivery'"
               ),
-            value: z.number().describe("Rating value from 0 (bad) to 1 (good)"),
+            // The site clamps every rating into 0..1 when it reads a review
+            // (parseRatingValue), so a value outside it would show as a
+            // different score than the one sent: 2 on a 1-5 scale becomes 1.
+            value: z
+              .number()
+              .min(0)
+              .max(1)
+              .describe("Rating value from 0 (bad) to 1 (good)"),
           })
         )
         .optional()
@@ -1711,6 +1886,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .describe("Shipping carrier name (e.g. 'USPS', 'FedEx', 'UPS', 'DHL')"),
       deliveryDays: z
         .number()
+        .nonnegative()
         .describe("Estimated number of days until delivery"),
       productAddress: z
         .string()
@@ -1730,6 +1906,18 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       try {
         const { getMcpOrder, updateMcpOrderStatus } =
           await import("@/mcp/tools/purchase-tools");
+        const etaTimestamp = shippingEta(
+          params.deliveryDays,
+          "days",
+          startTime
+        );
+        if (etaTimestamp === null) {
+          return errorResponse(
+            "Invalid delivery estimate",
+            invalidShippingEstimate,
+            startTime
+          );
+        }
         const order = await getMcpOrder(params.orderId);
 
         if (!order) {
@@ -1756,8 +1944,6 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           defaultRelays.length > 0 ? defaultRelays[0]! : "wss://relay.damus.io";
 
         const currentTimestamp = Math.floor(Date.now() / 1000);
-        const etaTimestamp =
-          currentTimestamp + params.deliveryDays * 24 * 60 * 60;
         const humanReadableDate = new Date(
           etaTimestamp * 1000
         ).toLocaleDateString("en-US", {
@@ -1788,7 +1974,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         ];
 
         if (params.productAddress) {
-          innerTags.push(["item", params.productAddress, "1"]);
+          innerTags.push([
+            "item",
+            params.productAddress,
+            String(order.quantity || 1),
+          ]);
         }
 
         const innerEvent = {
@@ -2129,12 +2319,19 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         }
 
         const limit = params.limit || 20;
-        filtered = filtered.slice(0, limit * 3);
+        // Without a subject or sender filter, look at a bounded window so we
+        // don't decrypt the whole inbox. With one, the matches can sit
+        // anywhere in the inbox, so keep scanning until there are enough.
+        const hasContentFilter = Boolean(params.subject || params.senderPubkey);
+        const candidates = hasContentFilter
+          ? filtered
+          : filtered.slice(0, limit * 3);
 
         const decryptedMessages: any[] = [];
 
-        for (const msg of filtered) {
-          if (decryptedMessages.length >= limit) break;
+        for (const msg of candidates) {
+          // One extra match tells us whether there is a next page.
+          if (decryptedMessages.length > limit) break;
 
           try {
             // Rejects rumors whose pubkey does not match the seal signer,
@@ -2177,9 +2374,9 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         return successResponse(
           {
-            messages: decryptedMessages,
-            total: decryptedMessages.length,
-            hasMore: filtered.length > limit,
+            messages: decryptedMessages.slice(0, limit),
+            total: Math.min(decryptedMessages.length, limit),
+            hasMore: decryptedMessages.length > limit,
           },
           startTime
         );
@@ -2757,7 +2954,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "manage_custom_domain",
-    "Verify and register a custom domain for your Shopstr storefront. Checks that the domain's CNAME or A record points to shopstr.market, then records the mapping in the database.",
+    "Verify and register a custom domain for your Shopstr storefront. Checks that the domain's CNAME or A record points to shopstr.market and that a TXT record at _shopstr-verify.<domain> holds your pubkey, then records the mapping in the database.",
     {
       domain: z
         .string()
@@ -2808,8 +3005,28 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const { dnsOk, cnameOk, aOk, resolvedCname, resolvedIps } =
           await checkCustomDomainDns(domain);
+        const ownership = customDomainOwnershipRecord(domain, pubkey);
+        const ownershipOk = await hasCustomDomainOwnershipRecord(
+          domain,
+          pubkey
+        );
+        const ownershipStep = `add a TXT record at ${ownership.host} with the value ${ownership.value}`;
 
         if (params.action === "verify") {
+          const steps = [
+            ...(dnsOk
+              ? []
+              : [
+                  `Please add a CNAME record pointing ${domain} to ${CUSTOM_DOMAIN_CNAME_TARGET}, or an A record pointing to ${CUSTOM_DOMAIN_KNOWN_IPS[0]}.`,
+                ]),
+            ...(ownershipOk
+              ? []
+              : [
+                  dnsOk
+                    ? `Add a TXT record at ${ownership.host} with the value ${ownership.value}.`
+                    : `Then ${ownershipStep}.`,
+                ]),
+          ];
           return successResponse(
             {
               domain,
@@ -2818,9 +3035,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
               aOk,
               resolvedCname,
               resolvedIps,
-              instructions: dnsOk
-                ? "DNS is correctly configured."
-                : `Please add a CNAME record pointing ${domain} to ${CUSTOM_DOMAIN_CNAME_TARGET}, or an A record pointing to ${CUSTOM_DOMAIN_KNOWN_IPS[0]}.`,
+              ownershipOk,
+              ownershipRecord: ownership,
+              instructions:
+                steps.length === 0
+                  ? "DNS is correctly configured."
+                  : steps.join(" "),
             },
             startTime
           );
@@ -2831,6 +3051,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             return errorResponse(
               "DNS verification failed",
               `Domain ${domain} does not point to ${CUSTOM_DOMAIN_CNAME_TARGET}. Please configure your DNS first.`,
+              startTime
+            );
+          }
+          if (!ownershipOk) {
+            return errorResponse(
+              "Ownership verification failed",
+              `Add a TXT record at ${ownership.host} with the value ${ownership.value}, then try again.`,
               startTime
             );
           }

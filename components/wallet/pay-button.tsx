@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { useTheme } from "next-themes";
 import {
@@ -40,6 +40,7 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { NostrNIP46Signer } from "@/utils/nostr/signers/nostr-nip46-signer";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { recordPendingWalletMelt } from "@/utils/payments/pending-wallet-melts";
 
 // Invoices are case-insensitive and are often shown in uppercase or with a
 // "lightning:" prefix, for example when copied from a QR code.
@@ -57,6 +58,9 @@ const PayButton = () => {
 
   // const [totalAmount, setTotalAmount] = useState(0);
   const [feeReserveAmount, setFeeReserveAmount] = useState("");
+  // Each fee lookup takes a number; only the latest one may set the fee, so a
+  // slow quote for an invoice that was since replaced or cleared is dropped.
+  const latestFeeRequest = useRef(0);
 
   const { signer } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
@@ -77,6 +81,8 @@ const PayButton = () => {
 
   const handleTogglePayModal = () => {
     payReset();
+    latestFeeRequest.current += 1;
+    setFeeReserveAmount("");
     setShowPayModal(!showPayModal);
   };
 
@@ -86,6 +92,7 @@ const PayButton = () => {
   };
 
   const calculateFee = async (input: string) => {
+    const request = ++latestFeeRequest.current;
     setFeeReserveAmount("");
     const invoice = normalizeInvoice(input);
     if (invoice && /^lnbc/.test(invoice)) {
@@ -93,6 +100,7 @@ const PayButton = () => {
       const wallet = new CashuWallet(mint);
       await wallet.loadMint();
       const meltQuote = await wallet?.createMeltQuoteBolt11(invoice);
+      if (request !== latestFeeRequest.current) return;
       if (meltQuote) {
         setFeeReserveAmount(
           formatWithCommas(meltQuote.fee_reserve.toNumber(), "sats")
@@ -100,8 +108,6 @@ const PayButton = () => {
       } else {
         setFeeReserveAmount("");
       }
-    } else {
-      setFeeReserveAmount("");
     }
   };
 
@@ -120,6 +126,8 @@ const PayButton = () => {
       const meltQuote = await wallet.createMeltQuoteBolt11(invoiceString);
       const meltQuoteTotal =
         meltQuote.amount.toNumber() + meltQuote.fee_reserve.toNumber();
+      const ownerPubkey = await signer!.getPubKey();
+      if (!ownerPubkey) throw new Error("Signer returned no pubkey");
       const swapOutcome = await safeSwap(
         wallet,
         meltQuoteTotal,
@@ -133,6 +141,13 @@ const PayButton = () => {
         );
       }
       const { keep, send } = swapOutcome;
+      // Inputs for this mint are spent at the mint after a successful swap.
+      // Keep proofs for other mints/keysets; never leave the spent inputs in
+      // local storage after this point.
+      const proofsOutsideMint = tokens.filter(
+        (p: Proof) =>
+          !mintKeySetIds.some((keyset: MintKeyset) => keyset.id === p.id)
+      ) as Proof[];
       const deletedEventIds = [
         ...new Set([
           ...walletContext.proofEvents
@@ -162,8 +177,20 @@ const PayButton = () => {
       ];
       const meltOutcome = await safeMeltProofs(wallet, meltQuote, send);
       if (meltOutcome.status === "unpaid") {
-        // Mint never accepted the melt; original `send` proofs are unspent.
-        // Restore them to local storage and bail out.
+        // Mint never accepted the melt; swap outputs are still unspent.
+        // Persist keep+send over the spent inputs so a later prune cannot
+        // wipe the wallet down to empty (#700).
+        const restoredProofs = [...proofsOutsideMint, ...keep, ...send];
+        storage.setJson(STORAGE_KEYS.TOKENS, restoredProofs);
+        await publishProofEvent(
+          nostr!,
+          signer!,
+          mints[0]!,
+          [...keep, ...send],
+          "in",
+          sumProofAmounts([...keep, ...send]).toString(),
+          deletedEventIds
+        );
         throw new Error(
           meltOutcome.errorMessage ?? "Melt failed; payment not sent"
         );
@@ -172,16 +199,38 @@ const PayButton = () => {
         meltOutcome.status === "pending" ||
         meltOutcome.status === "unknown"
       ) {
-        // Mint may or may not pay. Quarantine the spent proofs locally
-        // (remove from balance) and surface an actionable error.
-        const remainingProofsAfterMelt = tokens.filter(
-          (p: Proof) =>
-            !mintKeySetIds?.some(
-              (keysetId: MintKeyset) => keysetId.id === p.id
-            ) || !send.some((s) => s.secret === p.secret)
-        ) as Proof[];
-        const quarantineProofArray = [...remainingProofsAfterMelt, ...keep];
-        storage.setJson(STORAGE_KEYS.TOKENS, quarantineProofArray);
+        // Keep change is spendable; quarantine `send` until the quote
+        // resolves. Persist the quarantined proofs before recording the
+        // pending melt so a storage failure cannot lose the proof of funds.
+        storage.setJson(STORAGE_KEYS.TOKENS, [
+          ...proofsOutsideMint,
+          ...keep,
+          ...send,
+        ]);
+        recordPendingWalletMelt({
+          meltQuoteId: meltOutcome.meltQuote.quote,
+          mintUrl: mints[0]!,
+          invoice: invoiceString,
+          ownerPubkey,
+          status: meltOutcome.status,
+          recoverableProofs: keep,
+          quarantinedProofs: send,
+          errorMessage: meltOutcome.errorMessage ?? "Melt outcome ambiguous",
+        });
+        // Once the pending melt record is durable, remove quarantined proofs
+        // from the spendable token set while retaining them in the record.
+        storage.setJson(STORAGE_KEYS.TOKENS, [...proofsOutsideMint, ...keep]);
+        if (keep.length > 0) {
+          await publishProofEvent(
+            nostr!,
+            signer!,
+            mints[0]!,
+            keep,
+            "in",
+            sumProofAmounts(keep).toString(),
+            deletedEventIds
+          );
+        }
         throw new Error(meltOutcome.errorMessage ?? "Melt outcome ambiguous");
       }
       const changeProofs = [...keep, ...meltOutcome.changeProofs];
@@ -294,11 +343,7 @@ const PayButton = () => {
                         onChange={async (e) => {
                           const newValue = e.target.value;
                           onChange(newValue);
-                          try {
-                            await calculateFee(newValue);
-                          } catch {
-                            setFeeReserveAmount("");
-                          }
+                          await calculateFee(newValue).catch(() => {});
                         }}
                         onBlur={onBlur} // notify when input is touched/blur
                         value={value}

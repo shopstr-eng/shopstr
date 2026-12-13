@@ -1,3 +1,4 @@
+import { buildProductAddress } from "@/utils/db/product-deletions";
 import { REPORT_TYPES, ReportType } from "@/utils/nostr/nostr-helper-functions";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import { NostrEvent } from "@/utils/types/types";
@@ -24,6 +25,8 @@ export interface ReportSummary {
   reporterPubkey: string;
   targetKind: ReportTargetKind;
   targetId: string;
+  // The reported listing's address, which stays the same when it is edited.
+  targetAddress?: string;
   reportType: ReportType;
   isOwnReport: boolean;
   isTrustedReport: boolean;
@@ -91,6 +94,17 @@ export function getReportModerationLabel(
   return "";
 }
 
+/**
+ * The address a listing report refers to. Flash sale notes have none: they are
+ * plain notes that all share the "zapsnag" d value.
+ */
+export function getListingReportAddress(
+  product: Pick<ProductData, "pubkey" | "d"> | undefined
+): string | undefined {
+  if (!product?.d || product.d === "zapsnag") return undefined;
+  return buildProductAddress(product.pubkey, product.d);
+}
+
 export function getDirectFollowPubkeys(
   followList: string[],
   firstDegreeFollowsLength: number
@@ -115,6 +129,10 @@ export function summarizeReportEvents({
     const isOwnReport = Boolean(userPubkey && event.pubkey === userPubkey);
     const isTrustedReport = trustedReporterSet.has(event.pubkey);
 
+    const listingAddress = event.tags?.find(
+      (tag) => tag[0] === "a" && tag[1]?.startsWith("30402:")
+    )?.[1];
+
     return (event.tags || []).flatMap((tag): ReportSummary[] => {
       const reportType = tag[2];
       if (
@@ -131,6 +149,9 @@ export function summarizeReportEvents({
           reporterPubkey: event.pubkey,
           targetKind: tag[0] === "e" ? "listing" : "profile",
           targetId: tag[1],
+          ...(tag[0] === "e" && listingAddress
+            ? { targetAddress: listingAddress }
+            : {}),
           reportType,
           isOwnReport,
           isTrustedReport,
@@ -144,9 +165,12 @@ export function getListingReportSignal(
   product: ProductData,
   summaries: ReportSummary[]
 ): ReportModerationSignal {
+  const address = getListingReportAddress(product);
   const listingSummaries = summaries.filter(
     (summary) =>
-      summary.targetKind === "listing" && summary.targetId === product.id
+      summary.targetKind === "listing" &&
+      (summary.targetId === product.id ||
+        (address !== undefined && summary.targetAddress === address))
   );
 
   return buildSignal(listingSummaries);

@@ -70,6 +70,37 @@ describe("getListingSlug", () => {
     expect(getListingSlug(productB, all)).toBe("Handmade-Mug-bbbbbbbb");
   });
 
+  it("returns each listing id when one seller has two listings with the same title", () => {
+    const sizeS: ListingSlugCandidate = {
+      id: "prod-s",
+      title: "T-Shirt",
+      pubkey: PUBKEY_A,
+    };
+    const sizeL: ListingSlugCandidate = {
+      id: "prod-l",
+      title: "T-Shirt",
+      pubkey: PUBKEY_A,
+    };
+    const other: ListingSlugCandidate = {
+      id: "prod-b",
+      title: "T-Shirt",
+      pubkey: PUBKEY_B,
+    };
+    const all = [sizeS, sizeL, other];
+
+    expect(getListingSlug(sizeS, all)).toBe("prod-s");
+    expect(getListingSlug(sizeL, all)).toBe("prod-l");
+    // Another seller with the same title keeps the pubkey-suffixed slug.
+    expect(getListingSlug(other, all)).toBe("T-Shirt-bbbbbbbb");
+    // Each slug leads back to its own listing.
+    for (const listing of all) {
+      const slug = getListingSlug(listing, all);
+      const found =
+        findListingBySlug(slug, all) ?? all.find((p) => p.id === slug);
+      expect(found?.id).toBe(listing.id);
+    }
+  });
+
   it("returns product.id when the title produces an empty slug", () => {
     const product: ListingSlugCandidate = {
       id: "prod-a",

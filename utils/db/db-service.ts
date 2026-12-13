@@ -6,6 +6,8 @@ import { NostrEvent } from "../types/types";
 import { selectPreferredReplaceableEvent } from "../nostr/replaceable-events";
 import { getConfiguredArbiterNostrPubkey } from "../nostr/arbiter-pubkey";
 import { findListingBySlug } from "../url-slugs";
+import { normalizeDiscountCode } from "../discount-code";
+import { getOrderStatusPriority } from "../orders/order-status-rules";
 import {
   PRODUCT_KIND,
   buildProductAddress,
@@ -1335,7 +1337,8 @@ export async function fetchCachedEvents(
     offset?: number;
     since?: number;
     until?: number;
-  }
+  },
+  opts?: DbFetchOptions
 ): Promise<NostrEvent[]> {
   const table = getTableForKind(kind);
   if (!table) return [];
@@ -1381,6 +1384,9 @@ export async function fetchCachedEvents(
     return result.rows.map(mapCachedEventRow);
   } catch (error) {
     console.error("Failed to fetch cached events:", error);
+    if (opts?.rethrow) {
+      throw new DatabaseUnavailableError("Failed to fetch cached events");
+    }
     return [];
   } finally {
     if (client) {
@@ -1824,13 +1830,7 @@ export async function fetchAllMessagesFromDb(
     const result = await client.query(query, params);
 
     return result.rows.map((row) => ({
-      id: row.id,
-      pubkey: row.pubkey,
-      created_at: row.created_at,
-      kind: row.kind,
-      tags: row.tags,
-      content: row.content,
-      sig: row.sig,
+      ...mapCachedEventRow(row),
       is_read: row.is_read,
     }));
   } catch (error) {
@@ -3074,6 +3074,43 @@ export async function getOrderStatuses(
   }
 }
 
+// The furthest status on any message of the order. Each side's status write
+// only reaches the messages it sent or received, so the newest message can
+// still show a status the other side has already moved past (e.g. a seller's
+// "confirmed" after the buyer canceled on their own message). Errors are
+// thrown so callers guarding a status change fail closed.
+export async function getHighestOrderStatus(
+  orderId: string
+): Promise<string | undefined> {
+  const dbPool = getDbPool();
+  let client;
+
+  try {
+    client = await dbPool.connect();
+    const result = await client.query(
+      `SELECT DISTINCT order_status
+       FROM message_events
+       WHERE order_id = $1 AND order_status IS NOT NULL`,
+      [orderId]
+    );
+
+    let highest: string | undefined;
+    for (const row of result.rows) {
+      if (
+        getOrderStatusPriority(row.order_status) >
+        getOrderStatusPriority(highest)
+      ) {
+        highest = row.order_status;
+      }
+    }
+    return highest;
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+}
+
 // Reviewers of the listing `30402:<merchantPubkey>:<d>` whose purchase of it
 // rests only on records the reviewer cannot write:
 // - the reviewer has a cached review of this listing (so nobody can ask about
@@ -3298,18 +3335,40 @@ export async function addDiscountCode(
   const dbPool = getDbPool();
   let client;
 
+  const normalizedCode = normalizeDiscountCode(code);
+
   try {
     client = await dbPool.connect();
+    await client.query("BEGIN");
+    // Codes saved before normalization may be in another case; replace them
+    // so the seller does not end up with two spellings of the same code.
+    await client.query(
+      `DELETE FROM discount_codes WHERE UPPER(code) = $1 AND pubkey = $2 AND code <> $1`,
+      [normalizedCode, pubkey]
+    );
     const query = {
       text: `INSERT INTO discount_codes (code, pubkey, discount_percentage, expiration)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (code, pubkey) DO UPDATE SET
                discount_percentage = EXCLUDED.discount_percentage,
                expiration = EXCLUDED.expiration`,
-      values: [code, pubkey, discountPercentage, expiration ?? null] as any[],
+      values: [
+        normalizedCode,
+        pubkey,
+        discountPercentage,
+        expiration ?? null,
+      ] as any[],
     };
     await client.query(query);
+    await client.query("COMMIT");
   } catch (error) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Failed to rollback transaction:", rollbackError);
+      }
+    }
     console.error("Failed to add discount code:", error);
     throw error;
   } finally {
@@ -3363,8 +3422,11 @@ export async function validateDiscountCode(
   try {
     client = await dbPool.connect();
     const result = await client.query(
-      `SELECT discount_percentage, expiration FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code, pubkey]
+      // UPPER(code) also matches codes saved in lower case before normalization.
+      `SELECT discount_percentage, expiration FROM discount_codes
+       WHERE UPPER(code) = $1 AND pubkey = $2
+       ORDER BY (code = $1) DESC LIMIT 1`,
+      [normalizeDiscountCode(code), pubkey]
     );
 
     if (result.rows.length === 0) {
@@ -3403,8 +3465,8 @@ export async function deleteDiscountCode(
   try {
     client = await dbPool.connect();
     await client.query(
-      `DELETE FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code, pubkey]
+      `DELETE FROM discount_codes WHERE UPPER(code) = $1 AND pubkey = $2`,
+      [normalizeDiscountCode(code), pubkey]
     );
   } catch (error) {
     console.error("Failed to delete discount code:", error);
@@ -3781,6 +3843,47 @@ export async function fetchCommunityByPubkeyAndIdentifier(
   } catch (error) {
     console.error("Failed to fetch community by pubkey and identifier:", error);
     return null;
+  } finally {
+    if (client) client.release();
+  }
+}
+
+// Counts and newest times for /api/mcp/status, computed in the database
+// instead of loading every profile and review. Shops are kind 30019 profiles;
+// the newest profile time covers every profile kind.
+export async function fetchMcpStatusCountsFromDb(): Promise<{
+  shopProfiles: number;
+  latestProfileCreatedAt: number;
+  reviews: number;
+  latestReviewCreatedAt: number;
+}> {
+  const dbPool = getDbPool();
+  let client;
+
+  try {
+    client = await dbPool.connect();
+    const result = await client.query(
+      `SELECT
+         (SELECT COUNT(*) FROM profile_events WHERE kind = 30019) AS shop_profiles,
+         (SELECT MAX(created_at) FROM profile_events) AS latest_profile,
+         (SELECT COUNT(*) FROM review_events WHERE kind = 31555) AS reviews,
+         (SELECT MAX(created_at) FROM review_events WHERE kind = 31555) AS latest_review`
+    );
+    const row = result.rows[0];
+    return {
+      shopProfiles: Number(row.shop_profiles),
+      latestProfileCreatedAt: Number(row.latest_profile ?? 0),
+      reviews: Number(row.reviews),
+      latestReviewCreatedAt: Number(row.latest_review ?? 0),
+    };
+  } catch (error) {
+    console.error("Failed to fetch MCP status counts from database:", error);
+    return {
+      shopProfiles: 0,
+      latestProfileCreatedAt: 0,
+      reviews: 0,
+      latestReviewCreatedAt: 0,
+    };
   } finally {
     if (client) client.release();
   }

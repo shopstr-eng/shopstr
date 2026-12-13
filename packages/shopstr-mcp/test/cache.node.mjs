@@ -70,3 +70,22 @@ test("evicts oldest entry when maxEntries is exceeded", () => {
     name: "Third",
   });
 });
+
+test("a refreshed entry counts as newest when choosing what to evict", () => {
+  let now = 1_000;
+  const cache = new MemoryCache(5_000, 2, () => now);
+  const a = { pubkey: "a".repeat(64), kind: 0 };
+  const b = { pubkey: "b".repeat(64), kind: 0 };
+  const c = { pubkey: "c".repeat(64), kind: 0 };
+
+  cache.set(a, { name: "First" });
+  now = 2_000;
+  cache.set(b, { name: "Second" });
+  now = 3_000;
+  cache.set(a, { name: "First, refreshed" });
+  cache.set(c, { name: "Third" });
+
+  assert.deepEqual(cache.get(a)?.value, { name: "First, refreshed" });
+  assert.equal(cache.get(b), undefined);
+  assert.deepEqual(cache.get(c)?.value, { name: "Third" });
+});

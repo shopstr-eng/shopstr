@@ -152,7 +152,13 @@ export default async function handler(
             orderId,
           });
         }
-        if (payment.claim_age_seconds < MINT_CLAIM_TIMEOUT_SECONDS) {
+        // A negative age indicates DB clock skew backwards during a fresh
+        // claim, so treat it as active until the timeout window elapses.
+        const hasActiveClaim =
+          typeof payment.claim_age_seconds === "number" &&
+          Number.isFinite(payment.claim_age_seconds) &&
+          payment.claim_age_seconds < MINT_CLAIM_TIMEOUT_SECONDS;
+        if (hasActiveClaim) {
           return res.status(200).json({
             success: true,
             status: "processing",

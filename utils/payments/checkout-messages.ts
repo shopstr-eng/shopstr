@@ -197,7 +197,7 @@ export interface ShippingAddressInput {
   address: string;
   unitNo?: string;
   city: string;
-  postalCode: string;
+  postalCode?: string;
   state: string;
   country: string;
 }
@@ -215,16 +215,26 @@ export function buildShipProductMessage(
   const unitSuffix = addr.unitNo ? ` ${addr.unitNo}` : "";
   return (
     `Please ship the product${productDetails} to ${addr.name} at ${addr.address}${unitSuffix}, ` +
-    `${addr.city}, ${addr.state}, ${addr.postalCode}, ${addr.country}.`
+    `${[addr.city, addr.state, addr.postalCode?.trim(), addr.country]
+      .filter(Boolean)
+      .join(", ")}.`
   );
 }
 
 /** Builds the `address` Nostr tag attached to order messages. Same field
  * order as `buildShipProductMessage` above. */
 export function buildShippingAddressTag(addr: ShippingAddressInput): string {
-  return addr.unitNo
-    ? `${addr.name}, ${addr.address}, ${addr.unitNo}, ${addr.city}, ${addr.state}, ${addr.postalCode}, ${addr.country}`
-    : `${addr.name}, ${addr.address}, ${addr.city}, ${addr.state}, ${addr.postalCode}, ${addr.country}`;
+  return [
+    addr.name,
+    addr.address,
+    addr.unitNo,
+    addr.city,
+    addr.state,
+    addr.postalCode?.trim(),
+    addr.country,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 /** Buyer-facing receipt for a delayed Lightning payout whose pending record

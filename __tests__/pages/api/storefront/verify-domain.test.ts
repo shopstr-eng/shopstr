@@ -13,6 +13,7 @@ import {
 const queryMock = jest.fn();
 const mockResolveCname = jest.fn();
 const mockResolve4 = jest.fn();
+const mockResolveTxt = jest.fn();
 
 jest.mock("@/utils/db/db-service", () => ({
   getDbPool: () => ({ query: (...args: unknown[]) => queryMock(...args) }),
@@ -20,6 +21,7 @@ jest.mock("@/utils/db/db-service", () => ({
 jest.mock("dns", () => ({
   resolveCname: (...args: unknown[]) => mockResolveCname(...args),
   resolve4: (...args: unknown[]) => mockResolve4(...args),
+  resolveTxt: (...args: unknown[]) => mockResolveTxt(...args),
 }));
 
 import handler from "@/pages/api/storefront/verify-domain";
@@ -43,13 +45,30 @@ function createResponse() {
   };
 }
 
+type TxtRecords = (pubkey: string) => string[][];
+
+// The ownership record a signer publishes for their own pubkey.
+const ownRecord: TxtRecords = (pubkey) => [[`shopstr-verify=${pubkey}`]];
+
 async function verify(
-  options: { signed?: boolean; body?: Record<string, unknown> } = {}
+  options: {
+    signed?: boolean;
+    body?: Record<string, unknown>;
+    txt?: TxtRecords;
+  } = {}
 ) {
-  const { signed = true, body = {} } = options;
+  const { signed = true, body = {}, txt } = options;
   const sk = generateSecretKey();
   const pubkey = getPublicKey(sk);
   const headers: Record<string, string> = {};
+  if (txt) {
+    mockResolveTxt.mockImplementation(
+      (host: string, cb: (err: Error | null, records?: string[][]) => void) =>
+        host === "_shopstr-verify.shop.example.com"
+          ? cb(null, txt(pubkey))
+          : cb(new Error("ENODATA"))
+    );
+  }
 
   if (signed) {
     const signedEvent = finalizeEvent(
@@ -75,6 +94,7 @@ describe("/api/storefront/verify-domain", () => {
     queryMock.mockReset();
     mockResolveCname.mockReset();
     mockResolve4.mockReset();
+    mockResolveTxt.mockReset();
     __resetRateLimitBuckets();
     queryMock.mockResolvedValue({ rows: [{ domain: "shop.example.com" }] });
     mockResolveCname.mockImplementation(
@@ -85,15 +105,19 @@ describe("/api/storefront/verify-domain", () => {
       (_d: string, cb: (err: Error | null, addresses?: string[]) => void) =>
         cb(new Error("ENOTFOUND"))
     );
+    mockResolveTxt.mockImplementation(
+      (_d: string, cb: (err: Error | null, records?: string[][]) => void) =>
+        cb(new Error("ENODATA"))
+    );
   });
 
-  it("marks the domain verified when the CNAME points at Shopstr", async () => {
+  it("marks the domain verified with a Shopstr CNAME and the ownership record", async () => {
     mockResolveCname.mockImplementationOnce(
       (_d: string, cb: (err: Error | null, records?: string[]) => void) =>
         cb(null, ["edge.shopstr.market"])
     );
 
-    const { res, pubkey } = await verify();
+    const { res, pubkey } = await verify({ txt: ownRecord });
 
     expect(res.jsonBody).toMatchObject({
       domain: "shop.example.com",
@@ -123,9 +147,37 @@ describe("/api/storefront/verify-domain", () => {
         cb(null, ["34.111.179.208"])
     );
 
-    const { res } = await verify();
+    const { res } = await verify({ txt: ownRecord });
 
     expect((res.jsonBody as { verified: boolean }).verified).toBe(true);
+  });
+
+  it.each<[string, TxtRecords | undefined]>([
+    ["no ownership record", undefined],
+    [
+      "an ownership record for another pubkey",
+      () => [[`shopstr-verify=${"b".repeat(64)}`]],
+    ],
+  ])("does not verify a Shopstr CNAME with %s", async (_, txt) => {
+    mockResolveCname.mockImplementationOnce(
+      (_d: string, cb: (err: Error | null, records?: string[]) => void) =>
+        cb(null, ["shopstr.market"])
+    );
+
+    const { res } = await verify({ txt });
+
+    expect(res.jsonBody).toMatchObject({
+      verified: false,
+      message: expect.stringContaining("_shopstr-verify.shop.example.com"),
+    });
+    expect(queryMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not verify an ownership record alone, without DNS pointing at Shopstr", async () => {
+    const { res } = await verify({ txt: ownRecord });
+
+    expect((res.jsonBody as { verified: boolean }).verified).toBe(false);
+    expect(queryMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not verify when DNS is not set up", async () => {
@@ -159,6 +211,7 @@ describe("/api/storefront/verify-domain", () => {
 
     const { res, pubkey } = await verify({
       body: { pubkey: "spoofed-body-pubkey" },
+      txt: ownRecord,
     });
 
     expect(res.statusCode).toBe(200);

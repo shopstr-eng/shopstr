@@ -42,6 +42,10 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
         : cleanContent
       : "Flash Sale Item";
 
+  const quantity = Number(
+    event.tags.find(([name]) => name === "quantity")?.[1]
+  );
+
   return {
     id: event.id,
     pubkey: event.pubkey,
@@ -56,6 +60,7 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
     priceStatus: "known",
     currency: currency,
     totalCost: price,
+    ...(Number.isSafeInteger(quantity) && quantity > 0 && { quantity }),
     shippingType: "Free",
     d: "zapsnag",
     status: "active",

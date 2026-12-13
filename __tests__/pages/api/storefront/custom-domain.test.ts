@@ -74,7 +74,14 @@ describe("/api/storefront/custom-domain POST", () => {
     expect(res.jsonBody).toMatchObject({
       domain: "shop.example.com",
       verified: false,
-      instructions: { host: "shop.example.com" },
+      instructions: {
+        host: "shop.example.com",
+        txt: {
+          type: "TXT",
+          host: "_shopstr-verify.shop.example.com",
+          value: `shopstr-verify=${pubkey}`,
+        },
+      },
     });
     expect(queryMock).toHaveBeenCalledWith(
       expect.stringContaining("INSERT INTO custom_domains"),

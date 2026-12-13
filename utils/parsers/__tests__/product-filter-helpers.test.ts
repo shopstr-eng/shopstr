@@ -240,6 +240,39 @@ describe("product-filter-helpers", () => {
       expect(productSatisfiesSearchFilter(mockProduct, "25")).toBe(true);
     });
 
+    // parseFloat read "3d printer" as 3, matching every listing priced 3.
+    it.each(["3d printer", "3 pack", "3x", "3.5mm cable"])(
+      "does not treat the text query %s as a price",
+      (query) => {
+        const listing = {
+          ...mockProduct,
+          price: query.startsWith("3.5") ? 3.5 : 3,
+        };
+        expect(productSatisfiesSearchFilter(listing, query)).toBe(false);
+      }
+    );
+
+    it.each(["25", "25.00", " 25 ", "25 usd", "25 USD", "25USD"])(
+      "matches the price for %s",
+      (query) => {
+        expect(productSatisfiesSearchFilter(mockProduct, query)).toBe(true);
+      }
+    );
+
+    it.each([
+      ["25 sats", "SAT"],
+      ["25 sat", "sats"],
+      ["25 SATS", "sats"],
+    ])("matches %s against a listing priced in %s", (query, currency) => {
+      expect(
+        productSatisfiesSearchFilter({ ...mockProduct, currency }, query)
+      ).toBe(true);
+    });
+
+    it("does not match a price given in another currency", () => {
+      expect(productSatisfiesSearchFilter(mockProduct, "25 eur")).toBe(false);
+    });
+
     it("should return false if price is not an exact match", () => {
       expect(productSatisfiesSearchFilter(mockProduct, "25.0001")).toBe(false);
       expect(productSatisfiesSearchFilter(mockProduct, "24.9999")).toBe(false);

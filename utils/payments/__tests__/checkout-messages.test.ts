@@ -261,6 +261,22 @@ describe("buildShipProductMessage / buildShippingAddressTag", () => {
       "Ada Lovelace, 123 Main St, Apt 4, Metropolis, NY, 12345, USA"
     );
   });
+
+  it("omits a blank postcode from both the seller message and the address tag", () => {
+    const address = {
+      ...addrWithUnit,
+      city: "Dubai",
+      state: "Dubai",
+      postalCode: "  ",
+      country: "United Arab Emirates",
+    };
+    expect(buildShipProductMessage("", address)).toBe(
+      "Please ship the product to Ada Lovelace at 123 Main St Apt 4, Dubai, Dubai, United Arab Emirates."
+    );
+    expect(buildShippingAddressTag(address)).toBe(
+      "Ada Lovelace, 123 Main St, Apt 4, Dubai, Dubai, United Arab Emirates"
+    );
+  });
 });
 
 describe("buildOrderProcessedReceiptMessage", () => {

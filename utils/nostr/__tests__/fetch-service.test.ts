@@ -1,5 +1,13 @@
 import { NostrEvent, NostrManager } from "../nostr-manager";
-import { finalizeEvent, generateSecretKey, matchFilters } from "nostr-tools";
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getEventHash,
+  getPublicKey,
+  matchFilters,
+  nip44,
+} from "nostr-tools";
+import type { NostrSigner } from "../signers/nostr-signer";
 import {
   buildNip50ProductSearchFilters,
   DEFAULT_NIP50_SEARCH_RELAYS,
@@ -4479,6 +4487,10 @@ describe("fetchAllPosts", () => {
 });
 
 describe("fetchGiftWrappedChatsAndMessages", () => {
+  const mockMessageRelays = (events: NostrEvent[] = [], complete = true) => ({
+    fetchWithStatus: jest.fn().mockResolvedValue({ events, complete }),
+  });
+
   beforeEach(() => {
     jest.resetModules();
     jest.clearAllMocks();
@@ -4496,9 +4508,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
 
     global.fetch = jest.fn() as typeof global.fetch;
     const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
-    const nostr = {
-      fetch: jest.fn().mockResolvedValue([]),
-    } as any;
+    const nostr = mockMessageRelays() as any;
     const editChatContext = jest.fn();
 
     const { profileSetFromChats } = await fetchGiftWrappedChatsAndMessages(
@@ -4510,7 +4520,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
     );
 
     expect(global.fetch).not.toHaveBeenCalled();
-    expect(nostr.fetch).toHaveBeenCalledWith(
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
       [{ kinds: [1059], "#p": ["user-pubkey"] }],
       {},
       ["wss://relay.example"]
@@ -4530,7 +4540,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       await import("../fetch-service");
 
     global.fetch = jest.fn() as typeof global.fetch;
-    const nostr = { fetch: jest.fn() };
+    const nostr = { fetchWithStatus: jest.fn() };
     const editChatContext = jest.fn();
 
     const result = await fetchGiftWrappedChatsAndMessages(
@@ -4543,7 +4553,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
 
     expect(result.profileSetFromChats).toEqual(new Set());
     expect(editChatContext).toHaveBeenCalledWith(new Map(), false);
-    expect(nostr.fetch).not.toHaveBeenCalled();
+    expect(nostr.fetchWithStatus).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
@@ -4570,7 +4580,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+    const nostr = mockMessageRelays();
     const signer = {
       sign: jest.fn().mockResolvedValue(signedProof),
       decrypt: jest.fn(),
@@ -4621,7 +4631,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -4679,7 +4689,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -4750,7 +4760,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -4837,17 +4847,13 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = {
-      fetch: jest
-        .fn()
-        .mockResolvedValue([
-          wrapEvent("garbage", "not-nip44"),
-          wrapEvent("forged", "forged-seal"),
-          wrapEvent("wrong-kind", "wrong-kind-seal"),
-          wrapEvent("not-json", "not-json-seal"),
-          wrapEvent("legit", "legit-seal"),
-        ]),
-    };
+    const nostr = mockMessageRelays([
+      wrapEvent("garbage", "not-nip44"),
+      wrapEvent("forged", "forged-seal"),
+      wrapEvent("wrong-kind", "wrong-kind-seal"),
+      wrapEvent("not-json", "not-json-seal"),
+      wrapEvent("legit", "legit-seal"),
+    ]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -4928,9 +4934,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = {
-      fetch: jest.fn().mockResolvedValue([allowed.wrap, blocked.wrap]),
-    };
+    const nostr = mockMessageRelays([allowed.wrap, blocked.wrap]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5004,7 +5008,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5076,7 +5080,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5160,7 +5164,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [dbMessage],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5224,9 +5228,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = {
-      fetch: jest.fn().mockResolvedValue([validEvent, invalidEvent]),
-    };
+    const nostr = mockMessageRelays([validEvent, invalidEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5269,7 +5271,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       statusText: "Unauthorized",
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+    const nostr = mockMessageRelays();
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5311,7 +5313,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       sign: jest.fn().mockRejectedValue(dbError),
       decrypt: jest.fn(),
     };
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+    const nostr = mockMessageRelays() as any;
     const consoleErrorSpy = jest
       .spyOn(console, "error")
       .mockImplementation(() => {});
@@ -5384,7 +5386,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrap1, wrap2]) };
+    const nostr = mockMessageRelays([wrap1, wrap2]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5452,7 +5454,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5544,11 +5546,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = {
-      fetch: jest
-        .fn()
-        .mockResolvedValue([makeWrap("w1", 200), makeWrap("w2", 100)]),
-    };
+    const nostr = mockMessageRelays([makeWrap("w1", 200), makeWrap("w2", 100)]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5623,7 +5621,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       ok: true,
       json: async () => [],
     }) as typeof global.fetch;
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5661,7 +5659,216 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
     consoleErrorSpy.mockRestore();
   });
 
-  it("rejects when nostr.fetch throws during the relay message fetch (line 1084)", async () => {
+  describe("cached order receipts", () => {
+    const buyerKey = generateSecretKey();
+    const sellerKey = generateSecretKey();
+    const buyer = getPublicKey(buyerKey);
+    const seller = getPublicKey(sellerKey);
+    const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
+    const signer = {
+      sign: async (event: Parameters<NostrSigner["sign"]>[0]) =>
+        finalizeEvent(event, buyerKey),
+      decrypt: jest.fn(async (pubkey: string, content: string) =>
+        nip44.decrypt(content, nip44.getConversationKey(buyerKey, pubkey))
+      ),
+    };
+
+    beforeEach(() => {
+      jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
+    });
+
+    async function receipt(
+      content: string,
+      createdAt: number,
+      recipient = buyer
+    ) {
+      const { createGiftWrapEvent } = await import("../gift-wrap");
+      const rumor = {
+        kind: 14,
+        pubkey: seller,
+        created_at: createdAt,
+        content,
+        tags: [
+          ["p", recipient],
+          ["subject", "order-receipt"],
+          ["order", "7f0c1a52-3d4e-4b6f-8a9b-0c1d2e3f4a5b"],
+          ["b", recipient],
+          ["type", "4"],
+          ["amount", "2000"],
+          ["status", "confirmed"],
+          ["item", `30402:${seller}:listing-1`, "1"],
+        ],
+      };
+      return createGiftWrapEvent(
+        JSON.stringify({ ...rumor, id: getEventHash(rumor) }),
+        recipient,
+        { randomPrivKey: sellerKey }
+      );
+    }
+
+    async function loadInbox(
+      nostr: ReturnType<typeof mockMessageRelays>,
+      cache: unknown[],
+      cacheAvailable = true
+    ) {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: cacheAvailable,
+        status: cacheAvailable ? 200 : 503,
+        json: async () => JSON.parse(JSON.stringify(cache)),
+      }) as typeof global.fetch;
+
+      const { fetchGiftWrappedChatsAndMessages } =
+        await import("../fetch-service");
+      const editChatContext = jest.fn();
+      const { profileSetFromChats } = await fetchGiftWrappedChatsAndMessages(
+        nostr as unknown as NostrManager,
+        signer as unknown as NostrSigner,
+        ["wss://relay.example"],
+        editChatContext,
+        buyer
+      );
+      expect(editChatContext).toHaveBeenCalledTimes(1);
+      const [chats, isLoading] = editChatContext.mock.calls[0]!;
+      expect(isLoading).toBe(false);
+      return {
+        messages: chats.get(seller),
+        profileSetFromChats,
+        cacheEventsToDatabase,
+      };
+    }
+
+    it.each(["incomplete", "failed"])(
+      "recovers a cached receipt after a %s relay sync",
+      async (sync) => {
+        const cached = await receipt("Order paid", 100);
+        const nostr = mockMessageRelays([], false);
+        if (sync === "failed") {
+          nostr.fetchWithStatus.mockRejectedValueOnce(
+            new Error("Relay disconnected")
+          );
+        }
+
+        const { messages, profileSetFromChats, cacheEventsToDatabase } =
+          await loadInbox(nostr, [{ ...cached, is_read: true }]);
+
+        expect(messages).toEqual([
+          expect.objectContaining({
+            content: "Order paid",
+            wrappedEventId: cached.id,
+            read: true,
+          }),
+        ]);
+        expect(profileSetFromChats).toEqual(new Set([seller]));
+        expect(cacheEventsToDatabase).not.toHaveBeenCalled();
+      }
+    );
+
+    it("combines partial relay results with cached receipts in message order", async () => {
+      const cached = await receipt("First", 100);
+      const fresh = await receipt("Second", 200);
+
+      const { messages, cacheEventsToDatabase } = await loadInbox(
+        mockMessageRelays([fresh], false),
+        [
+          { ...fresh, is_read: true },
+          { ...cached, is_read: false },
+        ]
+      );
+
+      expect(messages).toEqual([
+        expect.objectContaining({
+          content: "First",
+          wrappedEventId: cached.id,
+          read: false,
+        }),
+        expect.objectContaining({
+          content: "Second",
+          wrappedEventId: fresh.id,
+          read: true,
+        }),
+      ]);
+      expect(cacheEventsToDatabase).toHaveBeenCalledWith([fresh]);
+    });
+
+    it("does not restore a cache-only receipt after a complete relay sync", async () => {
+      const cached = await receipt("Cached receipt", 100);
+
+      const { messages } = await loadInbox(mockMessageRelays(), [cached]);
+
+      expect(messages).toBeUndefined();
+      expect(signer.decrypt).not.toHaveBeenCalled();
+    });
+
+    it("keeps relay receipts when the cache is unavailable", async () => {
+      const fresh = await receipt("Relay receipt", 100);
+      const log = jest.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { messages } = await loadInbox(
+          mockMessageRelays([fresh]),
+          [],
+          false
+        );
+        expect(messages).toEqual([
+          expect.objectContaining({
+            content: "Relay receipt",
+            wrappedEventId: fresh.id,
+          }),
+        ]);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it("skips expired, invalid and other accounts' cached wraps", async () => {
+      const valid = await receipt("Valid receipt", 100);
+      const otherAccount = await receipt(
+        "Another receipt",
+        200,
+        getPublicKey(generateSecretKey())
+      );
+      const expired = finalizeEvent(
+        {
+          kind: 1059,
+          created_at: 100,
+          tags: [
+            ["p", buyer],
+            ["expiration", "101"],
+          ],
+          content: "expired",
+        },
+        generateSecretKey()
+      );
+      const unreadable = finalizeEvent(
+        {
+          kind: 1059,
+          created_at: 100,
+          tags: [["p", buyer]],
+          content: "not encrypted",
+        },
+        generateSecretKey()
+      );
+
+      const { messages } = await loadInbox(mockMessageRelays([], false), [
+        null,
+        expired,
+        { ...valid, id: "0".repeat(64) },
+        otherAccount,
+        unreadable,
+        valid,
+      ]);
+
+      expect(messages).toEqual([
+        expect.objectContaining({ wrappedEventId: valid.id }),
+      ]);
+      expect(signer.decrypt).toHaveBeenCalledTimes(3);
+      expect(signer.decrypt).toHaveBeenCalledWith(
+        unreadable.pubkey,
+        unreadable.content
+      );
+    });
+  });
+
+  it("reports a relay error when the cache has no messages", async () => {
     jest.doMock("@/utils/db/db-client", () => ({
       cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
     }));
@@ -5686,7 +5893,9 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       ok: true,
       json: async () => [],
     }) as typeof global.fetch;
-    const nostr = { fetch: jest.fn().mockRejectedValue(fetchError) } as any;
+    const nostr = {
+      fetchWithStatus: jest.fn().mockRejectedValue(fetchError),
+    } as any;
 
     await expect(
       fetchGiftWrappedChatsAndMessages(
@@ -5907,6 +6116,145 @@ describe("fetchCashuWallet", () => {
   beforeEach(() => {
     jest.resetModules();
     jest.clearAllMocks();
+  });
+
+  describe("active mint", () => {
+    const mintA = "https://mint-a.example";
+    const mintB = "https://mint-b.example";
+    const proofMint = "https://proof-mint.example";
+    const userPubkey = "a".repeat(64);
+    const config = (id: string, created_at: number, mints: string[]) =>
+      makeBaseEvent({
+        id,
+        kind: 17375,
+        pubkey: userPubkey,
+        created_at,
+        content: JSON.stringify([
+          ["privkey", "11".repeat(32)],
+          ...mints.map((mint) => ["mint", mint]),
+        ]),
+      });
+    const older = config("b".repeat(64), 100, [mintA, mintB]);
+    const newer = config("a".repeat(64), 200, [mintB, mintA]);
+    const proof = { id: "proof-keyset", secret: "proof-secret", amount: 1 };
+    const proofEvent = makeBaseEvent({
+      id: "c".repeat(64),
+      kind: 7375,
+      pubkey: userPubkey,
+      created_at: 300,
+      content: JSON.stringify({ mint: proofMint, proofs: [proof] }),
+    });
+
+    it.each([
+      {
+        name: "uses the newer relay config over the cache",
+        cached: [older],
+        relayed: [newer],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "uses the newer cached config over the relay",
+        cached: [newer],
+        relayed: [older],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "uses the lower event ID when config timestamps match",
+        cached: [{ ...older, created_at: newer.created_at }],
+        relayed: [newer],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "keeps a newer cached token and its mint without making it active",
+        cached: [proofEvent, newer],
+        relayed: [],
+        expectedMints: [mintB, mintA, proofMint],
+        expectedProofs: [proof],
+      },
+      {
+        name: "uses the config with mints when a newer config lists none",
+        cached: [older],
+        relayed: [newer, config("d".repeat(64), 300, [])],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "publishes the preferred mint first when creating a wallet identity",
+        cached: [proofEvent],
+        relayed: [{ ...newer, content: JSON.stringify([["mint", mintB]]) }],
+        expectedMints: [mintB, proofMint],
+        expectedProofs: [proof],
+        publishesConfig: true,
+      },
+    ])(
+      "$name",
+      async ({
+        cached,
+        relayed,
+        expectedMints,
+        expectedProofs = [],
+        publishesConfig = false,
+      }) => {
+        const publishWalletEvent = jest.fn().mockResolvedValue(undefined);
+        jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+          getLocalStorageData: jest.fn(() => ({ tokens: [] })),
+          publishWalletEvent,
+        }));
+        jest.doMock("@cashu/cashu-ts", () => ({
+          Mint: jest.fn(),
+          Wallet: jest.fn(() => ({
+            loadMint: jest.fn().mockResolvedValue(undefined),
+            checkProofsStates: jest.fn().mockResolvedValue([]),
+          })),
+          hashToCurve: jest.fn(() => ({ toHex: () => "proof-y" })),
+        }));
+
+        const { fetchCashuWallet } = await import("../fetch-service");
+        global.fetch = jest
+          .fn()
+          .mockResolvedValue(makeDbPayload(cached)) as typeof global.fetch;
+        const nostr = {
+          fetch: jest
+            .fn()
+            .mockResolvedValueOnce(relayed)
+            .mockResolvedValueOnce([]),
+        } as unknown as NostrManager;
+        const signer: NostrSigner = {
+          connect: jest.fn(),
+          getPubKey: jest.fn().mockResolvedValue(userPubkey),
+          sign: jest.fn(),
+          encrypt: jest.fn(),
+          decrypt: jest.fn(async (_pubkey: string, content: string) => content),
+          close: jest.fn(),
+          toJSON: jest.fn(),
+        };
+        const editWalletContext = jest.fn();
+
+        const result = await fetchCashuWallet(
+          nostr,
+          signer,
+          ["wss://relay.example"],
+          editWalletContext
+        );
+
+        expect(result.cashuMints).toEqual(expectedMints);
+        expect(result.cashuProofs).toEqual(expectedProofs);
+        expect(editWalletContext).toHaveBeenLastCalledWith(
+          result.proofEvents,
+          expectedMints,
+          expectedProofs,
+          false,
+          expect.any(Object)
+        );
+        if (publishesConfig) {
+          expect(publishWalletEvent).toHaveBeenCalledWith(
+            nostr,
+            signer,
+            expect.any(Object),
+            { mints: expectedMints }
+          );
+        }
+      }
+    );
   });
 
   it("returns empty wallet state without touching relays or cache when no signer pubkey is available", async () => {

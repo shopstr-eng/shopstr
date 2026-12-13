@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 import HomeFeed from "../home-feed";
@@ -6,7 +6,6 @@ import { ShopContextInterface, ShopMapContext } from "@/utils/context/context";
 import { ShopProfile } from "@/utils/types/types";
 
 jest.mock("../marketplace", () => {
-  // eslint-disable-next-line react/display-name
   return ({ focusedPubkey }: { focusedPubkey: string }) => (
     <div data-testid="mock-marketplace">Marketplace for: {focusedPubkey}</div>
   );
@@ -129,5 +128,64 @@ describe("HomeFeed Component", () => {
     // MarketplacePage should still be rendered
     expect(screen.getByTestId("mock-marketplace")).toBeInTheDocument();
     expect(screen.getByText(`Marketplace for: ${pubkey}`)).toBeInTheDocument();
+  });
+
+  it("should hide the banner when the banner image fails to load and reset on pubkey change", async () => {
+    const pubkey1 = "valid-pubkey";
+    const pubkey2 = "second-pubkey";
+    const secondProfile: ShopProfile = {
+      ...mockShopProfile,
+      pubkey: pubkey2,
+      content: {
+        ...mockShopProfile.content,
+        ui: {
+          ...mockShopProfile.content.ui,
+          banner: "https://example.com/banner-2.jpg",
+        },
+      },
+    };
+    const shopData = new Map<string, ShopProfile>([
+      [pubkey1, mockShopProfile],
+      [pubkey2, secondProfile],
+    ]);
+    const mockContextValue = createMockContextValue(shopData);
+
+    const { rerender } = render(
+      <ShopMapContext.Provider value={mockContextValue}>
+        <HomeFeed
+          focusedPubkey={pubkey1}
+          setFocusedPubkey={mockSetFocusedPubkey}
+          selectedSection="all"
+          setSelectedSection={mockSetSelectedSection}
+        />
+      </ShopMapContext.Provider>
+    );
+
+    const bannerImage = await screen.findByAltText("Shop Banner");
+    fireEvent.error(bannerImage);
+
+    await waitFor(() => {
+      expect(screen.queryByAltText("Shop Banner")).not.toBeInTheDocument();
+    });
+
+    rerender(
+      <ShopMapContext.Provider value={mockContextValue}>
+        <HomeFeed
+          focusedPubkey={pubkey2}
+          setFocusedPubkey={mockSetFocusedPubkey}
+          selectedSection="all"
+          setSelectedSection={mockSetSelectedSection}
+        />
+      </ShopMapContext.Provider>
+    );
+
+    await waitFor(() => {
+      const nextBanner = screen.getByAltText("Shop Banner");
+      expect(nextBanner).toBeInTheDocument();
+      expect(nextBanner).toHaveAttribute(
+        "src",
+        "https://example.com/banner-2.jpg"
+      );
+    });
   });
 });

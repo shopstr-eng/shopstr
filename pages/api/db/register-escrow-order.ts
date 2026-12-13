@@ -1,13 +1,20 @@
 import type { NextApiRequest, NextApiResponse } from "next";
+import { type Event, verifyEvent } from "nostr-tools";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { verifyNip98Request } from "@/utils/nostr/nip98-auth";
-import { registerP2pkEscrowOrder } from "@/utils/db/db-service";
+import {
+  fetchAllProfilesFromDb,
+  getOrderParticipants,
+  registerP2pkEscrowOrder,
+} from "@/utils/db/db-service";
 import { hashEscrowToken } from "@/utils/cashu/escrow-order-commitment";
 import { sumProofAmounts } from "@/utils/cashu/proof-amount";
 import { decodeTokenProofs } from "@/utils/cashu/token-proofs";
 import {
   getArbiterPubkey,
+  isSellerP2pkEscrowActive,
   normalizeCashuPubkey,
+  type P2pkProfileSettings,
   parseP2PKProofSet,
   pubkeysEqual,
 } from "@/utils/cashu/p2pk-checkout";
@@ -193,6 +200,78 @@ function deriveCommitmentFromToken(
   };
 }
 
+type SellerIdentityVerification =
+  { ok: true } | { ok: false; status: 400 | 403; error: string };
+
+async function verifyEscrowSellerIdentity(params: {
+  invoiceOrderId: string;
+  buyerNostrPubkey: string;
+  sellerNostrPubkey: string;
+  sellerCashuPubkey: string;
+}): Promise<SellerIdentityVerification> {
+  const {
+    invoiceOrderId,
+    buyerNostrPubkey,
+    sellerNostrPubkey,
+    sellerCashuPubkey,
+  } = params;
+
+  const participants = await getOrderParticipants(invoiceOrderId);
+  if (
+    !participants ||
+    participants.buyerPubkey !== buyerNostrPubkey ||
+    participants.sellerPubkey !== sellerNostrPubkey
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Seller does not match the registered order participants",
+    };
+  }
+
+  const profiles = await fetchAllProfilesFromDb({
+    kind: 0,
+    pubkeys: [sellerNostrPubkey],
+  });
+  const latestProfile = profiles.find(
+    (profile) =>
+      profile.kind === 0 &&
+      profile.pubkey === sellerNostrPubkey &&
+      verifyEvent(profile as Event)
+  );
+  if (!latestProfile) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Seller escrow profile could not be verified",
+    };
+  }
+
+  let sellerP2pk: P2pkProfileSettings | undefined;
+  try {
+    const parsed = JSON.parse(latestProfile.content);
+    sellerP2pk =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as { p2pk?: P2pkProfileSettings }).p2pk
+        : undefined;
+  } catch {
+    sellerP2pk = undefined;
+  }
+
+  if (
+    !isSellerP2pkEscrowActive(sellerP2pk) ||
+    !pubkeysEqual(sellerP2pk?.pubkey, sellerCashuPubkey)
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Escrow token seller key does not match the seller profile",
+    };
+  }
+
+  return { ok: true };
+}
+
 export default async function handler(
   req: NextApiRequest,
   res: NextApiResponse
@@ -215,7 +294,25 @@ export default async function handler(
     return res.status(derivation.status).json({ error: derivation.error });
   }
 
+  if (req.body.sellerNostrPubkey === auth.pubkey) {
+    return res
+      .status(400)
+      .json({ error: "Buyer and seller must be different" });
+  }
+
   try {
+    const verification = await verifyEscrowSellerIdentity({
+      invoiceOrderId: derivation.commitment.invoiceOrderId,
+      buyerNostrPubkey: auth.pubkey,
+      sellerNostrPubkey: req.body.sellerNostrPubkey,
+      sellerCashuPubkey: derivation.commitment.sellerCashuPubkey,
+    });
+    if (!verification.ok) {
+      return res
+        .status(verification.status)
+        .json({ error: verification.error });
+    }
+
     const result = await registerP2pkEscrowOrder({
       ...derivation.commitment,
       sellerNostrPubkey: req.body.sellerNostrPubkey,

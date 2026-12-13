@@ -46,6 +46,7 @@ export function proxy(request: NextRequest) {
     if (pathname.startsWith("/api/")) {
       const allowedApiPrefixes = [
         "/api/storefront/",
+        "/api/health",
         "/api/db/fetch-products",
         "/api/db/fetch-profiles",
         "/api/db/fetch-reviews",

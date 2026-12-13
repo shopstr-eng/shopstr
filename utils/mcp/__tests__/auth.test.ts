@@ -108,32 +108,64 @@ describe("MCP auth helpers", () => {
   });
 
   describe("hashApiKey and verifyApiKey", () => {
-    it("verifies the original key against its generated hash", () => {
+    it("verifies the original key against its generated hash", async () => {
       const { key } = generateApiKey();
       const keyHash = hashApiKey(key);
 
       expect(keyHash.startsWith("pbkdf2_sha256$100000$")).toBe(true);
-      expect(verifyApiKey(key, keyHash)).toBe(true);
+      await expect(verifyApiKey(key, keyHash)).resolves.toBe(true);
     });
 
-    it("rejects a different key", () => {
+    it("rejects a different key", async () => {
       const { key } = generateApiKey();
       const otherKey = generateApiKey().key;
 
-      expect(verifyApiKey(otherKey, hashApiKey(key))).toBe(false);
+      await expect(verifyApiKey(otherKey, hashApiKey(key))).resolves.toBe(
+        false
+      );
     });
 
-    it("rejects malformed stored hashes", () => {
+    it("rejects malformed stored hashes", async () => {
       const { key } = generateApiKey();
 
-      expect(verifyApiKey(key, "bad-hash")).toBe(false);
+      await expect(verifyApiKey(key, "bad-hash")).resolves.toBe(false);
     });
 
-    it("rejects a hash with 4 parts but the wrong algorithm tag", () => {
+    it.each([
+      [
+        "no hash value",
+        "pbkdf2_sha256$100000$00112233445566778899aabbccddeeff$",
+      ],
+      [
+        "a non-numeric round count",
+        "pbkdf2_sha256$many$00112233$" + "ab".repeat(32),
+      ],
+      ["zero rounds", "pbkdf2_sha256$0$00112233$" + "ab".repeat(32)],
+    ])("rejects a stored hash with %s", async (_, storedHash) => {
+      const { key } = generateApiKey();
+
+      await expect(verifyApiKey(key, storedHash)).resolves.toBe(false);
+    });
+
+    // Each check runs 100,000 rounds; other requests must not wait for it.
+    it("lets other work run while a key is being checked", async () => {
+      const { key } = generateApiKey();
+      const keyHash = hashApiKey(key);
+      const order: string[] = [];
+
+      setTimeout(() => order.push("other work"), 0);
+      await Promise.resolve(verifyApiKey(key, keyHash)).then((ok) =>
+        order.push(`checked: ${ok}`)
+      );
+
+      expect(order).toEqual(["other work", "checked: true"]);
+    });
+
+    it("rejects a hash with 4 parts but the wrong algorithm tag", async () => {
       const { key } = generateApiKey();
       const wrongAlgoHash = hashApiKey(key).replace("pbkdf2_sha256", "bcrypt");
 
-      expect(verifyApiKey(key, wrongAlgoHash)).toBe(false);
+      await expect(verifyApiKey(key, wrongAlgoHash)).resolves.toBe(false);
     });
   });
 

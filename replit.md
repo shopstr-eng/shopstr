@@ -10,7 +10,7 @@ Preferred communication style: Simple, everyday language.
 
 ## Tech Stack
 
-- **Node**: 22.22.0 / **npm**: 10.9.4 (engines `>=22.4.0`)
+- **Node**: 22.22.0 / **npm**: 10.9.4 (engines `>=22.19.0`)
 - **Next.js**: 16.2.x (Turbopack) — `allowedDevOrigins: [process.env.REPLIT_DEV_DOMAIN]` in `next.config.mjs` is required for HMR through the Replit proxy
 - **React / React-DOM**: 19.2.x
 - **Tailwind CSS**: 4.x via `@tailwindcss/postcss`. CSS uses `@import "tailwindcss"` + `@config "../tailwind.config.ts"` in `styles/globals.css`

@@ -170,4 +170,86 @@ describe("/api/storefront/register-slug", () => {
     );
     expect(res.statusCode).toBe(200);
   });
+
+  describe("signed registration", () => {
+    const signedEvent = { pubkey: "owner-pubkey" };
+
+    beforeEach(() => {
+      extractSignedEventFromRequestMock.mockReturnValue(signedEvent);
+      verifySignedHttpRequestProofMock.mockReturnValue({
+        ok: true,
+        status: 200,
+      });
+      queryMock.mockResolvedValue({ rows: [] });
+    });
+
+    const post = async (slug: string) => {
+      const res = createResponse();
+      await handler(
+        createRequest("POST", { slug }),
+        res as unknown as NextApiResponse
+      );
+      return res;
+    };
+
+    it("checks the signed proof against the sanitized slug that gets stored", async () => {
+      await post("Owner Shop!!");
+
+      // buildStorefrontSlugCreateProof is mocked to return its input
+      expect(verifySignedHttpRequestProofMock).toHaveBeenCalledWith(
+        signedEvent,
+        { pubkey: "owner-pubkey", slug: "owner-shop" }
+      );
+    });
+
+    it("strips leading hyphens from the slug", async () => {
+      const res = await post("--coffee");
+
+      expect(res.jsonBody).toEqual({ slug: "coffee" });
+      expect(queryMock).toHaveBeenCalledWith(
+        expect.stringContaining("INSERT INTO shop_slugs"),
+        ["owner-pubkey", "coffee"]
+      );
+    });
+
+    it("returns 409 when another shop already holds the slug", async () => {
+      queryMock.mockRejectedValue(
+        Object.assign(new Error("duplicate key"), { code: "23505" })
+      );
+
+      const res = await post("coffee");
+
+      expect(res.statusCode).toBe(409);
+      expect(res.jsonBody).toEqual({
+        error: "This shop name is already taken",
+      });
+    });
+
+    it("returns 500 for other database errors", async () => {
+      const consoleErrorSpy = jest
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      queryMock.mockRejectedValue(new Error("connection lost"));
+
+      const res = await post("coffee");
+
+      expect(res.statusCode).toBe(500);
+      consoleErrorSpy.mockRestore();
+    });
+
+    it("rejects a reserved name after sanitizing it", async () => {
+      const res = await post("  WWW ");
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({ error: "This shop name is reserved" });
+      expect(queryMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects a slug that is shorter than 2 characters after sanitizing", async () => {
+      const res = await post("a!");
+
+      expect(res.statusCode).toBe(400);
+      expect(queryMock).not.toHaveBeenCalled();
+    });
+  });
 });

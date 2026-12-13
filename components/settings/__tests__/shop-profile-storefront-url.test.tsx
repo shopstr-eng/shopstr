@@ -386,10 +386,12 @@ describe("Save Shop on the Basic Info tab", () => {
         ME,
         {
           pubkey: ME,
+          created_at: 0,
           content: {
             name: "Roastery",
             about: "",
-            ui: { picture: "", banner: "" },
+            ui: { picture: "", banner: "", theme: "", darkMode: false },
+            merchants: [],
           },
         },
       ],

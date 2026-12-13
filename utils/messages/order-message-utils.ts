@@ -120,6 +120,45 @@ export const resolveExplicitPaymentMethod = (paymentTag?: string) => {
   }
 };
 
+export const isCheckoutOrderSubject = (subject: string | undefined) =>
+  subject === "order-payment" ||
+  subject === "order-info" ||
+  subject === "order-receipt" ||
+  subject === "zapsnag-order";
+
+export function parseOrderItemQuantity(itemTag?: string[]): number | undefined {
+  const quantity = Number(itemTag?.[2]);
+  return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : undefined;
+}
+
+export function getCheckoutOrderQuantity(
+  messages: NostrMessageEvent[],
+  orderId: string,
+  productAddress: string
+): number | undefined {
+  if (!orderId || !productAddress) return undefined;
+
+  let quantity: number | undefined;
+  for (const message of messages) {
+    const tags = buildTagMap(message);
+    if (
+      tags.get("order") !== orderId ||
+      !isCheckoutOrderSubject(tags.get("subject"))
+    ) {
+      continue;
+    }
+    const itemTag = message.tags.find(
+      ([key, address]) => key === "item" && address === productAddress
+    );
+    const itemQuantity = parseOrderItemQuantity(itemTag);
+    if (itemQuantity !== undefined) {
+      // Older checkout copies could default to one for a multi-unit order.
+      quantity = Math.max(quantity ?? 1, itemQuantity);
+    }
+  }
+  return quantity;
+}
+
 export const RETURN_REQUEST_SUBJECT = "return-request";
 
 export const RETURN_REQUEST_LABELS = {

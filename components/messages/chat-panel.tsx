@@ -35,11 +35,16 @@ import {
 } from "@/utils/nostr/gift-wrap";
 import FailureModal from "../utility-components/failure-modal";
 import ReviewFormModal from "./review-form-modal";
-import { getLatestShippingInfo } from "@/utils/messages/order-message-utils";
+import {
+  getCheckoutOrderQuantity,
+  getLatestShippingInfo,
+} from "@/utils/messages/order-message-utils";
 import {
   NostrContext,
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
+
+import { invalidShippingEstimate, shippingEta } from "@/utils/shipping-eta";
 
 const ChatPanel = ({
   handleGoBack,
@@ -178,6 +183,7 @@ const ChatPanel = ({
         "order-completed",
         {
           productAddress,
+          quantity: getCheckoutOrderQuantity(messages, orderId, productAddress),
           type: 3,
           status: "completed",
           isOrder: true,
@@ -229,9 +235,8 @@ const ChatPanel = ({
       );
 
       // Convert delivery days to future unix timestamp
-      const daysToAdd = parseInt(data["Delivery Time"]!);
-      const currentTimestamp = Math.floor(Date.now() / 1000); // Current unix timestamp in seconds
-      const futureTimestamp = currentTimestamp + daysToAdd * 24 * 60 * 60; // Add days in seconds
+      const futureTimestamp = shippingEta(data["Delivery Time"], "days");
+      if (futureTimestamp === null) throw new Error(invalidShippingEstimate);
 
       // Create a human-readable date format
       const humanReadableDate = new Date(
@@ -261,6 +266,7 @@ const ChatPanel = ({
         "shipping-info",
         {
           productAddress,
+          quantity: getCheckoutOrderQuantity(messages, orderId, productAddress),
           type: 4, // Shipping update type
           status: "shipped",
           isOrder: true,
@@ -420,6 +426,9 @@ const ChatPanel = ({
                     control={shippingControl}
                     rules={{
                       required: "Expected delivery time is required.",
+                      validate: (value) =>
+                        shippingEta(value, "days") !== null ||
+                        invalidShippingEstimate,
                     }}
                     render={({
                       field: { onChange, onBlur, value },

@@ -25,9 +25,13 @@ describe("proxy host routing", () => {
   });
 
   it("sends a custom domain to the custom domain page", () => {
-    const target = rewriteTarget(run("shop.example.com", "/a"));
-    expect(target).toContain("/shop/_custom-domain");
-    expect(target).toContain("domain=shop.example.com");
+    const target = rewriteTarget(
+      run("shop.example.com", "/shop/farm/return-policy")
+    );
+    const url = new URL(target!);
+    expect(url.pathname).toBe("/shop/_custom-domain");
+    expect(url.searchParams.get("domain")).toBe("shop.example.com");
+    expect(url.searchParams.get("path")).toBe("/shop/farm/return-policy");
   });
 
   it("treats a custom domain that merely contains the Shopstr name as a custom domain", () => {
@@ -47,6 +51,18 @@ describe("proxy host routing", () => {
       expect(rewriteTarget(run(host))).toBeNull();
     }
   );
+
+  // Probes reach a pod by its IP, and self-hosted sites use their own domain.
+  it.each([
+    ["10.0.0.5:3000", "/api/health"],
+    ["10.0.0.5:3000", "/api/health/ready"],
+    ["shop.selfhost.example", "/api/health"],
+    ["shop.selfhost.example", "/api/health/ready"],
+  ])("lets %s reach %s", (host, path) => {
+    const response = run(host, path);
+    expect(response.status).toBe(200);
+    expect(rewriteTarget(response)).toBeNull();
+  });
 
   it("blocks other API routes on a custom domain", async () => {
     const response = run("shop.example.com", "/api/db/fetch-messages");

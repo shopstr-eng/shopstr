@@ -403,19 +403,24 @@ export function buildPaymentInfo(products: readonly ProductResponse[]): {
   }>;
   priceRange: { min: number; max: number; currency: string } | null;
 } {
-  const priceBuckets = new Map<string, number[]>();
+  // "USD" and "usd" share one range, reported as the first listing spells it.
+  const priceBuckets = new Map<
+    string,
+    { currency: string; prices: number[] }
+  >();
   for (const product of products) {
     if (product.priceStatus !== "known" || product.price === undefined) {
       continue;
     }
     const currency = product.currency ?? "sats";
-    const bucket = priceBuckets.get(currency) ?? [];
-    bucket.push(product.price);
-    priceBuckets.set(currency, bucket);
+    const key = currency.toLowerCase();
+    const bucket = priceBuckets.get(key) ?? { currency, prices: [] };
+    bucket.prices.push(product.price);
+    priceBuckets.set(key, bucket);
   }
 
-  const priceRanges = Array.from(priceBuckets.entries()).map(
-    ([currency, prices]) => ({
+  const priceRanges = Array.from(priceBuckets.values()).map(
+    ({ currency, prices }) => ({
       currency,
       min: Math.min(...prices),
       max: Math.max(...prices),

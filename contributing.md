@@ -2,22 +2,33 @@
 
 Welcome to Shopstr! 🛒⚡ We're excited to have you contribute to our global, permissionless Nostr marketplace for Bitcoin commerce.
 
+## Understanding the Codebase
+
+Before diving into development, it's helpful to get familiar with how Shopstr is structured.
+
+Explore our interactive architecture diagram generated using [GitDiagram](https://gitdiagram.com/shopstr-eng/shopstr). It provides a high-level visual overview of the project's structure, major components, and how they relate to each other.
+
+[Explore Shopstr Architecture →](https://gitdiagram.com/shopstr-eng/shopstr)
+
+> **Note**: This diagram is intended as a starting point for understanding the codebase. For accurate implementation details, always refer to the actual source code.
+
 ## Table of Contents
 
-1. [Prerequisites](#prerequisites)
-2. [Fork and Clone](#fork-and-clone)
-3. [Local Development Setup](#local-development-setup)
-4. [Development Workflow](#development-workflow)
-5. [Code Quality Standards](#code-quality-standards)
-6. [Testing](#testing)
-7. [Creating a Pull Request](#creating-a-pull-request)
-8. [Docker Development](#docker-development)
+1. [Understanding the Codebase](#understanding-the-codebase)
+2. [Prerequisites](#prerequisites)
+3. [Fork and Clone](#fork-and-clone)
+4. [Local Development Setup](#local-development-setup)
+5. [Development Workflow](#development-workflow)
+6. [Code Quality Standards](#code-quality-standards)
+7. [Testing](#testing)
+8. [Creating a Pull Request](#creating-a-pull-request)
+9. [Docker Development](#docker-development)
 
 ## Prerequisites
 
 Before you begin, ensure you have the following installed on your system:
 
-- **Node.js**: Version 22.4.0 or higher
+- **Node.js**: Version 22.19.0 or higher
 - **npm**: Version 9.6.7 or higher
 - **Git**: Latest version
 - **Docker** (optional, for containerized development)
@@ -25,7 +36,7 @@ Before you begin, ensure you have the following installed on your system:
 ### Check Your Versions
 
 ```bash
-node --version  # Should be >=22.4.0
+node --version  # Should be >=22.19.0
 npm --version   # Should be >=9.6.7
 git --version
 ```

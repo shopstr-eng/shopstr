@@ -12,6 +12,10 @@ import {
 } from "react";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 import {
+  hasValidShippingPostcode,
+  isShippingPostcodeRequired,
+} from "@/utils/payments/shipping-postcode";
+import {
   CashuWalletContext,
   ChatsContext,
   ProfileMapContext,
@@ -401,6 +405,7 @@ export default function CartInvoiceCard({
 
   // Watch form values to validate completion
   const watchedValues = watch();
+  const postcodeRequired = isShippingPostcodeRequired(watchedValues.Country);
 
   const uniqueShippingTypes = useMemo(() => {
     return Array.from(new Set(Object.values(shippingTypes)));
@@ -484,12 +489,15 @@ export default function CartInvoiceCard({
       return true;
     });
 
-    if (formType === "shipping") {
+    if (formType === "shipping" || formType === "combined") {
       isValid = !!(
         watchedValues.Name?.trim() &&
         watchedValues.Address?.trim() &&
         watchedValues.City?.trim() &&
-        watchedValues["Postal Code"]?.trim() &&
+        hasValidShippingPostcode(
+          watchedValues.Country,
+          watchedValues["Postal Code"]
+        ) &&
         watchedValues["State/Province"]?.trim() &&
         watchedValues.Country?.trim() &&
         (!saveDetails || saveAddressLabel.trim()) &&
@@ -498,18 +506,6 @@ export default function CartInvoiceCard({
       );
     } else if (formType === "contact") {
       isValid = true;
-    } else if (formType === "combined") {
-      isValid = !!(
-        watchedValues.Name?.trim() &&
-        watchedValues.Address?.trim() &&
-        watchedValues.City?.trim() &&
-        watchedValues["Postal Code"]?.trim() &&
-        watchedValues["State/Province"]?.trim() &&
-        watchedValues.Country?.trim() &&
-        (!saveDetails || saveAddressLabel.trim()) &&
-        (!requiredInfo || watchedValues.Required?.trim()) &&
-        pickupLocationValid
-      );
     }
 
     setIsFormValid(isValid);
@@ -575,6 +571,7 @@ export default function CartInvoiceCard({
       buyerPubkey = senderPubkey;
     }
 
+    const quantity = productQuantity || quantities[product.id] || 1;
     let messageSubject = "";
     let messageOptions: any = {};
     if (isPayment) {
@@ -583,7 +580,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
-        quantity: productQuantity ? productQuantity : 1,
+        quantity,
         paymentType,
         paymentReference,
         paymentProof,
@@ -606,6 +603,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
+        quantity,
         status: "confirmed",
         paymentType,
         paymentReference,
@@ -630,7 +628,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
-        quantity: productQuantity ? productQuantity : 1,
+        quantity,
         contact,
         address,
         buyerPubkey,
@@ -776,7 +774,10 @@ export default function CartInvoiceCard({
           !combinedData.Name?.trim() ||
           !combinedData.Address?.trim() ||
           !combinedData.City?.trim() ||
-          !combinedData["Postal Code"]?.trim() ||
+          !hasValidShippingPostcode(
+            combinedData.Country,
+            combinedData["Postal Code"]
+          ) ||
           !combinedData["State/Province"]?.trim() ||
           !combinedData.Country?.trim() ||
           !combinedData.Contact?.trim() ||
@@ -791,7 +792,10 @@ export default function CartInvoiceCard({
           !shippingData.Name?.trim() ||
           !shippingData.Address?.trim() ||
           !shippingData.City?.trim() ||
-          !shippingData["Postal Code"]?.trim() ||
+          !hasValidShippingPostcode(
+            shippingData.Country,
+            shippingData["Postal Code"]
+          ) ||
           !shippingData["State/Province"]?.trim() ||
           !shippingData.Country?.trim()
         ) {
@@ -928,6 +932,33 @@ export default function CartInvoiceCard({
     }
   };
 
+  const getItemFulfillment = (
+    product: ProductData,
+    address?: string,
+    pickup?: string
+  ) => {
+    const shippingType = shippingTypes[product.id] ?? product.shippingType;
+    const ships =
+      formType !== null &&
+      (shippingType === "Added Cost" ||
+        shippingType === "Free" ||
+        shippingType === "Free/Pickup") &&
+      getCartShippingPredicate({
+        formType,
+        hasMixedShippingWithPickup,
+        shippingPickupPreference,
+      })(shippingType);
+    return {
+      shippingType,
+      ships,
+      address: ships ? address : undefined,
+      pickupLocation:
+        !ships && (shippingType === "Pickup" || shippingType === "Free/Pickup")
+          ? selectedPickupLocations[product.id] || pickup || undefined
+          : undefined,
+    };
+  };
+
   const onFormSubmit = async (
     data: { [x: string]: string },
     paymentType?: "lightning" | "cashu" | "nwc" | "hodl"
@@ -945,18 +976,7 @@ export default function CartInvoiceCard({
 
       let paymentData: any = commonData;
 
-      if (formType === "shipping") {
-        paymentData = {
-          ...paymentData,
-          shippingName: data["Name"],
-          shippingAddress: data["Address"],
-          shippingUnitNo: data["Unit"],
-          shippingCity: data["City"],
-          shippingPostalCode: data["Postal Code"],
-          shippingState: data["State/Province"],
-          shippingCountry: data["Country"],
-        };
-      } else if (formType === "combined") {
+      if (formType === "shipping" || formType === "combined") {
         paymentData = {
           ...paymentData,
           shippingName: data["Name"],
@@ -982,7 +1002,7 @@ export default function CartInvoiceCard({
           unit: paymentData.shippingUnitNo || "",
           city: paymentData.shippingCity,
           state: paymentData.shippingState,
-          zip: paymentData.shippingPostalCode,
+          zip: paymentData.shippingPostalCode || "",
           country: paymentData.shippingCountry,
           label: saveAddressLabel.trim(),
           isDefault: false,
@@ -991,11 +1011,14 @@ export default function CartInvoiceCard({
 
       const addressTag =
         paymentData.shippingName && paymentData.shippingAddress
-          ? `${paymentData.shippingName}, ${paymentData.shippingAddress}, ${
-              paymentData.shippingCity || ""
-            }, ${paymentData.shippingState || ""}, ${
-              paymentData.shippingPostalCode || ""
-            }, ${paymentData.shippingCountry || ""}`
+          ? buildShippingAddressTag({
+              name: paymentData.shippingName,
+              address: paymentData.shippingAddress,
+              city: paymentData.shippingCity,
+              state: paymentData.shippingState,
+              postalCode: paymentData.shippingPostalCode,
+              country: paymentData.shippingCountry,
+            })
           : undefined;
       const productTitles = products
         .map((p: any) => {
@@ -1028,34 +1051,37 @@ export default function CartInvoiceCard({
 
       if (paymentType === "hodl") {
         setHodlItems(
-          products.map((product) => ({
-            title: product.title,
-            params: {
-              productId: product.id,
-              quantity: quantities[product.id] ?? 1,
-              formType:
-                product.shippingType === "Free" ||
-                product.shippingType === "Added Cost" ||
-                (product.shippingType === "Free/Pickup" &&
-                  (formType === "shipping" ||
-                    shippingPickupPreference === "shipping"))
-                  ? "shipping"
-                  : "contact",
-              selectedSize: product.selectedSize,
-              selectedVolume: product.selectedVolume,
-              selectedWeight: product.selectedWeight,
-              selectedBulkOption: product.selectedBulkOption,
-              discountCode: discountCodes[product.pubkey],
-              fulfillment: {
-                address: addressTag,
-                pickupLocation: selectedPickupLocations[product.id],
-                contact: [data["Contact Type"], data.Contact, data.Instructions]
-                  .filter(Boolean)
-                  .join("\n"),
-                additionalInfo: data.Required,
+          products.map((product) => {
+            const { ships, address, pickupLocation } = getItemFulfillment(
+              product,
+              addressTag
+            );
+            return {
+              title: product.title,
+              params: {
+                productId: product.id,
+                quantity: quantities[product.id] ?? 1,
+                formType: ships ? "shipping" : "contact",
+                selectedSize: product.selectedSize,
+                selectedVolume: product.selectedVolume,
+                selectedWeight: product.selectedWeight,
+                selectedBulkOption: product.selectedBulkOption,
+                discountCode: discountCodes[product.pubkey],
+                fulfillment: {
+                  address,
+                  pickupLocation,
+                  contact: [
+                    data["Contact Type"],
+                    data.Contact,
+                    data.Instructions,
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
+                  additionalInfo: data.Required,
+                },
               },
-            },
-          }))
+            };
+          })
         );
       } else if (paymentType === "cashu") {
         await handleCashuPayment(price, paymentData);
@@ -1539,20 +1565,44 @@ export default function CartInvoiceCard({
   ) => {
     let remainingProofs = proofs;
 
-    // Construct address tag early so it can be passed to all messages
     // Handle both form field naming conventions
-    const hasShippingInfo = data.shippingName || data.Name;
-    const shippingAddressTag = hasShippingInfo
-      ? data.shippingName
-        ? data.shippingUnitNo
-          ? `${data.shippingName}, ${data.shippingAddress}, ${data.shippingUnitNo}, ${data.shippingCity}, ${data.shippingState}, ${data.shippingPostalCode}, ${data.shippingCountry}`
-          : `${data.shippingName}, ${data.shippingAddress}, ${data.shippingCity}, ${data.shippingState}, ${data.shippingPostalCode}, ${data.shippingCountry}`
-        : data.Unit
-          ? `${data.Name}, ${data.Address}, ${data.Unit}, ${data.City}, ${data["State/Province"]}, ${data["Postal Code"]}, ${data.Country}`
-          : `${data.Name}, ${data.Address}, ${data.City}, ${data["State/Province"]}, ${data["Postal Code"]}, ${data.Country}`
+    const shippingAddr = data.shippingName
+      ? {
+          name: data.shippingName,
+          address: data.shippingAddress,
+          unitNo: data.shippingUnitNo,
+          city: data.shippingCity,
+          state: data.shippingState,
+          postalCode: data.shippingPostalCode,
+          country: data.shippingCountry,
+        }
+      : {
+          name: data.Name,
+          address: data.Address,
+          unitNo: data.Unit,
+          city: data.City,
+          state: data["State/Province"],
+          postalCode: data["Postal Code"],
+          country: data.Country,
+        };
+    const shippingAddressTag = shippingAddr.name
+      ? buildShippingAddressTag(shippingAddr)
       : undefined;
 
     for (const product of products) {
+      const { shippingType, ships, address, pickupLocation } =
+        getItemFulfillment(
+          product,
+          shippingAddressTag,
+          data[`pickupLocation_${product.id}`]
+        );
+      const productDetails = buildProductDetailsSuffix({
+        selectedSize: product.selectedSize,
+        selectedVolume: product.selectedVolume,
+        selectedWeight: product.selectedWeight,
+        selectedBulkOption: product.selectedBulkOption,
+        pickupLocation,
+      });
       const title = product.title;
       const pubkey = product.pubkey;
       const required = product.required;
@@ -1694,18 +1744,6 @@ export default function CartInvoiceCard({
         );
         if (payoutOutcome.status === "completed") {
           const { meltAmount, changeProofs, changeAmount } = payoutOutcome;
-          // Add pickup location if available for this specific product
-          const pickupLocation =
-            selectedPickupLocations[product.id] ||
-            data[`pickupLocation_${product.id}`];
-          const productDetails = buildProductDetailsSuffix({
-            selectedSize: product.selectedSize,
-            selectedVolume: product.selectedVolume,
-            selectedWeight: product.selectedWeight,
-            selectedBulkOption: product.selectedBulkOption,
-            pickupLocation,
-          });
-
           const paymentMessage = buildLightningPaymentMessage({
             buyerNpub: userNPub,
             title,
@@ -1713,7 +1751,6 @@ export default function CartInvoiceCard({
             lnurl,
             quantity: quantities[product.id],
           });
-          const pickupLocationForLightning = pickupLocation;
           await sendPaymentAndContactMessage({
             pubkeyToReceiveMessage: pubkey,
             message: paymentMessage,
@@ -1728,8 +1765,8 @@ export default function CartInvoiceCard({
                 ? quantities[product.id]
                 : 1,
             keys: orderKeys,
-            address: shippingAddressTag,
-            pickup: pickupLocationForLightning || undefined,
+            address,
+            pickup: pickupLocation,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
           });
@@ -1776,9 +1813,6 @@ export default function CartInvoiceCard({
               "Cannot record a pending seller payout without a buyer identity."
             );
           }
-          const pendingPickupLocation =
-            selectedPickupLocations[product.id] ||
-            data[`pickupLocation_${product.id}`];
           const payout = recordPendingSellerLightningPayout({
             orderId,
             mintUrl: paymentMintUrl,
@@ -1798,13 +1832,7 @@ export default function CartInvoiceCard({
             // Captured so a later wallet-page resolution can send the seller
             // the same payment-confirmation DM checkout would have sent.
             productTitle: title,
-            productDetails: buildProductDetailsSuffix({
-              selectedSize: product.selectedSize,
-              selectedVolume: product.selectedVolume,
-              selectedWeight: product.selectedWeight,
-              selectedBulkOption: product.selectedBulkOption,
-              pickupLocation: pendingPickupLocation,
-            }),
+            productDetails,
             quantity:
               quantities[product.id] && quantities[product.id]! > 1
                 ? quantities[product.id]
@@ -1812,8 +1840,8 @@ export default function CartInvoiceCard({
             productAddress: product.d
               ? `30402:${product.pubkey}:${product.d}`
               : undefined,
-            address: shippingAddressTag,
-            pickup: pendingPickupLocation || undefined,
+            address,
+            pickup: pickupLocation,
             donationAmount,
             donationPercentage,
           });
@@ -1822,18 +1850,6 @@ export default function CartInvoiceCard({
       }
 
       if (shouldSendEcashPayout) {
-        // Add pickup location if available for this specific product
-        const pickupLocation =
-          selectedPickupLocations[product.id] ||
-          data[`pickupLocation_${product.id}`];
-        const productDetails = buildProductDetailsSuffix({
-          selectedSize: product.selectedSize,
-          selectedVolume: product.selectedVolume,
-          selectedWeight: product.selectedWeight,
-          selectedBulkOption: product.selectedBulkOption,
-          pickupLocation,
-        });
-
         if (sellerToken && sellerProofs) {
           const paymentMessage = buildEcashPaymentMessage({
             buyerNpub: userNPub,
@@ -1856,8 +1872,8 @@ export default function CartInvoiceCard({
                 ? quantities[product.id]
                 : 1,
             keys: orderKeys,
-            address: shippingAddressTag,
-            pickup: pickupLocation || undefined,
+            address,
+            pickup: pickupLocation,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
           });
@@ -1904,116 +1920,59 @@ export default function CartInvoiceCard({
       }
 
       // Step 4: Handle shipping and contact information
-      const productShippingType = shippingTypes[product.id];
-      const shouldUseShipping =
-        formType === "shipping" ||
-        (formType === "combined" &&
-          (productShippingType !== "Free/Pickup" ||
-            shippingPickupPreference === "shipping"));
-
-      const shouldUseContact =
-        formType === "contact" ||
-        (formType === "combined" &&
-          (productShippingType === "N/A" ||
-            productShippingType === "Pickup" ||
-            (productShippingType === "Free/Pickup" &&
-              shippingPickupPreference === "contact")));
-
       if (
-        shouldUseShipping &&
-        data.shippingName &&
-        data.shippingAddress &&
-        data.shippingCity &&
-        data.shippingPostalCode &&
-        data.shippingState &&
-        data.shippingCountry
+        ships &&
+        shippingAddr.name &&
+        shippingAddr.address &&
+        shippingAddr.city &&
+        shippingAddr.state &&
+        shippingAddr.country &&
+        hasValidShippingPostcode(shippingAddr.country, shippingAddr.postalCode)
       ) {
-        // Shipping information provided
-        if (
-          productShippingType === "Added Cost" ||
-          productShippingType === "Free" ||
-          productShippingType === "Free/Pickup"
-        ) {
-          // Add pickup location if available for this specific product
-          const pickupLocation =
-            selectedPickupLocations[product.id] ||
-            data[`pickupLocation_${product.id}`];
-          const productDetails = buildProductDetailsSuffix({
-            selectedSize: product.selectedSize,
-            selectedVolume: product.selectedVolume,
-            selectedWeight: product.selectedWeight,
-            selectedBulkOption: product.selectedBulkOption,
-            pickupLocation,
-          });
+        const contactMessage = buildShipProductMessage(
+          productDetails,
+          shippingAddr
+        );
+        await sendPaymentAndContactMessage({
+          pubkeyToReceiveMessage: pubkey,
+          message: contactMessage,
+          product,
+          orderId,
+          keys: orderKeys,
+          address,
+          donationAmountValue: donationAmount,
+          donationPercentageValue: donationPercentage,
+        });
 
-          const shippingAddr = {
-            name: data.shippingName,
-            address: data.shippingAddress,
-            unitNo: data.shippingUnitNo,
-            city: data.shippingCity,
-            postalCode: data.shippingPostalCode,
-            state: data.shippingState,
-            country: data.shippingCountry,
-          };
-          const contactMessage = buildShipProductMessage(
+        if (userPubkey) {
+          const receiptMessage = buildOrderProcessedReceiptMessage(
+            title,
             productDetails,
-            shippingAddr
+            nip19.npubEncode(product.pubkey)
           );
-          const addressTagForShipping = buildShippingAddressTag(shippingAddr);
+
+          await new Promise((resolve) => setTimeout(resolve, 500));
+
           await sendPaymentAndContactMessage({
-            pubkeyToReceiveMessage: pubkey,
-            message: contactMessage,
+            pubkeyToReceiveMessage: userPubkey,
+            message: receiptMessage,
             product,
+            isReceipt: true,
             orderId,
             keys: orderKeys,
-            address: addressTagForShipping,
-            pickup: pickupLocation || undefined,
+            address,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
           });
-
-          if (userPubkey) {
-            const receiptMessage = buildOrderProcessedReceiptMessage(
-              title,
-              productDetails,
-              nip19.npubEncode(product.pubkey)
-            );
-
-            // Add delay between messages
-            await new Promise((resolve) => setTimeout(resolve, 500));
-
-            await sendPaymentAndContactMessage({
-              pubkeyToReceiveMessage: userPubkey,
-              message: receiptMessage,
-              product,
-              isReceipt: true,
-              orderId,
-              keys: orderKeys,
-              address: shippingAddressTag,
-              pickup: pickupLocation || undefined,
-              donationAmountValue: donationAmount,
-              donationPercentageValue: donationPercentage,
-            });
-          }
         }
       } else if (
-        shouldUseContact &&
-        (productShippingType === "N/A" ||
-          productShippingType === "Pickup" ||
-          productShippingType === "Free/Pickup")
+        !ships &&
+        (formType === "contact" || formType === "combined") &&
+        (shippingType === "N/A" ||
+          shippingType === "Pickup" ||
+          shippingType === "Free/Pickup")
       ) {
         await sendInquiryDM(pubkey, title);
-
-        const pickupLocation =
-          selectedPickupLocations[product.id] ||
-          data[`pickupLocation_${product.id}`];
-        const productDetails = buildProductDetailsSuffix({
-          selectedSize: product.selectedSize,
-          selectedVolume: product.selectedVolume,
-          selectedWeight: product.selectedWeight,
-          selectedBulkOption: product.selectedBulkOption,
-          pickupLocation,
-        });
 
         if (userPubkey) {
           const receiptMessage = buildOrderProcessedReceiptMessage(
@@ -2032,26 +1991,12 @@ export default function CartInvoiceCard({
             isReceipt: true,
             orderId,
             keys: orderKeys,
-            address: shippingAddressTag,
-            pickup: pickupLocation || undefined,
+            pickup: pickupLocation,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
           });
         }
       } else {
-        // Step 5: Always send final receipt message
-        // Add pickup location if available for this specific product
-        const pickupLocation =
-          selectedPickupLocations[product.id] ||
-          data[`pickupLocation_${product.id}`];
-        const productDetails = buildProductDetailsSuffix({
-          selectedSize: product.selectedSize,
-          selectedVolume: product.selectedVolume,
-          selectedWeight: product.selectedWeight,
-          selectedBulkOption: product.selectedBulkOption,
-          pickupLocation,
-        });
-
         const receiptMessage = buildThankYouReceiptMessage(
           title,
           productDetails,
@@ -2064,8 +2009,8 @@ export default function CartInvoiceCard({
           isReceipt: true,
           orderId,
           keys: orderKeys,
-          address: shippingAddressTag,
-          pickup: pickupLocation || undefined,
+          address,
+          pickup: pickupLocation,
           donationAmountValue: donationAmount,
           donationPercentageValue: donationPercentage,
         });
@@ -2458,7 +2403,7 @@ export default function CartInvoiceCard({
                 name="Postal Code"
                 control={formControl}
                 rules={{
-                  required: "A postal code is required.",
+                  required: postcodeRequired && "A postal code is required.",
                   maxLength: {
                     value: 50,
                     message: "This input exceed maxLength of 50.",
@@ -2473,7 +2418,10 @@ export default function CartInvoiceCard({
                     fullWidth={true}
                     label={
                       <span>
-                        Postal code <span className="text-red-500">*</span>
+                        Postal code{" "}
+                        {postcodeRequired && (
+                          <span className="text-red-500">*</span>
+                        )}
                       </span>
                     }
                     labelPlacement="inside"

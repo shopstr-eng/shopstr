@@ -68,6 +68,21 @@ const nextConfig = {
             key: "Referrer-Policy",
             value: "no-referrer",
           },
+          {
+            key: "X-Content-Type-Options",
+            value: "nosniff",
+          },
+          // Shopstr pages carry wallet and checkout actions, so other sites may
+          // not frame them (clickjacking). X-Frame-Options covers older
+          // browsers that ignore frame-ancestors.
+          {
+            key: "Content-Security-Policy",
+            value: "frame-ancestors 'self'",
+          },
+          {
+            key: "X-Frame-Options",
+            value: "SAMEORIGIN",
+          },
         ],
       },
     ];

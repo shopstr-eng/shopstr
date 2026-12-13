@@ -1,5 +1,3 @@
-/* eslint-disable @next/next/no-img-element */
-
 "use client";
 
 import { useContext, useEffect, useState } from "react";
@@ -25,11 +23,13 @@ const HomeFeed = ({
 
   const [shopBannerURL, setShopBannerURL] = useState("");
   const [isFetchingShop, setIsFetchingShop] = useState(false);
+  const [bannerError, setBannerError] = useState(false);
 
   const shopMapContext = useContext(ShopMapContext);
 
   useEffect(() => {
     setIsFetchingShop(true);
+    setBannerError(false);
     if (
       focusedPubkey &&
       shopMapContext.shopData.has(focusedPubkey) &&
@@ -44,14 +44,28 @@ const HomeFeed = ({
     setIsFetchingShop(false);
   }, [focusedPubkey, shopMapContext, router.pathname]);
 
+  useEffect(() => {
+    setBannerError(false);
+  }, [shopBannerURL]);
+
+  const safeBannerUrl = shopBannerURL ? sanitizeUrl(shopBannerURL) : "";
+  const showBanner = Boolean(
+    focusedPubkey &&
+    safeBannerUrl &&
+    safeBannerUrl !== "about:blank" &&
+    !isFetchingShop &&
+    !bannerError
+  );
+
   return (
     <>
-      {focusedPubkey && shopBannerURL && !isFetchingShop && (
+      {showBanner && (
         <div className="bg-light-bg dark:bg-dark-bg flex h-auto w-full items-center justify-center bg-cover bg-center">
           <img
-            src={sanitizeUrl(shopBannerURL)}
+            src={safeBannerUrl}
             alt="Shop Banner"
             className="max-h-[210px] w-full items-center justify-center object-cover"
+            onError={() => setBannerError(true)}
           />
         </div>
       )}

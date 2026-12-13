@@ -1,10 +1,12 @@
 "use client";
 
+import { invalidShippingEstimate, shippingEta } from "@/utils/shipping-eta";
+
 import { hodlDisplayStatus } from "@/utils/lightning/hodl-fulfillment";
 import { updateHodlOrderFulfillment } from "@/utils/lightning/hodl-order-client";
 
 import { useHodlOrders } from "@/utils/hooks/use-hodl-orders";
-import { useEffect, useState, useContext, useRef } from "react";
+import { useEffect, useState, useContext, useMemo, useRef } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { nip19 } from "nostr-tools";
 import {
@@ -29,6 +31,12 @@ import HodlOrderActions from "@/components/hodl/hodl-order-actions";
 import DisplayProductModal from "@/components/display-product-modal";
 import AddressChangeModal from "@/components/utility-components/address-change-modal";
 import { getStoredBuyerP2pkEscrowRecords } from "@/utils/cashu/p2pk-escrow-records";
+import {
+  buildProductAddress,
+  getProductDTag,
+  PRODUCT_KIND,
+} from "@/utils/db/product-deletions";
+import { selectPreferredReplaceableEvent } from "@/utils/nostr/replaceable-events";
 import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
@@ -36,6 +44,8 @@ import {
   buildOrderGroupingKey,
   getOrderConsolidationKey,
   getOrderStatusLookupKeys,
+  isCheckoutOrderSubject,
+  parseOrderItemQuantity,
   readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
@@ -75,7 +85,6 @@ import {
   getTrustedOrderStatus,
 } from "@/utils/orders/order-status-rules";
 import { getSatoshiValue } from "@getalby/lightning-tools";
-import currencySelection from "@/public/currencySelection.json";
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -98,6 +107,9 @@ ChartJS.register(
   Legend
 );
 
+// Alby returns whole sats; quote more than one fiat unit before normalizing.
+const FIAT_RATE_QUOTE_AMOUNT = 1_000_000;
+
 interface OrderData {
   orderId: string;
   orderTag?: string;
@@ -107,7 +119,9 @@ interface OrderData {
   productAddress: string;
   amount: number;
   hasSellerPayout?: boolean;
+  // Used to identify the latest message for status updates.
   timestamp: number;
+  orderCreatedAt: number;
   status: string;
   // Whether `status` came from a message whose sender may set it for the
   // order's trusted participants. Only trusted statuses are persisted.
@@ -152,7 +166,22 @@ const OrdersDashboard = ({
   buyerOnly?: boolean;
 }) => {
   const chatsContext = useContext(ChatsContext);
-  const productContext = useContext(ProductContext);
+  const { productEvents } = useContext(ProductContext);
+  const listingsByAddress = useMemo(() => {
+    const listings = new Map<string, NostrEvent>();
+    for (const event of productEvents ?? []) {
+      if (event.kind !== PRODUCT_KIND) continue;
+      const identifier = getProductDTag(event);
+      if (!identifier) continue;
+      const address = buildProductAddress(event.pubkey, identifier);
+      const current = listings.get(address);
+      listings.set(
+        address,
+        current ? selectPreferredReplaceableEvent(event, current) : event
+      );
+    }
+    return listings;
+  }, [productEvents]);
   const [orders, setOrders] = useState<OrderData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [totalOrders, setTotalOrders] = useState(0);
@@ -183,9 +212,11 @@ const OrdersDashboard = ({
   const [displayCurrency, setDisplayCurrency] = useState<"sats" | "USD">(
     "sats"
   );
-  const [currencyRates, setCurrencyRates] = useState<Record<string, number>>(
-    {}
-  );
+  // null means rates are still loading; an empty map means no quote succeeded.
+  const [currencyRates, setCurrencyRates] = useState<Record<
+    string,
+    number
+  > | null>(null);
 
   const [showAddressChangeModal, setShowAddressChangeModal] = useState(false);
   const [addressChangeOrder, setAddressChangeOrder] =
@@ -285,8 +316,14 @@ const OrdersDashboard = ({
 
       const ratePromises = currenciesToFetch.map(async (currency) => {
         try {
-          const sats = await getSatoshiValue({ amount: 1, currency });
-          return { currency: currency.toLowerCase(), rate: sats };
+          const sats = await getSatoshiValue({
+            amount: FIAT_RATE_QUOTE_AMOUNT,
+            currency,
+          });
+          return {
+            currency: currency.toLowerCase(),
+            rate: sats / FIAT_RATE_QUOTE_AMOUNT,
+          };
         } catch (err) {
           // The third-party rate API 404s for some less-common currencies.
           // Use console.warn (not console.error) so the Next.js dev
@@ -300,7 +337,7 @@ const OrdersDashboard = ({
       const results = await Promise.all(ratePromises);
       const rates: Record<string, number> = {};
       for (const { currency, rate } of results) {
-        if (rate > 0) {
+        if (Number.isFinite(rate) && rate > 0) {
           rates[currency] = rate;
         }
       }
@@ -462,7 +499,7 @@ const OrdersDashboard = ({
             const itemTag = messageEvent.tags.find((tag) => tag[0] === "item");
             const productAddress =
               tagsMap.get("a") || (itemTag ? itemTag[1] : "") || "";
-            const quantity = itemTag && itemTag[2] ? parseInt(itemTag[2]) : 1;
+            const quantity = parseOrderItemQuantity(itemTag);
             const amountTag = tagsMap.get("amount") ?? "";
             // Status, buyer and seller come from the server's trusted
             // participant record, never from tags the sender wrote. Without
@@ -552,21 +589,12 @@ const OrdersDashboard = ({
             if (merchantPubkey && merchantPubkey === userPubkey) {
               isSale = true;
             }
-            if (productAddress && productContext?.productEvents) {
-              const productEvent = productContext.productEvents.find(
-                (event: any) => {
-                  const eventAddress = `30402:${event.pubkey}:${
-                    event.tags.find((tag: any) => tag[0] === "d")?.[1]
-                  }`;
-                  return productAddress.includes(eventAddress);
-                }
-              );
-              if (productEvent) {
-                const productData = parseTags(productEvent);
-                productTitle = productData?.title || "Unknown Product";
-                productCurrency = productData?.currency || "sats";
-                productPrice = productData?.price || 0;
-              }
+            const productEvent = listingsByAddress.get(productAddress);
+            if (productEvent) {
+              const productData = parseTags(productEvent);
+              productTitle = productData?.title || "Unknown Product";
+              productCurrency = productData?.currency || "sats";
+              productPrice = productData?.price || 0;
             }
             // Seller payment messages carry sats. Other order messages can
             // carry an amount in the listing's currency.
@@ -593,12 +621,13 @@ const OrdersDashboard = ({
 
             ordersList.push({
               orderId,
+              orderCreatedAt: messageEvent.created_at,
               orderTag: orderTag || undefined,
               orderGroupKey,
               statusLookupKeys,
               buyerPubkey,
               productAddress,
-              amount: hasAmount ? amount : productPrice * quantity,
+              amount: hasAmount ? amount : productPrice * (quantity ?? 1),
               hasSellerPayout,
               timestamp: messageEvent.created_at,
               status,
@@ -615,7 +644,7 @@ const OrdersDashboard = ({
               hodlPaymentHash,
               paymentMethod,
               productTitle,
-              quantity,
+              quantity: isCheckoutOrderSubject(subject) ? quantity : undefined,
               paymentTag,
               paymentProof,
               subject,
@@ -722,7 +751,8 @@ const OrdersDashboard = ({
                 ? order.productTitle
                 : existing.productTitle,
             productAddress: order.productAddress || existing.productAddress,
-            quantity: order.quantity || existing.quantity,
+            // Older checkout copies could default to one for a multi-unit order.
+            quantity: Math.max(order.quantity ?? 1, existing.quantity ?? 1),
             amount: amountSource.amount,
             currency: amountSource.currency,
             hasSellerPayout: amountSource.hasSellerPayout,
@@ -737,6 +767,10 @@ const OrdersDashboard = ({
               order.timestamp > existing.timestamp
                 ? order.messageEvent
                 : existing.messageEvent,
+            orderCreatedAt: Math.min(
+              order.orderCreatedAt,
+              existing.orderCreatedAt
+            ),
             isSale: order.isSale ?? existing.isSale,
             donationAmount: order.donationAmount ?? existing.donationAmount,
             donationPercentage:
@@ -780,6 +814,7 @@ const OrdersDashboard = ({
           quantity: details?.quantity ?? 1,
           currency: "sats",
           timestamp: saved.createdAt,
+          orderCreatedAt: saved.createdAt,
           status: hodlDisplayStatus(saved.status, saved.fulfillmentStatus),
           // HODL status comes from the server-side escrow record, not a
           // relay message, so it is never re-persisted from this dashboard.
@@ -818,7 +853,7 @@ const OrdersDashboard = ({
           }
         }
       }
-      consolidatedOrders.sort((a, b) => b.timestamp - a.timestamp);
+      consolidatedOrders.sort((a, b) => b.orderCreatedAt - a.orderCreatedAt);
 
       const ordersById = new Map(
         consolidatedOrders.map((order) => [order.orderId, order])
@@ -911,7 +946,8 @@ const OrdersDashboard = ({
                   },
                   body,
                 }).then((response) => {
-                  if (response.status === 404) {
+                  // 409: the server already holds a later status; don't retry.
+                  if (response.status === 404 || response.status === 409) {
                     failedStatusPersistKeysRef.current.add(statusPersistKey);
                   } else if (!response.ok) {
                     console.error("Failed to save order status");
@@ -929,7 +965,7 @@ const OrdersDashboard = ({
     loadOrders();
   }, [
     chatsContext,
-    productContext,
+    listingsByAddress,
     cachedStatuses,
     trustedParticipants,
     signer,
@@ -939,88 +975,85 @@ const OrdersDashboard = ({
     buyerOnly,
   ]);
 
-  const convertToSats = (amount: number, currency: string): number => {
-    const curr = currency?.toLowerCase() || "sats";
-    if (curr === "sats" || curr === "sat" || curr === "satoshi") return amount;
-    if (curr === "btc") return Math.round(amount * 100000000);
-
-    const upperCurrency = currency.toUpperCase();
-    if (!currencySelection.hasOwnProperty(upperCurrency)) {
-      return amount;
-    }
-
-    const rate = currencyRates[curr];
-    if (rate && rate > 0) {
-      return Math.round(amount * rate);
-    }
-    return amount;
-  };
-
-  const convertToUSD = (amount: number, currency: string): number => {
-    const usdRate = currencyRates["usd"];
-    if (!usdRate || usdRate === 0) return amount;
-
-    const curr = currency?.toLowerCase() || "sats";
-    if (curr === "usd") return amount;
-    if (curr === "sats" || curr === "sat" || curr === "satoshi") {
-      return amount / usdRate;
-    }
-    if (curr === "btc") return (amount * 100000000) / usdRate;
-
-    const upperCurrency = currency.toUpperCase();
-    if (!currencySelection.hasOwnProperty(upperCurrency)) {
-      return amount;
-    }
-
-    const currRate = currencyRates[curr];
-    if (currRate && currRate > 0) {
-      const sats = amount * currRate;
-      return sats / usdRate;
-    }
-    return amount;
-  };
+  const isSats = (currency: string) =>
+    currency === "sats" || currency === "sat" || currency === "satoshi";
 
   const getConvertedAmount = (amount: number, currency: string): number => {
-    if (displayCurrency === "sats") {
-      return convertToSats(amount, currency);
+    const curr = currency.toLowerCase();
+    if (amount === 0 || (displayCurrency === "sats" && isSats(curr)))
+      return amount;
+    if (displayCurrency === "USD" && curr === "usd") return amount;
+
+    let sats: number;
+    if (isSats(curr)) {
+      sats = amount;
+    } else if (curr === "btc") {
+      sats = amount * 100_000_000;
     } else {
-      return convertToUSD(amount, currency);
+      const rate = currencyRates?.[curr];
+      if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0)
+        return Number.NaN;
+      sats = amount * rate;
     }
+
+    if (displayCurrency === "sats") return Math.round(sats);
+
+    const usdRate = currencyRates?.usd;
+    return typeof usdRate === "number" &&
+      Number.isFinite(usdRate) &&
+      usdRate > 0
+      ? sats / usdRate
+      : Number.NaN;
   };
 
-  const getDisplayedGMV = (): number => {
-    return orders.reduce((sum, order) => {
-      return sum + getConvertedAmount(order.amount, order.currency || "sats");
-    }, 0);
+  const formatDisplayAmount = (amount: number): string =>
+    displayCurrency === "sats"
+      ? `${amount.toLocaleString()} sats`
+      : `$${amount.toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+
+  const formatOrderAmount = (amount: number, currency: string): string => {
+    const converted = getConvertedAmount(amount, currency);
+    if (Number.isFinite(converted)) return formatDisplayAmount(converted);
+    const nativeCurrency = isSats(currency.toLowerCase())
+      ? "sats"
+      : currency.toUpperCase();
+    return `${amount.toLocaleString()} ${nativeCurrency}`;
   };
 
-  const getDisplayedAverage = (): number => {
-    const gmv = getDisplayedGMV();
-    return orders.length > 0 ? gmv / orders.length : 0;
-  };
+  // An unavailable conversion propagates through the total. Never label
+  // a mix of native amounts as a value in the selected currency.
+  const displayedGMV = orders.reduce(
+    (sum, order) =>
+      sum + getConvertedAmount(order.amount, order.currency || "sats"),
+    0
+  );
+  const canShowTotals = Number.isFinite(displayedGMV);
+  const displayedAverage = orders.length ? displayedGMV / orders.length : 0;
 
   const getChartData = () => {
-    const valueByDate: { [key: string]: number } = {};
+    const valueByDate = new Map<number, number>();
 
     orders.forEach((order) => {
-      const date = new Date(order.timestamp * 1000).toLocaleDateString();
+      const date = new Date(order.orderCreatedAt * 1000);
+      const day = date.setHours(0, 0, 0, 0);
       const convertedAmount = getConvertedAmount(
         order.amount,
         order.currency || "sats"
       );
-      valueByDate[date] = (valueByDate[date] || 0) + convertedAmount;
+      valueByDate.set(day, (valueByDate.get(day) ?? 0) + convertedAmount);
     });
 
-    const sortedDates = Object.keys(valueByDate).sort(
-      (a, b) => new Date(a).getTime() - new Date(b).getTime()
-    );
+    const sortedDates = [...valueByDate.keys()].sort((a, b) => a - b);
 
     return {
-      labels: sortedDates,
+      labels: sortedDates.map((day) => new Date(day).toLocaleDateString()),
       datasets: [
         {
           label: displayCurrency === "sats" ? "Satoshi Value" : "USD Value",
-          data: sortedDates.map((date) => valueByDate[date]),
+          data: sortedDates.map((day) => valueByDate.get(day) ?? 0),
           borderColor: "rgb(147, 51, 234)",
           backgroundColor: "rgba(147, 51, 234, 0.5)",
           tension: 0.3,
@@ -1047,14 +1080,7 @@ const OrdersDashboard = ({
   };
 
   const handleProductClick = (productAddress: string) => {
-    if (!productContext?.productEvents) return;
-
-    const productEvent = productContext.productEvents.find((event: any) => {
-      const eventAddress = `30402:${event.pubkey}:${
-        event.tags.find((tag: any) => tag[0] === "d")?.[1]
-      }`;
-      return productAddress.includes(eventAddress);
-    });
+    const productEvent = listingsByAddress.get(productAddress);
 
     if (productEvent) {
       const productData = parseTags(productEvent);
@@ -1106,15 +1132,11 @@ const OrdersDashboard = ({
         randomNsecForReceiverRef.current
       );
 
-      const deliveryDelay = Number(data["Delivery Time"]);
-      if (!Number.isFinite(deliveryDelay) || deliveryDelay < 0)
-        throw new Error("Delivery estimate must be zero or more.");
-      const currentTimestamp = Math.floor(Date.now() / 1000);
-      const futureTimestamp =
-        currentTimestamp +
-        Math.round(
-          deliveryDelay * (selectedOrder.hodlPaymentHash ? 60 : 24 * 60 * 60)
-        );
+      const futureTimestamp = shippingEta(
+        data["Delivery Time"],
+        selectedOrder.hodlPaymentHash ? "minutes" : "days"
+      );
+      if (futureTimestamp === null) throw new Error(invalidShippingEstimate);
 
       const humanReadableDate = new Date(
         futureTimestamp * 1000
@@ -1171,6 +1193,7 @@ const OrdersDashboard = ({
         "shipping-info",
         {
           productAddress: selectedOrder.productAddress,
+          quantity: selectedOrder.quantity,
           type: 4, // Shipping update type
           status: "shipped",
           isOrder: true,
@@ -1608,12 +1631,7 @@ const OrdersDashboard = ({
               {sellerOnly ? "Total Revenue" : "Total GMV"}
             </h3>
             <p className="text-light-text dark:text-dark-text text-3xl font-bold">
-              {displayCurrency === "sats"
-                ? `${getDisplayedGMV().toLocaleString()} sats`
-                : `$${getDisplayedGMV().toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}`}
+              {canShowTotals ? formatDisplayAmount(displayedGMV) : "N/A"}
             </p>
           </div>
 
@@ -1622,12 +1640,11 @@ const OrdersDashboard = ({
               Average Order Size
             </h3>
             <p className="text-light-text dark:text-dark-text text-3xl font-bold">
-              {displayCurrency === "sats"
-                ? `${getDisplayedAverage().toFixed(0)} sats`
-                : `$${getDisplayedAverage().toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}`}
+              {!canShowTotals
+                ? "N/A"
+                : displayCurrency === "sats"
+                  ? `${displayedAverage.toFixed(0)} sats`
+                  : formatDisplayAmount(displayedAverage)}
             </p>
           </div>
 
@@ -1653,7 +1670,14 @@ const OrdersDashboard = ({
           )}
         </div>
 
-        {orders.length > 0 && (
+        {currencyRates !== null && !canShowTotals && (
+          <p className="mb-8 text-sm text-gray-600 dark:text-gray-400">
+            An exchange rate is unavailable. Affected amounts are shown in their
+            original currency; totals and chart are hidden.
+          </p>
+        )}
+
+        {orders.length > 0 && canShowTotals && (
           <div className="mb-8 rounded-lg bg-white p-6 shadow-md dark:bg-gray-800">
             <div style={{ height: "300px" }}>
               <Line options={chartOptions} data={getChartData()} />
@@ -1722,6 +1746,9 @@ const OrdersDashboard = ({
                       order.messageEvent &&
                       chatsContext?.newOrderIds.has(order.messageEvent.id);
                     const reviewScore = getOrderReviewScore(order);
+                    const productLabel = `${order.productTitle ?? "Unknown Product"} x ${
+                      order.selectedBulkOption || order.quantity || 1
+                    }`;
                     return (
                       <tr
                         key={order.orderId}
@@ -1813,18 +1840,10 @@ const OrdersDashboard = ({
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {order.amount > 0
-                            ? displayCurrency === "sats"
-                              ? `${getConvertedAmount(
-                                  order.amount,
-                                  order.currency || "sats"
-                                ).toLocaleString()} sats`
-                              : `$${getConvertedAmount(
-                                  order.amount,
-                                  order.currency || "sats"
-                                ).toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}`
+                            ? formatOrderAmount(
+                                order.amount,
+                                order.currency || "sats"
+                              )
                             : "N/A"}
                         </td>
                         <td className="px-4 py-4 text-sm whitespace-nowrap">
@@ -1872,7 +1891,7 @@ const OrdersDashboard = ({
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {new Date(
-                            order.timestamp * 1000
+                            order.orderCreatedAt * 1000
                           ).toLocaleDateString()}
                         </td>
                         <td className="text-light-text dark:text-dark-text max-w-xs px-4 py-4 text-sm">
@@ -1958,16 +1977,17 @@ const OrdersDashboard = ({
                           )}
                         </td>
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm">
-                          {order.productAddress ? (
+                          {listingsByAddress.has(order.productAddress) ? (
                             <button
                               onClick={() =>
                                 handleProductClick(order.productAddress)
                               }
                               className="cursor-pointer text-left underline hover:text-purple-600 dark:hover:text-purple-400"
                             >
-                              {order.productTitle} x{" "}
-                              {order.selectedBulkOption || order.quantity || 1}
+                              {productLabel}
                             </button>
+                          ) : order.productAddress ? (
+                            productLabel
                           ) : (
                             "N/A"
                           )}
@@ -1975,26 +1995,11 @@ const OrdersDashboard = ({
                         <td className="text-light-text dark:text-dark-text px-4 py-4 text-sm whitespace-nowrap">
                           {order.donationAmount !== undefined &&
                           order.donationAmount > 0
-                            ? displayCurrency === "sats"
-                              ? `${getConvertedAmount(
-                                  order.donationAmount,
-                                  "sats"
-                                ).toLocaleString()} sats${
-                                  order.donationPercentage !== undefined
-                                    ? ` (${order.donationPercentage}%)`
-                                    : ""
-                                }`
-                              : `$${getConvertedAmount(
-                                  order.donationAmount,
-                                  "sats"
-                                ).toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}${
-                                  order.donationPercentage !== undefined
-                                    ? ` (${order.donationPercentage}%)`
-                                    : ""
-                                }`
+                            ? `${formatOrderAmount(order.donationAmount, "sats")}${
+                                order.donationPercentage !== undefined
+                                  ? ` (${order.donationPercentage}%)`
+                                  : ""
+                              }`
                             : "N/A"}
                         </td>
                       </tr>
@@ -2044,6 +2049,11 @@ const OrdersDashboard = ({
                 control={shippingControl}
                 rules={{
                   required: "Expected delivery time is required.",
+                  validate: (value) =>
+                    shippingEta(
+                      value,
+                      selectedOrder?.hodlPaymentHash ? "minutes" : "days"
+                    ) !== null || invalidShippingEstimate,
                 }}
                 render={({
                   field: { onChange, onBlur, value },
