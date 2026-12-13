@@ -25,7 +25,6 @@ function hasBlockedScheme(value: string): boolean {
 }
 
 function safeSegment(segment: string): string {
-  if (!segment || segment === "." || segment === "..") return "";
   try {
     return encodeURIComponent(decodeURIComponent(segment));
   } catch {
@@ -41,11 +40,23 @@ function normalizeRelativeShopPath(value: string, shopSlug: string): string {
     .replace(/^\/+/, "")
     .split("/")
     .map(safeSegment)
-    .filter(Boolean);
-  const safePath = segments.join("/");
+    .filter((segment) => segment && segment !== "." && segment !== "..");
+
+  // Page links already saved in a shop profile can include this path more than once.
+  let pageStart = 0;
+  while (
+    shopSlug &&
+    pathPart.startsWith("/") &&
+    segments[pageStart] === "shop" &&
+    segments[pageStart + 1] === shopSlug
+  ) {
+    pageStart += 2;
+  }
+
+  const safePath = segments.slice(pageStart).join("/");
   const base = shopSlug ? `/shop/${shopSlug}` : "";
-  if (!safePath) return base || "/";
-  return `${base}/${safePath}${suffix}`;
+  const href = safePath ? `${base}/${safePath}` : base || "/";
+  return `${href}${suffix}`;
 }
 
 export function sanitizeStorefrontHref(

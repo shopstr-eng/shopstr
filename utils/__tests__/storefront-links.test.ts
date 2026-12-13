@@ -27,6 +27,51 @@ describe("storefront link sanitization", () => {
     ).toBe("/shop/securityshop/orders");
   });
 
+  it("keeps page nav links usable after saving and resaving", () => {
+    const link = {
+      label: "About",
+      href: "about?from=menu#story",
+      isPage: true,
+    };
+    const saved = sanitizeStorefrontConfigLinks({
+      shopSlug: "securityshop",
+      navLinks: [link],
+      footer: { navLinks: [link] },
+    });
+    const expectedHref = "/shop/securityshop/about?from=menu#story";
+    const expectedLink = { ...link, href: expectedHref };
+
+    expect(saved.navLinks).toEqual([expectedLink]);
+    expect(saved.footer?.navLinks).toEqual([expectedLink]);
+    expect(sanitizeStorefrontConfigLinks(saved)).toEqual(saved);
+  });
+
+  it("repairs page links with repeated shop paths from earlier saves", () => {
+    expect(
+      sanitizeStorefrontNavHref(
+        {
+          label: "About",
+          href: "/shop/securityshop/shop/securityshop/shop/securityshop/about?from=menu#story",
+          isPage: true,
+        },
+        "securityshop"
+      )
+    ).toBe("/shop/securityshop/about?from=menu#story");
+  });
+
+  it("keeps the query and fragment on a saved link to the shop homepage", () => {
+    expect(
+      sanitizeStorefrontNavHref(
+        {
+          label: "Shop",
+          href: "/shop/securityshop?from=menu#products",
+          isPage: true,
+        },
+        "securityshop"
+      )
+    ).toBe("/shop/securityshop?from=menu#products");
+  });
+
   it("falls back when custom nav links use blocked schemes", () => {
     expect(
       sanitizeStorefrontNavHref(
