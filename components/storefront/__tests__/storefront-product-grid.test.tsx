@@ -13,7 +13,11 @@ jest.mock("@/components/utility-components/product-card", () => ({
   }) => <a href={href}>{productData.title}</a>,
 }));
 
-function renderGrid(layout: "featured" | "grid" | "list", count: number) {
+function renderGrid(
+  layout: "featured" | "grid" | "list",
+  count: number,
+  { firstHidden = false, limit }: { firstHidden?: boolean; limit?: number } = {}
+) {
   const products: ProductData[] = Array.from({ length: count }, (_, index) => ({
     id: String(index + 1),
     title: `Product ${index + 1}`,
@@ -27,11 +31,13 @@ function renderGrid(layout: "featured" | "grid" | "list", count: number) {
     currency: "sats",
     price: 100,
     totalCost: 100,
+    visibility: firstHidden && index === 0 ? "hidden" : "on-sale",
   }));
 
   render(
     <StorefrontProductGrid
       products={products}
+      limit={limit}
       layout={layout}
       colors={{
         primary: "#ffffff",
@@ -49,6 +55,11 @@ function listingLinks() {
 }
 
 describe("StorefrontProductGrid", () => {
+  it("applies the featured limit after excluding hidden products", () => {
+    renderGrid("featured", 3, { firstHidden: true, limit: 1 });
+    expect(listingLinks()).toEqual(["/listing/Product-2"]);
+  });
+
   it.each([25, 49])(
     "shows every product in a %i-product Featured catalog",
     (count) => {

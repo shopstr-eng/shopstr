@@ -65,16 +65,19 @@ jest.mock("@heroui/react", () => {
     Switch: ({
       "aria-label": label,
       isSelected,
+      isDisabled,
       onValueChange,
     }: {
       "aria-label"?: string;
       isSelected: boolean;
+      isDisabled?: boolean;
       onValueChange: (selected: boolean) => void;
     }) => (
       <input
         aria-label={label}
         type="checkbox"
         checked={isSelected}
+        disabled={isDisabled}
         onChange={(event) => onValueChange(event.target.checked)}
       />
     ),
@@ -127,6 +130,7 @@ function renderEdit(event: NostrEvent, d?: string) {
         categories: ["Art"],
         d,
         quantity: parseTags(event)?.quantity,
+        visibility: parseTags(event)?.visibility,
         rawEvent: event,
       })}
       handleModalToggle={jest.fn()}
@@ -179,6 +183,54 @@ async function saveEdit(event: NostrEvent, d?: string) {
 }
 
 afterEach(() => jest.clearAllMocks());
+
+it("keeps a hidden listing hidden after editing its price", async () => {
+  const hiddenEvent = {
+    ...previousEvent,
+    tags: [...previousEvent.tags, ["visibility", "hidden"]],
+  };
+  await saveEdit(hiddenEvent, "my-listing");
+
+  expect(screen.getByRole("checkbox", { name: "Hide listing" })).toBeChecked();
+  expect(jest.mocked(PostListing).mock.calls[0]?.[0]).toContainEqual([
+    "visibility",
+    "hidden",
+  ]);
+  expect(finalizeAndSendNostrEvent).not.toHaveBeenCalled();
+});
+
+it("publishes a public revision when the seller switches Hide listing off", async () => {
+  renderEdit(
+    {
+      ...previousEvent,
+      tags: [...previousEvent.tags, ["visibility", "hidden"]],
+    },
+    "my-listing"
+  );
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Hide listing" }));
+  submitEdit();
+
+  await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+  const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+  expect(tags.find(([type]) => type === "visibility")).toBeUndefined();
+  expect(parseTags({ ...previousEvent, tags })?.visibility).toBe("on-sale");
+});
+
+it("turns off flash sale broadcasting when the seller hides a listing", async () => {
+  renderEdit(previousEvent, "my-listing");
+  const flashSale = screen.getByRole("checkbox", {
+    name: "Post as Flash Sale",
+  });
+  fireEvent.click(flashSale);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Hide listing" }));
+  expect(flashSale).toBeDisabled();
+  expect(flashSale).not.toBeChecked();
+  submitEdit();
+
+  await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+  expect(finalizeAndSendNostrEvent).not.toHaveBeenCalled();
+});
 
 it("publishes an edit at the same address and only removes the old card locally", async () => {
   const { handleDelete, removeDeletedProductEvent } = await saveEdit(

@@ -32,9 +32,13 @@ import { getStorefrontCartQuantity } from "@/utils/storefront-cart";
 import { useLocalStorageSubscription } from "@/utils/hooks/useLocalStorageSubscription";
 import { nip19 } from "nostr-tools";
 import { sanitizeUrl } from "@braintree/sanitize-url";
-import { ProductData } from "@/utils/parsers/product-parser-functions";
-import parseTags from "@/utils/parsers/product-parser-functions";
-import { productSatisfiesPriceFilter } from "@/utils/parsers/product-filter-helpers";
+import parseTags, {
+  ProductData,
+} from "@/utils/parsers/product-parser-functions";
+import {
+  isProductDiscoverable,
+  productSatisfiesPriceFilter,
+} from "@/utils/parsers/product-filter-helpers";
 import Link from "next/link";
 import StorefrontHero from "./storefront-hero";
 import StorefrontProductGrid from "./storefront-product-grid";
@@ -216,12 +220,13 @@ export default function StorefrontLayout({
   const sellerProducts = useMemo(() => {
     if (!shopPubkey || !productContext.productEvents.length) return [];
     return productContext.productEvents
-      .filter((event: any) => event.pubkey === shopPubkey)
-      .map((event: any) => parseTags(event))
+      .filter((event) => event.pubkey === shopPubkey)
+      .map(parseTags)
       .filter((p: ProductData | undefined): p is ProductData => p !== undefined)
       .filter(productSatisfiesPriceFilter);
   }, [shopPubkey, productContext.productEvents]);
 
+  const productCount = sellerProducts.filter(isProductDiscoverable).length;
   const profile = profileContext.profileData.get(shopPubkey);
   const shopName = shop?.content?.name || profile?.content?.name || "Shop";
   const shopAbout = shop?.content?.about || profile?.content?.about || "";
@@ -759,7 +764,7 @@ export default function StorefrontLayout({
                   bannerUrl={bannerUrl}
                   pictureUrl={pictureUrl}
                   colors={colors}
-                  productCount={sellerProducts.length}
+                  productCount={productCount}
                   reviewCount={reviewCount}
                 />
               </div>
@@ -820,7 +825,7 @@ export default function StorefrontLayout({
                         </p>
                       )}
                       <div className="mt-2 flex items-center gap-3 text-sm opacity-60">
-                        <span>{sellerProducts.length} products</span>
+                        <span>{productCount} products</span>
                         {reviewCount > 0 && <span>{reviewCount} reviews</span>}
                       </div>
                     </div>
