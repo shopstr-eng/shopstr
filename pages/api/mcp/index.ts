@@ -768,13 +768,35 @@ export default async function handler(
 
   res.setHeader("X-Response-Time-Start", requestStart.toString());
 
-  const originalEnd = res.end.bind(res);
-  (res as any).end = function (...args: any[]) {
-    const durationMs = Date.now() - requestStart;
-    res.setHeader("X-Response-Time", `${durationMs}ms`);
-    recordRequest(durationMs, res.statusCode < 400, req.body?.method);
-    return originalEnd(...args);
+  let responseTimeSet = false;
+  let metricsRecorded = false;
+  const setResponseTimeHeader = (durationMs: number) => {
+    if (!responseTimeSet && !res.headersSent) {
+      responseTimeSet = true;
+      res.setHeader("X-Response-Time", `${durationMs}ms`);
+    }
   };
+
+  if (typeof res.writeHead === "function") {
+    const originalWriteHead = res.writeHead;
+    res.writeHead = function (
+      ...args: Parameters<NextApiResponse["writeHead"]>
+    ) {
+      setResponseTimeHeader(Date.now() - requestStart);
+      return Reflect.apply(originalWriteHead, res, args);
+    } as NextApiResponse["writeHead"];
+  }
+
+  const originalEnd = res.end;
+  res.end = function (...args: Parameters<NextApiResponse["end"]>) {
+    const durationMs = Date.now() - requestStart;
+    setResponseTimeHeader(durationMs);
+    if (!metricsRecorded) {
+      metricsRecorded = true;
+      recordRequest(durationMs, res.statusCode < 400, req.body?.method);
+    }
+    return Reflect.apply(originalEnd, res, args);
+  } as NextApiResponse["end"];
 
   if (req.method === "POST") {
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
@@ -874,8 +896,11 @@ export default async function handler(
         });
       }
       if (apiKey.id !== session.apiKey.id) return rejectSessionMismatch(res);
-      await session.transport.handleRequest(req as any, res as any);
-      sessions.delete(sessionId);
+      try {
+        await session.transport.handleRequest(req as any, res as any);
+      } finally {
+        sessions.delete(sessionId);
+      }
       return;
     }
     return res.status(404).json({
