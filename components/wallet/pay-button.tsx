@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { useTheme } from "next-themes";
 import {
@@ -58,6 +58,9 @@ const PayButton = () => {
 
   // const [totalAmount, setTotalAmount] = useState(0);
   const [feeReserveAmount, setFeeReserveAmount] = useState("");
+  // Each fee lookup takes a number; only the latest one may set the fee, so a
+  // slow quote for an invoice that was since replaced or cleared is dropped.
+  const latestFeeRequest = useRef(0);
 
   const { signer } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
@@ -78,6 +81,8 @@ const PayButton = () => {
 
   const handleTogglePayModal = () => {
     payReset();
+    latestFeeRequest.current += 1;
+    setFeeReserveAmount("");
     setShowPayModal(!showPayModal);
   };
 
@@ -87,6 +92,7 @@ const PayButton = () => {
   };
 
   const calculateFee = async (input: string) => {
+    const request = ++latestFeeRequest.current;
     setFeeReserveAmount("");
     const invoice = normalizeInvoice(input);
     if (invoice && /^lnbc/.test(invoice)) {
@@ -94,6 +100,7 @@ const PayButton = () => {
       const wallet = new CashuWallet(mint);
       await wallet.loadMint();
       const meltQuote = await wallet?.createMeltQuoteBolt11(invoice);
+      if (request !== latestFeeRequest.current) return;
       if (meltQuote) {
         setFeeReserveAmount(
           formatWithCommas(meltQuote.fee_reserve.toNumber(), "sats")
@@ -101,8 +108,6 @@ const PayButton = () => {
       } else {
         setFeeReserveAmount("");
       }
-    } else {
-      setFeeReserveAmount("");
     }
   };
 
@@ -338,11 +343,7 @@ const PayButton = () => {
                         onChange={async (e) => {
                           const newValue = e.target.value;
                           onChange(newValue);
-                          try {
-                            await calculateFee(newValue);
-                          } catch {
-                            setFeeReserveAmount("");
-                          }
+                          await calculateFee(newValue).catch(() => {});
                         }}
                         onBlur={onBlur} // notify when input is touched/blur
                         value={value}
