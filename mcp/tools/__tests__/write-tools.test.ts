@@ -1942,6 +1942,16 @@ describe("registerWriteTools — (community & messaging)", () => {
       deliveryDays: 3,
     };
 
+    it.each([-2, 1e9])(
+      "rejects deliveryDays %p before loading or messaging the order",
+      async (deliveryDays) => {
+        const result = await getCallback()({ ...baseParams, deliveryDays });
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toMatch(/delivery estimate/i);
+        expect(getMcpOrder).not.toHaveBeenCalled();
+        expect(createGiftWrapEvent).not.toHaveBeenCalled();
+      }
+    );
     it("returns 'Order not found' when getMcpOrder resolves null", async () => {
       jest.mocked(getMcpOrder).mockResolvedValueOnce(null);
       const tool = getCallback();

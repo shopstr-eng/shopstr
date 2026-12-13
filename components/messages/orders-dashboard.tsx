@@ -1,5 +1,7 @@
 "use client";
 
+import { invalidShippingEstimate, shippingEta } from "@/utils/shipping-eta";
+
 import { hodlDisplayStatus } from "@/utils/lightning/hodl-fulfillment";
 import { updateHodlOrderFulfillment } from "@/utils/lightning/hodl-order-client";
 
@@ -1130,15 +1132,11 @@ const OrdersDashboard = ({
         randomNsecForReceiverRef.current
       );
 
-      const deliveryDelay = Number(data["Delivery Time"]);
-      if (!Number.isFinite(deliveryDelay) || deliveryDelay < 0)
-        throw new Error("Delivery estimate must be zero or more.");
-      const currentTimestamp = Math.floor(Date.now() / 1000);
-      const futureTimestamp =
-        currentTimestamp +
-        Math.round(
-          deliveryDelay * (selectedOrder.hodlPaymentHash ? 60 : 24 * 60 * 60)
-        );
+      const futureTimestamp = shippingEta(
+        data["Delivery Time"],
+        selectedOrder.hodlPaymentHash ? "minutes" : "days"
+      );
+      if (futureTimestamp === null) throw new Error(invalidShippingEstimate);
 
       const humanReadableDate = new Date(
         futureTimestamp * 1000
@@ -2051,6 +2049,11 @@ const OrdersDashboard = ({
                 control={shippingControl}
                 rules={{
                   required: "Expected delivery time is required.",
+                  validate: (value) =>
+                    shippingEta(
+                      value,
+                      selectedOrder?.hodlPaymentHash ? "minutes" : "days"
+                    ) !== null || invalidShippingEstimate,
                 }}
                 render={({
                   field: { onChange, onBlur, value },

@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { invalidShippingEstimate, shippingEta } from "@/utils/shipping-eta";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   McpNostrSigner,
@@ -1844,6 +1845,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .describe("Shipping carrier name (e.g. 'USPS', 'FedEx', 'UPS', 'DHL')"),
       deliveryDays: z
         .number()
+        .nonnegative()
         .describe("Estimated number of days until delivery"),
       productAddress: z
         .string()
@@ -1863,6 +1865,18 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       try {
         const { getMcpOrder, updateMcpOrderStatus } =
           await import("@/mcp/tools/purchase-tools");
+        const etaTimestamp = shippingEta(
+          params.deliveryDays,
+          "days",
+          startTime
+        );
+        if (etaTimestamp === null) {
+          return errorResponse(
+            "Invalid delivery estimate",
+            invalidShippingEstimate,
+            startTime
+          );
+        }
         const order = await getMcpOrder(params.orderId);
 
         if (!order) {
@@ -1889,8 +1903,6 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           defaultRelays.length > 0 ? defaultRelays[0]! : "wss://relay.damus.io";
 
         const currentTimestamp = Math.floor(Date.now() / 1000);
-        const etaTimestamp =
-          currentTimestamp + params.deliveryDays * 24 * 60 * 60;
         const humanReadableDate = new Date(
           etaTimestamp * 1000
         ).toLocaleDateString("en-US", {
