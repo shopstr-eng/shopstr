@@ -2320,6 +2320,60 @@ describe("db-service helpers", () => {
       }
     });
 
+    test("getHighestOrderStatus returns the furthest status on any message of the order", async () => {
+      // The buyer canceled on their message; the seller's newer message still
+      // says confirmed because each side's write only reaches its own rows.
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({
+          rows: [{ order_status: "confirmed" }, { order_status: "canceled" }],
+          rowCount: 2,
+        })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(mod.getHighestOrderStatus("order-1")).resolves.toBe(
+          "canceled"
+        );
+      });
+
+      expect(client.query).toHaveBeenCalledWith(
+        expect.not.stringContaining("DISTINCT ON"),
+        ["order-1"]
+      );
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("getHighestOrderStatus returns undefined for an order with no status", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({ rows: [], rowCount: 0 })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.getHighestOrderStatus("order-1")
+        ).resolves.toBeUndefined();
+      });
+    });
+
+    test("getHighestOrderStatus rethrows query errors and releases client", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => {
+          throw new Error("highest order status failed");
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(mod.getHighestOrderStatus("order-1")).rejects.toThrow(
+          "highest order status failed"
+        );
+      });
+
+      expect(client.release).toHaveBeenCalled();
+    });
+
     test("getOrderStatuses returns empty object on query error and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")

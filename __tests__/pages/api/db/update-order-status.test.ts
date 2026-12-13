@@ -1,7 +1,7 @@
 const verifyNip98RequestMock = jest.fn();
 const getOrderParticipantsMock = jest.fn();
 const updateOrderStatusMock = jest.fn();
-const getOrderStatusesMock = jest.fn();
+const getHighestOrderStatusMock = jest.fn();
 
 jest.mock("@/utils/nostr/nip98-auth", () => ({
   verifyNip98Request: (...args: unknown[]) => verifyNip98RequestMock(...args),
@@ -10,7 +10,8 @@ jest.mock("@/utils/nostr/nip98-auth", () => ({
 jest.mock("@/utils/db/db-service", () => ({
   getOrderParticipants: (...args: unknown[]) =>
     getOrderParticipantsMock(...args),
-  getOrderStatuses: (...args: unknown[]) => getOrderStatusesMock(...args),
+  getHighestOrderStatus: (...args: unknown[]) =>
+    getHighestOrderStatusMock(...args),
   updateOrderStatus: (...args: unknown[]) => updateOrderStatusMock(...args),
 }));
 
@@ -36,8 +37,8 @@ describe("/api/db/update-order-status", () => {
     verifyNip98RequestMock.mockReset();
     getOrderParticipantsMock.mockReset();
     updateOrderStatusMock.mockReset();
-    getOrderStatusesMock.mockReset();
-    getOrderStatusesMock.mockResolvedValue({});
+    getHighestOrderStatusMock.mockReset();
+    getHighestOrderStatusMock.mockResolvedValue(undefined);
   });
 
   it("authorizes status changes using the target order participants only", async () => {
@@ -181,7 +182,7 @@ describe("/api/db/update-order-status", () => {
         sellerPubkey: "seller-on-target-order",
         source: "order_participants",
       });
-      getOrderStatusesMock.mockResolvedValue({ "order-123": currentStatus });
+      getHighestOrderStatusMock.mockResolvedValue(currentStatus);
 
       const req = {
         method: "POST",
@@ -192,7 +193,7 @@ describe("/api/db/update-order-status", () => {
 
       await handler(req, res as any);
 
-      expect(getOrderStatusesMock).toHaveBeenCalledWith(["order-123"]);
+      expect(getHighestOrderStatusMock).toHaveBeenCalledWith("order-123");
       expect(updateOrderStatusMock).not.toHaveBeenCalled();
       expect(res.statusCode).toBe(409);
     }
@@ -208,7 +209,7 @@ describe("/api/db/update-order-status", () => {
       sellerPubkey: "seller-on-target-order",
       source: "order_participants",
     });
-    getOrderStatusesMock.mockResolvedValue({ "order-123": "shipped" });
+    getHighestOrderStatusMock.mockResolvedValue("shipped");
 
     const req = {
       method: "POST",
@@ -221,5 +222,37 @@ describe("/api/db/update-order-status", () => {
 
     expect(updateOrderStatusMock).toHaveBeenCalled();
     expect(res.statusCode).toBe(200);
+  });
+
+  it("does not write the status when the current status cannot be read", async () => {
+    const errorSpy = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    try {
+      verifyNip98RequestMock.mockResolvedValue({
+        ok: true,
+        pubkey: "seller-on-target-order",
+      });
+      getOrderParticipantsMock.mockResolvedValue({
+        buyerPubkey: "buyer-on-target-order",
+        sellerPubkey: "seller-on-target-order",
+        source: "order_participants",
+      });
+      getHighestOrderStatusMock.mockRejectedValue(new Error("db down"));
+
+      const req = {
+        method: "POST",
+        headers: {},
+        body: { orderId: "order-123", status: "shipped" },
+      } as any;
+      const res = createResponse();
+
+      await handler(req, res as any);
+
+      expect(updateOrderStatusMock).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(500);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

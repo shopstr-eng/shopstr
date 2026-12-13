@@ -7,6 +7,7 @@ import { selectPreferredReplaceableEvent } from "../nostr/replaceable-events";
 import { getConfiguredArbiterNostrPubkey } from "../nostr/arbiter-pubkey";
 import { findListingBySlug } from "../url-slugs";
 import { normalizeDiscountCode } from "../discount-code";
+import { getOrderStatusPriority } from "../orders/order-status-rules";
 import {
   PRODUCT_KIND,
   buildProductAddress,
@@ -3062,6 +3063,43 @@ export async function getOrderStatuses(
   } catch (error) {
     console.error("Failed to get order statuses:", error);
     return {};
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+}
+
+// The furthest status on any message of the order. Each side's status write
+// only reaches the messages it sent or received, so the newest message can
+// still show a status the other side has already moved past (e.g. a seller's
+// "confirmed" after the buyer canceled on their own message). Errors are
+// thrown so callers guarding a status change fail closed.
+export async function getHighestOrderStatus(
+  orderId: string
+): Promise<string | undefined> {
+  const dbPool = getDbPool();
+  let client;
+
+  try {
+    client = await dbPool.connect();
+    const result = await client.query(
+      `SELECT DISTINCT order_status
+       FROM message_events
+       WHERE order_id = $1 AND order_status IS NOT NULL`,
+      [orderId]
+    );
+
+    let highest: string | undefined;
+    for (const row of result.rows) {
+      if (
+        getOrderStatusPriority(row.order_status) >
+        getOrderStatusPriority(highest)
+      ) {
+        highest = row.order_status;
+      }
+    }
+    return highest;
   } finally {
     if (client) {
       client.release();

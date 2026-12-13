@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import {
   getOrderParticipants,
-  getOrderStatuses,
+  getHighestOrderStatus,
   updateOrderStatus,
 } from "@/utils/db/db-service";
 import { verifyNip98Request } from "@/utils/nostr/nip98-auth";
@@ -76,7 +76,7 @@ export default async function handler(
       });
     }
 
-    const currentStatus = (await getOrderStatuses([orderId]))[orderId];
+    const currentStatus = await getHighestOrderStatus(orderId);
     if (!canTransitionOrderStatus(currentStatus, status)) {
       return res.status(409).json({
         error: `Order is already ${currentStatus}; its status cannot go back to ${status}.`,
