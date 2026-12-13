@@ -187,6 +187,27 @@ export default function ProductForm({
     }
     if (publishFlashSale && quantity === 0) return;
 
+    // A volume or weight price replaces the main price, so a missing one
+    // would sell that option for nothing.
+    for (const [optionsField, pricesField, label] of [
+      ["Volumes", "Volume Prices", "volume"],
+      ["Weights", "Weight Prices", "weight"],
+    ] as const) {
+      const options = data[optionsField];
+      if (!options) continue;
+      const optionList = Array.isArray(options)
+        ? options
+        : (options as string).split(",").filter(Boolean);
+      const prices = data[pricesField] as Map<string, number> | undefined;
+      if (optionList.some((option) => !((prices?.get(option) ?? 0) >= 1))) {
+        setShowOptionalTags(true);
+        setError(pricesField, {
+          message: `Set a price of at least 1 for each ${label}.`,
+        });
+        return;
+      }
+    }
+
     if (images.length === 0) {
       setImageError("At least one image is required.");
       return;
@@ -1312,6 +1333,7 @@ export default function ProductForm({
                         ? newValue
                         : newValue.split(",").filter(Boolean);
                       onChange(newVolumes);
+                      clearErrors("Volume Prices");
                     };
 
                     return (
@@ -1351,6 +1373,7 @@ export default function ProductForm({
                   control={control}
                   render={({
                     field: { onChange, value = new Map<string, number>() },
+                    fieldState: { error },
                   }) => {
                     const handlePriceChange = (
                       volume: string,
@@ -1359,6 +1382,7 @@ export default function ProductForm({
                       const newPrices = new Map(value);
                       newPrices.set(volume, price);
                       onChange(newPrices);
+                      clearErrors("Volume Prices");
                     };
 
                     const volumes = watch("Volumes");
@@ -1382,6 +1406,7 @@ export default function ProductForm({
                               type="number"
                               step="0.01"
                               min="0"
+                              aria-label={`${volume} price`}
                               value={(value.get(volume) || 0).toString()}
                               onChange={(e) =>
                                 handlePriceChange(
@@ -1400,6 +1425,14 @@ export default function ProductForm({
                             />
                           </div>
                         ))}
+                        {error?.message && (
+                          <p
+                            role="alert"
+                            className="text-danger w-full text-sm"
+                          >
+                            {error.message}
+                          </p>
+                        )}
                         {volumeArray.length > 0 && (
                           <div className="text-light-text dark:text-dark-text w-full text-xs opacity-75">
                             Note: Volume prices will override the main product
@@ -1434,6 +1467,7 @@ export default function ProductForm({
                         ? newValue
                         : newValue.split(",").filter(Boolean);
                       onChange(newWeights);
+                      clearErrors("Weight Prices");
                     };
 
                     return (
@@ -1478,6 +1512,7 @@ export default function ProductForm({
                   control={control}
                   render={({
                     field: { onChange, value = new Map<string, number>() },
+                    fieldState: { error },
                   }) => {
                     const handlePriceChange = (
                       weight: string,
@@ -1486,6 +1521,7 @@ export default function ProductForm({
                       const newPrices = new Map(value);
                       newPrices.set(weight, price);
                       onChange(newPrices);
+                      clearErrors("Weight Prices");
                     };
 
                     const weights = watch("Weights");
@@ -1509,6 +1545,7 @@ export default function ProductForm({
                               type="number"
                               step="0.01"
                               min="0"
+                              aria-label={`${weight} price`}
                               value={(value.get(weight) || 0).toString()}
                               onChange={(e) =>
                                 handlePriceChange(
@@ -1527,6 +1564,14 @@ export default function ProductForm({
                             />
                           </div>
                         ))}
+                        {error?.message && (
+                          <p
+                            role="alert"
+                            className="text-danger w-full text-sm"
+                          >
+                            {error.message}
+                          </p>
+                        )}
                         {weightArray.length > 0 && (
                           <div className="text-light-text dark:text-dark-text w-full text-xs opacity-75">
                             Note: Weight prices will override the main product

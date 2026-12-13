@@ -30,19 +30,20 @@ jest.mock("@heroui/react", () => {
     ),
     Input: ({
       label,
+      "aria-label": ariaLabel,
       type,
       value,
       onChange,
       endContent,
       errorMessage,
     }: ComponentProps<"input"> & {
-      label: string;
+      label?: string;
       endContent?: ReactNode;
       errorMessage?: string;
     }) => (
       <>
         <input
-          aria-label={label}
+          aria-label={label ?? ariaLabel}
           type={type}
           value={value ?? ""}
           onChange={onChange}
@@ -131,6 +132,10 @@ function renderEdit(event: NostrEvent, d?: string) {
         d,
         quantity: parseTags(event)?.quantity,
         visibility: parseTags(event)?.visibility,
+        volumes: parseTags(event)?.volumes,
+        volumePrices: parseTags(event)?.volumePrices,
+        weights: parseTags(event)?.weights,
+        weightPrices: parseTags(event)?.weightPrices,
         rawEvent: event,
       })}
       handleModalToggle={jest.fn()}
@@ -376,3 +381,39 @@ it("blocks flash sale publication while stock is zero", async () => {
   submitEdit();
   await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
 });
+
+it.each([
+  { tag: "volume", option: "250g", other: "500g" },
+  { tag: "weight", option: "1kg", other: "2kg" },
+])(
+  "asks for a price before saving a $tag that has none",
+  async ({ tag, option, other }) => {
+    renderEdit(
+      {
+        ...previousEvent,
+        tags: [...previousEvent.tags, [tag, option, "0"], [tag, other, "1800"]],
+      },
+      "my-listing"
+    );
+    submitEdit();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Set a price of at least 1 for each ${tag}.`
+    );
+    expect(PostListing).not.toHaveBeenCalled();
+
+    fireEvent.change(
+      screen.getByRole("spinbutton", { name: `${option} price` }),
+      { target: { value: "900" } }
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+    expect(tags.filter(([name]) => name === tag)).toEqual([
+      [tag, option, "900"],
+      [tag, other, "1800"],
+    ]);
+  }
+);
