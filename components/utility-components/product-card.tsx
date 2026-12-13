@@ -31,6 +31,7 @@ import {
   isP2pkEscrowFeatureEnabled,
 } from "@/utils/cashu/p2pk-checkout";
 import {
+  getListingReportAddress,
   EMPTY_REPORT_MODERATION_SIGNAL,
   getReportModerationLabel,
   ReportModerationSignal,
@@ -70,6 +71,7 @@ export default function ProductCard({
     targetLabel: "listing",
     reportedPubkey: productData.pubkey,
     reportedEventId: productData.id,
+    reportedAddress: getListingReportAddress(productData),
     onRequireLogin: onOpen,
   });
 

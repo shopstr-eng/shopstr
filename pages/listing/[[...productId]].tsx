@@ -44,6 +44,7 @@ import { NostrEvent } from "@/utils/types/types";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import SignInModal from "@/components/sign-in/SignInModal";
 import useReportEventFlow from "@/components/utility-components/use-report-event-flow";
+import { getListingReportAddress } from "@/utils/nostr/report-moderation";
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
@@ -231,6 +232,7 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
     targetLabel: "listing",
     reportedPubkey: productData?.pubkey,
     reportedEventId: productData?.id,
+    reportedAddress: getListingReportAddress(productData),
     onRequireLogin: onOpen,
   });
   const profileMap = useContext(ProfileMapContext).profileData;

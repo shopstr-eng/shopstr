@@ -55,6 +55,7 @@ import ProductRatingSummary from "@/components/product-rating-summary";
 import { RawEventModal, EventIdModal } from "./modals/event-modals";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import useReportEventFlow from "./use-report-event-flow";
+import { getListingReportAddress } from "@/utils/nostr/report-moderation";
 import { CartDiscountsMap, isCartDiscountsMap } from "@/utils/cart-discounts";
 
 const SUMMARY_CHARACTER_LIMIT = 100;
@@ -103,6 +104,7 @@ export default function CheckoutCard({
     targetLabel: "listing",
     reportedPubkey: productData.pubkey,
     reportedEventId: productData.id,
+    reportedAddress: getListingReportAddress(productData),
     onRequireLogin: onOpen,
   });
 
