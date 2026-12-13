@@ -766,9 +766,10 @@ describe("onFormSubmit — payment dispatch", () => {
   });
 
   it("dispatches to handleCashuPayment when paymentType is 'cashu'", async () => {
-    const { products } = renderDigitalReadyToPay({
-      tokens: [{ id: "ks1", amount: 1000, secret: "s1" }],
-    });
+    const { products, setCashuPaymentSent, setCashuPaymentFailed } =
+      renderDigitalReadyToPay({
+        tokens: [{ id: "ks1", amount: 1000, secret: "s1" }],
+      });
     mockFetchJsonOnce(makeCartQuoteResponse(products));
 
     fireEvent.click(screen.getByRole("button", { name: /Pay with Cashu/ }));
@@ -778,6 +779,16 @@ describe("onFormSubmit — payment dispatch", () => {
     expect(JSON.parse(requestInit.body).priceOnly).toBe(true);
     expect(screen.queryByText("Lightning Invoice")).not.toBeInTheDocument();
     expect(mockNostrWebLNProvider).not.toHaveBeenCalled();
+    // Let the Cashu payment finish here; otherwise it keeps running and calls
+    // safeSwap during a later test.
+    await waitFor(
+      () =>
+        expect(
+          setCashuPaymentSent.mock.calls.length > 0 ||
+            setCashuPaymentFailed.mock.calls.length > 0
+        ).toBe(true),
+      { timeout: 9000 }
+    );
   });
 
   it("dispatches to handleNWCPayment when paymentType is 'nwc'", async () => {
