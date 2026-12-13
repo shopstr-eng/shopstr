@@ -44,13 +44,7 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 
-// The shipping form's delivery estimate in days, or null when it is blank, not
-// a number or negative. Fractions are kept: the ETA is rounded to the second.
-function parseDeliveryDays(value: string | undefined): number | null {
-  if (value === undefined || value.trim() === "") return null;
-  const days = Number(value);
-  return Number.isFinite(days) && days >= 0 ? days : null;
-}
+import { invalidShippingEstimate, shippingEta } from "@/utils/shipping-eta";
 
 const ChatPanel = ({
   handleGoBack,
@@ -241,13 +235,8 @@ const ChatPanel = ({
       );
 
       // Convert delivery days to future unix timestamp
-      const daysToAdd = parseDeliveryDays(data["Delivery Time"]);
-      if (daysToAdd === null) {
-        throw new Error("Delivery estimate must be zero or more days.");
-      }
-      const currentTimestamp = Math.floor(Date.now() / 1000); // Current unix timestamp in seconds
-      const futureTimestamp =
-        currentTimestamp + Math.round(daysToAdd * 24 * 60 * 60); // Add days in seconds
+      const futureTimestamp = shippingEta(data["Delivery Time"], "days");
+      if (futureTimestamp === null) throw new Error(invalidShippingEstimate);
 
       // Create a human-readable date format
       const humanReadableDate = new Date(
@@ -438,8 +427,8 @@ const ChatPanel = ({
                     rules={{
                       required: "Expected delivery time is required.",
                       validate: (value) =>
-                        parseDeliveryDays(value) !== null ||
-                        "Expected delivery time must be zero or more days.",
+                        shippingEta(value, "days") !== null ||
+                        invalidShippingEstimate,
                     }}
                     render={({
                       field: { onChange, onBlur, value },

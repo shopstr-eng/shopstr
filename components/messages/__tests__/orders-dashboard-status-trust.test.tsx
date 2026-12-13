@@ -910,6 +910,32 @@ describe("OrdersDashboard seller payouts", () => {
     }
   );
 
+  it("keeps the shipping form open when the ETA exceeds the date range", async () => {
+    const publish = jest.fn();
+    renderDashboard(BOB, [payout("ecash", "20000")], {
+      ...sellerView,
+      nostr: { publish },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Send Shipping Update" })
+    );
+    await userEvent.type(
+      screen.getByLabelText(/Expected Delivery Time/i),
+      "1000000000"
+    );
+    await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
+    await userEvent.type(screen.getByLabelText(/Tracking Number/i), "12345XYZ");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm Shipping" })
+    );
+    expect(
+      await screen.findByText(
+        "Enter a delivery estimate that gives a valid arrival date."
+      )
+    ).toBeInTheDocument();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it("includes the purchased quantity in the published shipping message", async () => {
     for (const fill of [3, 4]) {
       const key = new Uint8Array(32).fill(fill);

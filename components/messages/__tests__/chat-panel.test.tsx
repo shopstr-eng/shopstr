@@ -471,23 +471,28 @@ describe("ChatPanel Component", () => {
       });
     });
 
-    it("refuses a negative delivery time and sends nothing to the buyer", async () => {
-      await renderComponent({ isPayment: true });
-      await submitShippingForm("-2");
+    it.each(["-2", "1e9"])(
+      "refuses delivery time %s and sends nothing to the buyer",
+      async (value) => {
+        await renderComponent({ isPayment: true });
+        await submitShippingForm(value);
 
-      expect(
-        await screen.findByText(
-          "Expected delivery time must be zero or more days."
-        )
-      ).toBeInTheDocument();
-      expect(giftWrapHelpers.constructGiftWrappedEvent).not.toHaveBeenCalled();
-      expect(
-        giftWrapHelpers.sendGiftWrappedMessageEvent
-      ).not.toHaveBeenCalled();
-      expect(
-        screen.getByRole("button", { name: /Confirm Shipping/i })
-      ).toBeInTheDocument();
-    });
+        expect(
+          await screen.findByText(
+            "Enter a delivery estimate that gives a valid arrival date."
+          )
+        ).toBeInTheDocument();
+        expect(
+          giftWrapHelpers.constructGiftWrappedEvent
+        ).not.toHaveBeenCalled();
+        expect(
+          giftWrapHelpers.sendGiftWrappedMessageEvent
+        ).not.toHaveBeenCalled();
+        expect(
+          screen.getByRole("button", { name: /Confirm Shipping/i })
+        ).toBeInTheDocument();
+      }
+    );
 
     it("keeps a fractional delivery time in the ETA instead of truncating it", async () => {
       const now = Date.UTC(2026, 11, 12, 12, 0, 0);
