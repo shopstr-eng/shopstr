@@ -887,6 +887,75 @@ describe("handleCreateOrder validation & pricing", () => {
     });
   });
 
+  describe("bulk bundle stock", () => {
+    it("rejects bundles whose units are more than the listing stock", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["quantity", "15"],
+          ["bulk", "10", "9000"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedBulkUnits: 10,
+        quantity: 2,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: "Insufficient stock",
+        available: 15,
+        requested: 20,
+      });
+    });
+
+    it("rejects bundles whose units are more than the selected size's stock", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["size", "S", "15"],
+          ["bulk", "10", "9000"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedSize: "S",
+        selectedBulkUnits: 10,
+        quantity: 2,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: 'Insufficient stock for size "S"',
+        available: 15,
+        requested: 20,
+      });
+    });
+
+    it("still names an unknown bulk tier instead of reporting stock", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["quantity", "15"],
+          ["bulk", "10", "9000"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedBulkUnits: 99,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: "Invalid bulk tier: 99 units",
+      });
+    });
+  });
+
   describe("shipping cost", () => {
     it.each(["Free", "Free/Pickup", "Pickup", "N/A"])(
       "zeroes shippingCost for shippingType %s even if the listing's tag carries a nonzero cost",

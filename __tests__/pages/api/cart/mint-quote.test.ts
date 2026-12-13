@@ -242,6 +242,22 @@ describe("/api/cart/mint-quote", () => {
         ],
         { quantity: 3, selectedBulkOption: 5 },
       ],
+      [
+        "the listing quantity when the bundles hold more units than the stock",
+        [
+          ["quantity", "10"],
+          ["bulk", "5", "400"],
+        ],
+        { quantity: 3, selectedBulkOption: 5 },
+      ],
+      [
+        "the selected size's stock when the bundles hold more units than it",
+        [
+          ["size", "M", "4"],
+          ["bulk", "5", "400"],
+        ],
+        { quantity: 1, selectedSize: "M", selectedBulkOption: 5 },
+      ],
     ])("rejects a quantity above %s", async (_name, tags, item) => {
       const res = await quoteLimitedListing(tags, item);
 
@@ -276,9 +292,9 @@ describe("/api/cart/mint-quote", () => {
         300,
       ],
       [
-        "of bulk bundles within the listing quantity",
+        "of bulk bundles whose units fit the listing quantity",
         [
-          ["quantity", "3"],
+          ["quantity", "15"],
           ["bulk", "5", "400"],
         ],
         { quantity: 3, selectedBulkOption: 5 },

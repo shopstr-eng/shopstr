@@ -37,6 +37,7 @@ import {
   resolveLatestListing,
 } from "@/utils/payments/listing-resolution";
 import {
+  getStockUnits,
   PricingValidationError,
   requireAvailableListing,
 } from "@/utils/payments/listing-pricing";
@@ -208,6 +209,14 @@ async function handleCreateOrder(
     }
 
     const selectedSpecs: Record<string, any> = {};
+    // With a bulk tier the quantity counts bundles, so stock is compared
+    // with the units those bundles hold. An unknown tier is rejected below.
+    const stockUnits = getStockUnits(
+      quantity,
+      selectedBulkUnits && product.bulkPrices?.has(selectedBulkUnits)
+        ? selectedBulkUnits
+        : undefined
+    );
 
     if (selectedSize) {
       if (!product.sizes || !product.sizes.includes(selectedSize)) {
@@ -217,19 +226,22 @@ async function handleCreateOrder(
         });
       }
       const sizeStock = product.sizeQuantities?.get(selectedSize);
-      if (sizeStock !== undefined && sizeStock < quantity) {
+      if (sizeStock !== undefined && sizeStock < stockUnits) {
         return res.status(400).json({
           error: `Insufficient stock for size "${selectedSize}"`,
           available: sizeStock,
-          requested: quantity,
+          requested: stockUnits,
         });
       }
       selectedSpecs.size = selectedSize;
-    } else if (product.quantity !== undefined && product.quantity < quantity) {
+    } else if (
+      product.quantity !== undefined &&
+      product.quantity < stockUnits
+    ) {
       return res.status(400).json({
         error: "Insufficient stock",
         available: product.quantity,
-        requested: quantity,
+        requested: stockUnits,
       });
     }
 

@@ -289,3 +289,41 @@ it("refreshes the size stock when the buyer reviews a new listing version", asyn
   expect(screen.getByText("4 in stock")).toBeInTheDocument();
   expect((await openCheckout()).products[0]?.id).toBe("updated-shirt");
 });
+
+it.each([
+  ["25", "2", "2 bundles in stock"],
+  ["10", "1", "1 bundle in stock"],
+])(
+  "counts a bundle's units against a stock of %s",
+  async (stock, max, text) => {
+    const product = parseTags(
+      listing([
+        ["quantity", stock],
+        ["bulk", "10", "900"],
+      ])
+    )!;
+    storage.setJson(STORAGE_KEYS.CART, [
+      { ...product, selectedBulkOption: 10, bulkPrice: 900 },
+    ]);
+    render(<CartPage />);
+
+    expect(await screen.findByRole("spinbutton")).toHaveAttribute("max", max);
+    expect(screen.getByText(text)).toBeInTheDocument();
+  }
+);
+
+it("shows a bundle with more units than the stock as out of stock", async () => {
+  const product = parseTags(
+    listing([
+      ["quantity", "5"],
+      ["bulk", "10", "900"],
+    ])
+  )!;
+  storage.setJson(STORAGE_KEYS.CART, [
+    { ...product, selectedBulkOption: 10, bulkPrice: 900 },
+  ]);
+  render(<CartPage />);
+
+  expect(await screen.findByText("Out of stock")).toBeInTheDocument();
+  expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+});

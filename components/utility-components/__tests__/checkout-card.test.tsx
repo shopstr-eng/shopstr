@@ -427,7 +427,14 @@ describe("pricing passthrough to ProductInvoiceCard", () => {
   });
 
   it("resolves volumePrice/weightPrice/bulkPrice from the matching productData map when a selection is active", () => {
-    renderCheckoutCard(makeVariantProduct());
+    renderCheckoutCard(
+      makeVariantProduct({
+        sizeQuantities: new Map([
+          ["S", 5],
+          ["M", 0],
+        ]),
+      })
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "S" }));
     fireEvent.click(screen.getByRole("button", { name: "500ml" }));
@@ -442,6 +449,21 @@ describe("pricing passthrough to ProductInvoiceCard", () => {
     expect(props.productData.weightPrice).toBe(800);
     expect(props.productData.bulkPrice).toBe(2000);
     expect(props.productData.selectedBulkOption).toBe(5);
+  });
+
+  it("drops a bundle with more units than the selected size's stock", () => {
+    renderCheckoutCard(makeVariantProduct());
+
+    fireEvent.click(screen.getByRole("button", { name: "S" }));
+    fireEvent.click(screen.getByRole("button", { name: "500ml" }));
+    fireEvent.click(screen.getByRole("button", { name: "1kg" }));
+    fireEvent.click(screen.getByRole("button", { name: "bulk-5" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Buy Now" }));
+
+    const props = latestCallProps(mockProductInvoiceCard);
+    expect(props.productData.selectedBulkOption).toBeUndefined();
+    expect(props.productData.bulkPrice).toBeUndefined();
   });
 });
 
