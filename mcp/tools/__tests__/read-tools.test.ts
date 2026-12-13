@@ -1399,6 +1399,30 @@ describe("get_company_details", () => {
     ]);
   });
 
+  it("puts 'USD' and 'usd' prices in one range", async () => {
+    mockMultiTableDbPool({
+      profile_events: [makeProfileRow({ kind: 30019 })],
+      product_events: [
+        ["a", "10", "USD"],
+        ["b", "25", "usd"],
+      ].map(([id, price, currency]) =>
+        makeProductRow({ id, tags: [["price", price!, currency!]] })
+      ),
+    });
+    const tool = getCallback();
+
+    const { paymentInfo } = textPayload(await tool({ pubkey: TEST_PUBKEY }));
+
+    expect(paymentInfo.priceRange).toEqual({
+      min: 10,
+      max: 25,
+      currency: "USD",
+    });
+    expect(paymentInfo.priceRanges).toEqual([
+      { currency: "USD", min: 10, max: 25, count: 2 },
+    ]);
+  });
+
   it("falls back to 'sats' for priceRange.currency when the first product has no currency", async () => {
     mockMultiTableDbPool({
       profile_events: [makeProfileRow({ kind: 30019 })],
@@ -1537,7 +1561,14 @@ describe("hidden listings", () => {
       );
   });
 
-  it.each(["search_products", "get_company_details", "get_storefront"])(
+  it("search_products leaves them out for everyone, their seller included", async () => {
+    expect(await listedIds("search_products")).toEqual(["public"]);
+    expect(await listedIds("search_products", { pubkey: TEST_PUBKEY })).toEqual(
+      ["public"]
+    );
+  });
+
+  it.each(["get_company_details", "get_storefront"])(
     "%s leaves them out for everyone but their seller",
     async (tool) => {
       expect(await listedIds(tool)).toEqual(["public"]);

@@ -236,19 +236,23 @@ function isVisibleTo(product: ProductResponse, viewerPubkey?: string): boolean {
 }
 
 // Prices in different currencies can't share one range, so `priceRange` is only
-// set when every priced listing uses the same currency.
+// set when every priced listing uses the same currency. "USD" and "usd" count as
+// one currency, reported as the first listing spells it.
 function buildPriceRanges(products: ProductResponse[]) {
-  const pricesByCurrency = new Map<string, number[]>();
+  const byCurrency = new Map<string, { currency: string; prices: number[] }>();
   for (const { price, currency } of products) {
     if (price === undefined || price <= 0) continue;
-    const key = currency || "sats";
-    pricesByCurrency.set(key, [...(pricesByCurrency.get(key) ?? []), price]);
+    const name = currency || "sats";
+    const key = name.toLowerCase();
+    const group = byCurrency.get(key) ?? { currency: name, prices: [] };
+    group.prices.push(price);
+    byCurrency.set(key, group);
   }
-  const priceRanges = Array.from(pricesByCurrency, ([currency, prices]) => ({
-    currency,
-    min: Math.min(...prices),
-    max: Math.max(...prices),
-    count: prices.length,
+  const priceRanges = Array.from(byCurrency.values(), (group) => ({
+    currency: group.currency,
+    min: Math.min(...group.prices),
+    max: Math.max(...group.prices),
+    count: group.prices.length,
   }));
   const [first] = priceRanges;
   return {
@@ -331,7 +335,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         );
         let products = events
           .map(parseProductEvent)
-          .filter((p) => isVisibleTo(p, context?.pubkey));
+          .filter((p) => p.visibility !== "hidden");
 
         if (keyword) {
           const kw = keyword.toLowerCase();
