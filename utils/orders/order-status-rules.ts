@@ -78,6 +78,18 @@ export function getOrderStatusPriority(status: string | undefined): number {
   return isOrderStatus(status) ? ORDER_STATUS_PRIORITY[status] : 0;
 }
 
+// Statuses only move forward: a write may keep or raise the stored status but
+// never lower it (e.g. a completed order back to pending, or a canceled order
+// back to confirmed). Orders with no stored status accept any status.
+export function canTransitionOrderStatus(
+  currentStatus: string | undefined,
+  nextStatus: OrderStatus
+): boolean {
+  return (
+    getOrderStatusPriority(nextStatus) >= getOrderStatusPriority(currentStatus)
+  );
+}
+
 // The status an order message may apply, or null when it must not change the
 // order: the sender is not allowed to set that status, or the order's
 // participants are not known from a trusted source. Message timestamps and
