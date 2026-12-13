@@ -172,6 +172,7 @@ it("keeps a typed 05 as 5 without a note", async () => {
   await userEvent.type(quantity, "05");
   await userEvent.tab();
   expect(quantity).toHaveValue(5);
+  expect(quantity).toHaveDisplayValue("5");
   expect(screen.queryByText(/quantity set to/i)).not.toBeInTheDocument();
 });
 
@@ -207,6 +208,31 @@ it("sets a quantity above the stock to the stock and tells the buyer", async () 
   ).toBeInTheDocument();
   expect((await openCheckout()).quantities.shirt).toBe(20);
 });
+
+it.each([
+  ["1e1", 10, null],
+  ["1e2", 20, "Only 20 in stock, quantity set to 20"],
+  ["2.5", 2, "Quantity set to 2"],
+])(
+  "reads a pasted %s as the whole number when the buyer leaves the field",
+  async (pasted, expected, note) => {
+    storeListing([["quantity", "20"]]);
+    render(<CartPage />);
+
+    const quantity = await screen.findByRole("spinbutton");
+    // userEvent.paste turns 1e1 into 10 itself, but a browser keeps the
+    // pasted text as the value, so set it directly.
+    fireEvent.change(quantity, { target: { value: pasted } });
+    fireEvent.blur(quantity);
+    expect(quantity).toHaveDisplayValue(String(expected));
+    if (note) {
+      expect(screen.getByText(note)).toBeInTheDocument();
+    } else {
+      expect(screen.queryByText(/quantity set to/i)).not.toBeInTheDocument();
+    }
+    expect((await openCheckout()).quantities.shirt).toBe(expected);
+  }
+);
 
 it("uses the listing quantity for items without a selected size", async () => {
   storeListing([["quantity", "4"]]);

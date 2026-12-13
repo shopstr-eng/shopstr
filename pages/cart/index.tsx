@@ -94,15 +94,18 @@ function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
 
   const commitDraft = () => {
     if (draft === null) return;
-    const typed = parseInt(draft, 10);
-    if (!(typed >= 1)) {
+    // Number reads the whole value, so pasted forms like 1e1 count as 10.
+    const typed = Number(draft);
+    const quantity = Math.floor(typed);
+    if (!(quantity >= 1)) {
       setNote("Quantity set to 1");
       onChange(1);
-    } else if (typed > max) {
+    } else if (quantity > max) {
       setNote(`Only ${max} in stock, quantity set to ${max}`);
       onChange(max);
     } else {
-      onChange(typed);
+      if (quantity !== typed) setNote(`Quantity set to ${quantity}`);
+      onChange(quantity);
     }
     setDraft(null);
   };
@@ -122,7 +125,8 @@ function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
         <input
           aria-label="Quantity"
           type="number"
-          value={draft ?? value}
+          // A string makes React rewrite leftover text like 05 or 1e1 after a commit.
+          value={draft ?? String(value)}
           onChange={(e) => {
             setNote("");
             setDraft(e.target.value);
