@@ -246,11 +246,15 @@ async function publishOrQueue(
   return { relayDelivered, queuedForRetry };
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** A profile event's content, or an empty object when there is none to read. */
 function parseProfileContent(event?: NostrEvent | null): Record<string, any> {
   try {
     const content = JSON.parse(event?.content || "{}");
-    return content && typeof content === "object" ? content : {};
+    return isPlainObject(content) ? content : {};
   } catch {
     return {};
   }
@@ -633,7 +637,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.banner !== undefined) ui.banner = params.banner;
         if (params.theme !== undefined) ui.theme = params.theme;
         if (params.darkMode !== undefined) ui.darkMode = params.darkMode;
-        if (Object.keys(ui).length > 0) content.ui = { ...existing.ui, ...ui };
+        if (Object.keys(ui).length > 0) {
+          content.ui = {
+            ...(isPlainObject(existing.ui) ? existing.ui : {}),
+            ...ui,
+          };
+        }
         if (params.freeShippingThreshold !== undefined)
           content.freeShippingThreshold = params.freeShippingThreshold;
         if (params.freeShippingCurrency !== undefined)
@@ -665,7 +674,10 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.showWalletPage !== undefined)
           storefront.showWalletPage = params.showWalletPage;
         if (Object.keys(storefront).length > 0) {
-          content.storefront = { ...existing.storefront, ...storefront };
+          content.storefront = {
+            ...(isPlainObject(existing.storefront) ? existing.storefront : {}),
+            ...storefront,
+          };
         }
 
         const eventTemplate: EventTemplate = {

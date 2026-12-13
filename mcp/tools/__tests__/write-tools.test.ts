@@ -423,6 +423,18 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       });
     });
 
+    it("publishes only the passed fields when the current content is an array", async () => {
+      jest
+        .mocked(fetchCachedEvents)
+        .mockResolvedValue([{ content: "[1]" } as any]);
+
+      await getCallback()({ name: "Alice" });
+
+      const template = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as any;
+      expect(JSON.parse(template.content)).toEqual({ name: "Alice" });
+    });
+
     it("publishes nothing when the current profile cannot be read", async () => {
       jest
         .mocked(fetchCachedEvents)
@@ -559,6 +571,25 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       });
       expect(fetchShopProfileByPubkeyFromDb).toHaveBeenCalledWith(TEST_PUBKEY, {
         rethrow: true,
+      });
+    });
+
+    it.each([
+      ["an array as content", [1]],
+      ["strings as ui and storefront", { ui: "ab", storefront: "cd" }],
+      ["arrays as ui and storefront", { ui: [1], storefront: [2] }],
+    ])("publishes only the passed fields over %s", async (_, current) => {
+      jest.mocked(fetchShopProfileByPubkeyFromDb).mockResolvedValue({
+        content: JSON.stringify(current),
+      } as any);
+
+      await getCallback()({ darkMode: true, storefrontProductLayout: "list" });
+
+      const template = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as any;
+      expect(JSON.parse(template.content)).toEqual({
+        ui: { darkMode: true },
+        storefront: { productLayout: "list" },
       });
     });
 
