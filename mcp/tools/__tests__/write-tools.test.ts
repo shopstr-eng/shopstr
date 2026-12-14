@@ -30,6 +30,7 @@ import {
   signAndPublishEventWithDelivery,
 } from "@/utils/mcp/nostr-signing";
 import { registerWriteTools } from "@/mcp/tools/write-tools";
+import { parseProductEvent } from "@/utils/parsers/canonical-product-parser";
 import {
   fetchProductByIdFromDb,
   fetchProductByDTagAndPubkey,
@@ -1010,11 +1011,32 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
           ["weight", "1lb", "12"],
           ["herdshare_agreement", "https://example.com/agreement"],
           ["required_customer_info", "phone"],
-          ["subscription_enabled", "true"],
+          ["subscription", "true"],
           ["subscription_discount", "10"],
           ["subscription_frequency", "weekly"],
         ])
       );
+    });
+
+    it("publishes subscription and customer info fields the site can read back", async () => {
+      const tool = getCallback();
+      await tool({
+        ...baseParams,
+        requiredCustomerInfo: ["name", "phone"],
+        subscriptionEnabled: true,
+        subscriptionDiscount: 10,
+        subscriptionFrequencies: ["weekly", "monthly"],
+      });
+
+      const listing = parseProductEvent(
+        jest.mocked(signAndPublishEvent).mock.calls[0]![1] as any
+      );
+      expect(listing.subscription).toEqual({
+        enabled: true,
+        discount: 10,
+        frequencies: ["weekly", "monthly"],
+      });
+      expect(listing.required).toBe("name, phone");
     });
 
     it("always appends the MilkMarket category tag even when no categories are given", async () => {
@@ -1111,6 +1133,30 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(textPayload(result).details).toBe("Unknown error");
     });
   });
+
+  it.each(["create_product_listing", "update_product_listing"])(
+    "%s refuses prices and shipping values the site cannot read",
+    (name) => {
+      getTool(registerToolsForTest(fullAccessApiKey), name);
+      const schema = z.object(toolRegistry.get(name)!.options.inputSchema);
+      const accepts = (fields: Record<string, string>) =>
+        schema.safeParse({
+          dTag: "t",
+          title: "Raw Milk",
+          description: "Fresh",
+          price: "10",
+          currency: "USD",
+          ...fields,
+        }).success;
+
+      expect(
+        accepts({ shippingOption: "Added Cost", shippingCost: "4.50" })
+      ).toBe(true);
+      expect(accepts({ shippingOption: "free" })).toBe(false);
+      expect(accepts({ shippingCost: "$5" })).toBe(false);
+      expect(accepts({ price: "10 USD" })).toBe(false);
+    }
+  );
 
   describe("update_product_listing", () => {
     function getCallback() {
@@ -1321,12 +1367,41 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
           ["weight", "1lb", "12"],
           ["herdshare_agreement", "https://example.com/agreement"],
           ["required_customer_info", "phone"],
-          ["subscription_enabled", "true"],
+          ["subscription", "true"],
           ["subscription_discount", "10"],
           ["subscription_frequency", "weekly"],
         ])
       );
       expect(template.content).toBe("Fresh from the farm");
+    });
+
+    it("replaces the old subscription and required tags", async () => {
+      jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce({
+        tags: [
+          ["d", "t"],
+          ["required", "email"],
+          ["subscription_enabled", "false"],
+          ["subscription_frequency", "weekly"],
+        ],
+        content: "",
+      } as any);
+      const tool = getCallback();
+      await tool({
+        dTag: "t",
+        requiredCustomerInfo: ["name", "phone"],
+        subscriptionEnabled: true,
+      });
+
+      const template = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as any;
+      const names = (template.tags as string[][]).map((tag) => tag[0]);
+      expect(names).not.toContain("subscription_enabled");
+      const listing = parseProductEvent(template);
+      expect(listing.required).toBe("name, phone");
+      expect(listing.subscription).toEqual({
+        enabled: true,
+        frequencies: ["weekly"],
+      });
     });
 
     it("returns errorResponse when signAndPublishEvent throws", async () => {
