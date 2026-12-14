@@ -1224,6 +1224,12 @@ function Shopstr({ props }: { props: AppProps }) {
                               } as ChatsContextInterface
                             }
                           >
+                            <a
+                              href="#main-content"
+                              className="focus:bg-light-fg focus:text-light-text focus:ring-shopstr-purple dark:focus:bg-dark-fg dark:focus:text-dark-text dark:focus:ring-shopstr-yellow sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-md focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:shadow-lg focus:ring-2 focus:outline-none"
+                            >
+                              Skip to main content
+                            </a>
                             {![
                               "/",
                               "/about",
@@ -1238,7 +1244,11 @@ function Shopstr({ props }: { props: AppProps }) {
                               />
                             )}
                             <div className="flex">
-                              <main className="flex-1">
+                              <main
+                                id="main-content"
+                                tabIndex={-1}
+                                className="flex-1 focus:outline-none"
+                              >
                                 <Component
                                   {...pageProps}
                                   focusedPubkey={focusedPubkey}
