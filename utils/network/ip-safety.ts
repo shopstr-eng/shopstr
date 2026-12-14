@@ -174,15 +174,21 @@ export async function isSafePublicHostname(hostname: string): Promise<boolean> {
     return false;
   }
 
+  if (net.isIP(lowered) === 4) return !isPrivateIPv4(lowered);
+
   // URL keeps brackets around IPv6 literals, which net.isIP rejects.
-  const literal =
-    lowered.startsWith("[") && lowered.endsWith("]")
-      ? lowered.slice(1, -1)
-      : lowered;
-  const noZoneLiteral = (literal.split("%")[0] ?? "").trim();
-  const ipType = net.isIP(noZoneLiteral);
-  if (ipType === 4) return !isPrivateIPv4(noZoneLiteral);
-  if (ipType === 6) return !isPrivateIPv6(literal);
+  const hasBrackets = lowered.startsWith("[") || lowered.endsWith("]");
+  if (hasBrackets) {
+    if (!lowered.startsWith("[") || !lowered.endsWith("]")) return false;
+    const inner = lowered.slice(1, -1);
+    const noZoneInner = (inner.split("%")[0] ?? "").trim();
+    if (net.isIP(noZoneInner) !== 6) return false;
+    return !isPrivateIPv6(inner);
+  }
+
+  const noZoneLiteral = (lowered.split("%")[0] ?? "").trim();
+  if (net.isIP(noZoneLiteral) === 6) return !isPrivateIPv6(lowered);
+  if (lowered.includes("%")) return false;
 
   try {
     const addresses = await lookup(lowered, { all: true });
