@@ -2403,22 +2403,36 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (apiKey.permissions !== "full_access") return permissionError();
 
       try {
-        const { getDbPool } = await import("@/utils/db/db-service");
-        const pool = getDbPool();
-        let client;
-        try {
-          client = await pool.connect();
-          await client.query(
-            `UPDATE message_events SET is_read = TRUE WHERE id = ANY($1)`,
-            [params.messageIds]
-          );
-        } finally {
-          if (client) client.release();
+        let updatedCount = 0;
+        if (params.messageIds.length > 0) {
+          const { getDbPool } = await import("@/utils/db/db-service");
+          const pool = getDbPool();
+          let client;
+          try {
+            client = await pool.connect();
+            const result = await client.query(
+              `UPDATE message_events
+               SET is_read = TRUE
+               WHERE id = ANY($1)
+                 AND (
+                   pubkey = $2
+                   OR EXISTS (
+                     SELECT 1
+                     FROM jsonb_array_elements(tags) elem
+                     WHERE elem->>0 = 'p' AND elem->>1 = $2
+                   )
+                 )`,
+              [params.messageIds, apiKey.pubkey]
+            );
+            updatedCount = result?.rowCount ?? 0;
+          } finally {
+            if (client) client.release();
+          }
         }
 
         return successResponse(
           {
-            markedRead: params.messageIds.length,
+            markedRead: updatedCount,
             messageIds: params.messageIds,
           },
           startTime

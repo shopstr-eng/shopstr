@@ -3257,7 +3257,7 @@ describe("registerWriteTools — (community & messaging)", () => {
       expect(pool.connect).not.toHaveBeenCalled();
     });
 
-    it("marks the given message ids as read and releases the client", async () => {
+    it("marks the given message ids as read for the caller's pubkey and releases the client", async () => {
       const { client } = mockPool();
       client.query.mockResolvedValue({ rowCount: 2 });
       const tool = getCallback();
@@ -3265,13 +3265,43 @@ describe("registerWriteTools — (community & messaging)", () => {
       const result = await tool({ messageIds: ["msg-1", "msg-2"] });
 
       expect(client.query).toHaveBeenCalledWith(
-        expect.stringContaining("UPDATE message_events SET is_read = TRUE"),
-        [["msg-1", "msg-2"]]
+        expect.stringMatching(
+          /UPDATE message_events[\s\S]*WHERE id = ANY\(\$1\)[\s\S]*pubkey = \$2[\s\S]*jsonb_array_elements\(tags\)/
+        ),
+        [["msg-1", "msg-2"], TEST_PUBKEY]
       );
       expect(client.release).toHaveBeenCalledTimes(1);
       const payload = textPayload(result);
       expect(payload.markedRead).toBe(2);
       expect(payload.messageIds).toEqual(["msg-1", "msg-2"]);
+    });
+
+    it("reports rowCount (0 when no message belongs to the caller) instead of input length", async () => {
+      const { client } = mockPool();
+      client.query.mockResolvedValue({ rowCount: 0 });
+      const tool = getCallback();
+
+      const result = await tool({ messageIds: ["other-users-msg"] });
+
+      expect(client.query).toHaveBeenCalledWith(
+        expect.stringContaining("pubkey = $2"),
+        [["other-users-msg"], TEST_PUBKEY]
+      );
+      const payload = textPayload(result);
+      expect(payload.markedRead).toBe(0);
+      expect(payload.messageIds).toEqual(["other-users-msg"]);
+    });
+
+    it("skips querying the db and returns markedRead: 0 when messageIds is empty", async () => {
+      const { pool } = mockPool();
+      const tool = getCallback();
+
+      const result = await tool({ messageIds: [] });
+
+      expect(pool.connect).not.toHaveBeenCalled();
+      const payload = textPayload(result);
+      expect(payload.markedRead).toBe(0);
+      expect(payload.messageIds).toEqual([]);
     });
 
     it("releases the client even when the query throws, and returns errorResponse", async () => {
