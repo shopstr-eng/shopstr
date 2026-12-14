@@ -7,7 +7,10 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
 
   const priceRegex =
     /(?:price|cost|⚡)\s*[:=-]?\s*(\d+[\d,]*)\s*(sats?|satoshis?|usd|eur)?/i;
-  const match = content.match(priceRegex);
+  // The listing form writes the price line right before the hashtag, after the
+  // description, which can mention other prices ("Retail price: 90000").
+  const priceLine = content.match(/^Price: .*(?=\n\n#zapsnag$)/m)?.[0];
+  const match = (priceLine ?? content).match(priceRegex);
 
   let price = 0;
   let currency = "sats";
@@ -30,7 +33,7 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
   }
 
   const cleanContent = content
-    .replace(priceRegex, "")
+    .replace(priceLine ?? priceRegex, "")
     .replace(/#zapsnag/gi, "")
     .replace(imageRegex, "")
     .trim();
