@@ -2071,6 +2071,54 @@ describe("fetchReports", () => {
       fetchReports(nostr, ["wss://relay.example"], [aProduct] as any, jest.fn())
     ).rejects.toThrow("reports relay down");
   });
+
+  it("splits the DB report query so no request exceeds the API's 100-target cap", async () => {
+    jest.doMock("@/utils/db/db-client", () => ({
+      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const { fetchReports } = await import("../fetch-service");
+
+    // A marketplace with more than 100 listings from more than 100 sellers.
+    const products = Array.from({ length: 150 }, (_, index) =>
+      makeProductEvent({
+        id: `prod-${index}`,
+        pubkey: `seller-${index}`,
+        created_at: 1,
+        tags: [["d", `item-${index}`]],
+        sig: `sig-${index}`,
+      })
+    );
+    const reportOnLateListing = makeReportEvent({
+      id: "report-late",
+      pubkey: "reporter-1",
+      created_at: 10,
+      tags: [["e", "prod-140", "spam"]],
+      sig: "sig-report-late",
+    });
+
+    // Mirrors /api/db/fetch-reports: more than 100 values per param is a 400.
+    global.fetch = jest.fn().mockImplementation(async (url: string) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      if (params.getAll("e").length > 100 || params.getAll("p").length > 100) {
+        return { ok: false, status: 400, json: async () => ({}) };
+      }
+      return makeDbPayload(
+        params.getAll("e").includes("prod-140") ? [reportOnLateListing] : []
+      );
+    }) as typeof global.fetch;
+
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+
+    const { reportEvents } = await fetchReports(
+      nostr,
+      ["wss://relay.example"],
+      products as any,
+      jest.fn()
+    );
+
+    expect(reportEvents.map((event) => event.id)).toEqual(["report-late"]);
+  });
 });
 
 describe("fetchProfile", () => {

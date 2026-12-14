@@ -717,6 +717,10 @@ export function getReportTargetIdentifiers(event: NostrEvent): {
   return { referencedPubkeys, referencedEventIds };
 }
 
+// Matches MAX_TARGETS_PER_PARAM in pages/api/db/fetch-reports.ts.
+const REPORT_QUERY_TARGET_LIMIT = 100;
+const REPORT_QUERY_CONCURRENCY = 4;
+
 export const fetchReports = async (
   nostr: NostrManager,
   relays: string[],
@@ -758,28 +762,40 @@ export const fetchReports = async (
       };
 
       try {
-        const params = new URLSearchParams();
-        Array.from(sellerPubkeys).forEach((pubkey) =>
-          params.append("p", pubkey)
+        // /api/db/fetch-reports rejects more than 100 values per param, so a
+        // marketplace past 100 listings or sellers is queried in batches.
+        const pubkeyList = Array.from(sellerPubkeys);
+        const productIdList = Array.from(productIds);
+        const batchCount = Math.ceil(
+          Math.max(pubkeyList.length, productIdList.length) /
+            REPORT_QUERY_TARGET_LIMIT
         );
-        Array.from(productIds).forEach((productId) =>
-          params.append("e", productId)
+        const queries = Array.from({ length: batchCount }, (_, batch) => {
+          const params = new URLSearchParams();
+          const from = batch * REPORT_QUERY_TARGET_LIMIT;
+          const to = from + REPORT_QUERY_TARGET_LIMIT;
+          pubkeyList.slice(from, to).forEach((p) => params.append("p", p));
+          productIdList.slice(from, to).forEach((e) => params.append("e", e));
+          return params;
+        });
+        const responses = await mapWithConcurrency(
+          queries,
+          REPORT_QUERY_CONCURRENCY,
+          (params) => fetch(`/api/db/fetch-reports?${params.toString()}`)
         );
-        const response = await fetch(
-          `/api/db/fetch-reports?${params.toString()}`
-        );
-        if (response.ok) {
+        for (const response of responses) {
+          if (!response.ok) continue;
           const reportsFromDb: NostrEvent[] = await response.json();
           reportsFromDb.forEach(upsertReportEvent);
+        }
 
-          if (reportEventsMap.size > 0) {
-            editReportsContext(
-              Array.from(reportEventsMap.values()).sort(
-                (a, b) => b.created_at - a.created_at
-              ),
-              false
-            );
-          }
+        if (reportEventsMap.size > 0) {
+          editReportsContext(
+            Array.from(reportEventsMap.values()).sort(
+              (a, b) => b.created_at - a.created_at
+            ),
+            false
+          );
         }
       } catch (error) {
         console.error("Failed to fetch reports from database: ", error);
