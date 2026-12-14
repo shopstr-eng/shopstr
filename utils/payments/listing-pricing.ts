@@ -73,9 +73,9 @@ function getAllowedFormTypes(product: ProductData): ListingOrderFormType[] {
   return ["contact"];
 }
 
-function hasPurchasableSizes(product: ProductData): boolean {
-  return Boolean(
-    product.sizes?.some((size) => (product.sizeQuantities?.get(size) ?? 0) > 0)
+function getInStockSizes(product: ProductData): string[] {
+  return (product.sizes ?? []).filter(
+    (size) => (product.sizeQuantities?.get(size) ?? 0) > 0
   );
 }
 
@@ -92,13 +92,44 @@ export function requireAvailableListing(product: ProductData) {
     throw new PricingValidationError("Listing is sold out");
   }
 
-  if (
-    product.sizes &&
-    product.sizes.length > 0 &&
-    !hasPurchasableSizes(product)
-  ) {
+  if (product.sizes?.length && getInStockSizes(product).length === 0) {
     throw new PricingValidationError("Listing is sold out");
   }
+}
+
+type MissingListingSelection = {
+  field: "selectedSize" | "selectedVolume" | "selectedWeight";
+  message: string;
+  availableOptions: string[];
+};
+
+export function getMissingListingSelection(
+  product: ProductData,
+  input: ListingSelectionInput
+): MissingListingSelection | undefined {
+  const inStockSizes = getInStockSizes(product);
+  if (inStockSizes.length && !input.selectedSize) {
+    return {
+      field: "selectedSize",
+      message: "Size selection is required",
+      availableOptions: inStockSizes,
+    };
+  }
+  if (product.volumes?.length && !input.selectedVolume) {
+    return {
+      field: "selectedVolume",
+      message: "Volume selection is required",
+      availableOptions: product.volumes,
+    };
+  }
+  if (product.weights?.length && !input.selectedWeight) {
+    return {
+      field: "selectedWeight",
+      message: "Weight selection is required",
+      availableOptions: product.weights,
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -132,20 +163,9 @@ export function computeListingUnitPricing(
 ): ListingUnitPricingResult {
   requireAvailableListing(product);
 
-  const requiresSize = hasPurchasableSizes(product);
-  const requiresVolume = Boolean(product.volumes?.length);
-  const requiresWeight = Boolean(product.weights?.length);
-
-  if (requiresSize && !input.selectedSize) {
-    throw new PricingValidationError("Size selection is required");
-  }
-
-  if (requiresVolume && !input.selectedVolume) {
-    throw new PricingValidationError("Volume selection is required");
-  }
-
-  if (requiresWeight && !input.selectedWeight) {
-    throw new PricingValidationError("Weight selection is required");
+  const missingSelection = getMissingListingSelection(product, input);
+  if (missingSelection) {
+    throw new PricingValidationError(missingSelection.message);
   }
 
   if (input.selectedSize) {

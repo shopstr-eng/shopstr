@@ -37,6 +37,7 @@ import {
   resolveLatestListing,
 } from "@/utils/payments/listing-resolution";
 import {
+  getMissingListingSelection,
   PricingValidationError,
   requireAvailableListing,
 } from "@/utils/payments/listing-pricing";
@@ -205,6 +206,19 @@ async function handleCreateOrder(
         return res.status(400).json({ error: error.message });
       }
       throw error;
+    }
+
+    const missingSelection = getMissingListingSelection(product, {
+      selectedSize,
+      selectedVolume,
+      selectedWeight,
+    });
+    if (missingSelection) {
+      return res.status(400).json({
+        error: missingSelection.message,
+        field: missingSelection.field,
+        availableOptions: missingSelection.availableOptions,
+      });
     }
 
     const selectedSpecs: Record<string, any> = {};
