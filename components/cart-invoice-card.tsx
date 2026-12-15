@@ -719,6 +719,7 @@ export default function CartInvoiceCard({
     donationAmountValue?: number;
     donationPercentageValue?: number;
     retryCount?: number;
+    onBeforeDelivery?: () => void;
   };
 
   const sendPaymentAndContactMessage = async (
@@ -744,6 +745,7 @@ export default function CartInvoiceCard({
       donationAmountValue,
       donationPercentageValue,
       retryCount = 3,
+      onBeforeDelivery,
     } = options;
     let rawKeys = keys;
     if (!rawKeys) {
@@ -788,6 +790,7 @@ export default function CartInvoiceCard({
       strictDelivery: false,
       maxAttempts: retryCount,
       failureLabel: "Order message",
+      onBeforeDelivery,
       onSuccess: (rumor) => {
         if (isReceipt) {
           chatsContext.addNewlyCreatedMessageEvent(
@@ -1533,7 +1536,7 @@ export default function CartInvoiceCard({
                   updatePendingMintQuote(hash, {
                     status: "failed_terminal",
                     lastErrorMessage:
-                      "Seller swap outcome could not be confirmed.",
+                      "Seller payment outcome could not be confirmed.",
                   });
                 } else {
                   markMintQuoteClaimed(hash);
@@ -1940,9 +1943,6 @@ export default function CartInvoiceCard({
             token: sellerToken,
             quantity: quantities[product.id],
           });
-          // Once delivery begins, a relay retry can still deliver this token.
-          unsentSellerProofs = [];
-          needsMintCheck = true;
           await sendPaymentAndContactMessage({
             pubkeyToReceiveMessage: pubkey,
             message: paymentMessage,
@@ -1961,6 +1961,13 @@ export default function CartInvoiceCard({
             pickup: pickupLocation,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
+            onBeforeDelivery: () => {
+              signal?.throwIfAborted();
+              // Once the wrap can be cached, it may reach the seller even if
+              // this or a later attempt throws.
+              unsentSellerProofs = [];
+              needsMintCheck = true;
+            },
           });
           needsMintCheck = false;
           completeCartItem(product.id);

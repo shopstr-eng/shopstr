@@ -1639,6 +1639,79 @@ describe("sendTokens — per-product loop", () => {
     expect(mockConstructGiftWrappedEvent).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "recovers seller proofs only if delivery never started (delivery attempted: %s)",
+    async (deliveryAttempted) => {
+      jest.useFakeTimers();
+      try {
+        const { products, setInvoiceIsPaid } = renderDigitalReadyToPay();
+        localStorage.setItem("cart", JSON.stringify(products));
+        stubPaidWallet();
+        mockFetchJsonOnce(makeCartQuoteResponse(products));
+        mockResolveSellerCheckoutProfile.mockResolvedValue({
+          content: { shopstr_donation: 0 },
+        });
+        const change = { id: "ks1", amount: 500, secret: "change" };
+        const seller = { id: "ks1", amount: 1000, secret: "seller" };
+        mockSafeSwap.mockResolvedValueOnce({
+          status: "swapped",
+          keep: [change],
+          send: [seller],
+        });
+        const buildError = new Error("Could not build seller message");
+        if (deliveryAttempted) {
+          mockConstructGiftWrappedEvent.mockImplementationOnce(
+            mockConstructGiftWrappedEvent.getMockImplementation()!
+          );
+          mockSendGiftWrappedMessageEvent.mockRejectedValueOnce(
+            new Error("Seller message delivery timed out")
+          );
+        } else {
+          mockConstructGiftWrappedEvent.mockRejectedValueOnce(buildError);
+        }
+        mockConstructGiftWrappedEvent
+          .mockRejectedValueOnce(buildError)
+          .mockRejectedValueOnce(buildError);
+
+        fireEvent.click(
+          screen.getByRole("button", { name: /Pay with Lightning/ })
+        );
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(3000);
+        });
+        await screen.findByText(
+          deliveryAttempted
+            ? /seller payment could not be confirmed/
+            : /Checkout stopped/
+        );
+        expect(mockConstructGiftWrappedEvent).toHaveBeenCalledTimes(3);
+        expect(mockSendGiftWrappedMessageEvent).toHaveBeenCalledTimes(
+          deliveryAttempted ? 1 : 0
+        );
+        expect(mockRecoverProofsToBuyerWallet).toHaveBeenCalledTimes(1);
+        expect(mockRecoverProofsToBuyerWallet).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.anything(),
+          "https://mint.example.com",
+          deliveryAttempted ? [change] : [change, seller],
+          deliveryAttempted ? 500 : 1500
+        );
+        expect(JSON.parse(localStorage.getItem("cart")!)).toEqual(products);
+        expect(setInvoiceIsPaid).not.toHaveBeenCalledWith(true);
+        if (deliveryAttempted) {
+          expect(updatePendingMintQuote).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({ status: "failed_terminal" })
+          );
+        } else {
+          expect(markMintQuoteClaimed).toHaveBeenCalledWith(expect.any(String));
+        }
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
   it("does not credit the inputs of a swap with an unknown outcome", async () => {
     const { products } = renderDigitalReadyToPay();
     stubPaidWallet();

@@ -71,6 +71,8 @@ export type SendOrderMessageParams = {
    * delivery semantics.
    */
   strictDelivery?: boolean;
+  /** Runs after the wrap is built, before each attempt can cache or publish it. */
+  onBeforeDelivery?: () => void;
 };
 
 /**
@@ -88,6 +90,7 @@ export async function sendOrderMessage({
   keys,
   senderPubkey,
   strictDelivery = true,
+  onBeforeDelivery,
 }: SendOrderMessageParams): Promise<OrderMessageRumor> {
   if (senderPubkey && !signer) {
     throw new Error(
@@ -120,6 +123,7 @@ export async function sendOrderMessage({
     ephemeralKeys.receiverPrivkey,
     recipientPubkey
   );
+  onBeforeDelivery?.();
   await sendGiftWrappedMessageEvent(
     nostr,
     giftWrappedEvent,
