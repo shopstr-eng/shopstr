@@ -847,6 +847,88 @@ describe("OrdersDashboard seller payouts", () => {
     );
   });
 
+  it("shows confirmed, pending, and reported payouts once for the signed-in seller", async () => {
+    const confirmed: StoredHodlOrder = {
+      paymentHash: "a".repeat(64),
+      buyerPubkey: ALICE,
+      sellerPubkey: BOB,
+      arbiterPubkey: MALLORY,
+      status: "settled",
+      payoutStatus: "paid",
+      payoutConfirmedAt: 1_700_172_800,
+      amountSats: 21000,
+      createdAt: 1_700_000_000,
+      details: null,
+    };
+    const pending: StoredHodlOrder = {
+      ...confirmed,
+      paymentHash: "b".repeat(64),
+      payoutStatus: "pending",
+      payoutConfirmedAt: undefined,
+    };
+    const purchase: StoredHodlOrder = {
+      ...confirmed,
+      paymentHash: "c".repeat(64),
+      buyerPubkey: BOB,
+      sellerPubkey: ALICE,
+    };
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url === "/api/lightning/hodl-orders"
+          ? { orders: [confirmed, pending, purchase] }
+          : { statuses: {} },
+    }));
+    renderDashboard(
+      BOB,
+      [payout("ecash", "20000"), payout("ecash", "20000")],
+      sellerView
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Payouts" })
+    );
+    const table = within(screen.getByRole("table", { name: "Seller payouts" }));
+    expect(await table.findByRole("cell", { name: "Confirmed" })).toBeVisible();
+    expect(table.getByRole("cell", { name: "Pending" })).toBeVisible();
+    expect(table.getByRole("cell", { name: "Reported" })).toBeVisible();
+    expect(table.getAllByRole("row")).toHaveLength(4);
+    expect(table.queryByText(purchase.paymentHash)).not.toBeInTheDocument();
+    expect(table.getByRole("cell", { name: "20,000 sats" })).toBeVisible();
+    expect(table.getByRole("cell", { name: "21,000 sats" })).toBeVisible();
+    expect(
+      table.getByRole("cell", {
+        name: new Date(
+          confirmed.payoutConfirmedAt! * 1000
+        ).toLocaleDateString(),
+      })
+    ).toBeVisible();
+    expect(screen.getByText("21,000 sats confirmed")).toBeVisible();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Back to orders" })
+    );
+    expect(
+      screen.getByRole("heading", { name: "Seller Orders Dashboard" })
+    ).toBeVisible();
+  });
+
+  it("flags conflicting reports for review without showing either as the payout", async () => {
+    renderDashboard(
+      BOB,
+      [payout("ecash", "20000"), payout("ecash", "22000")],
+      sellerView
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Payouts" })
+    );
+    const table = within(screen.getByRole("table", { name: "Seller payouts" }));
+    expect(table.getByRole("cell", { name: "Needs review" })).toBeVisible();
+    expect(table.queryByRole("cell", { name: /sats/ })).not.toBeInTheDocument();
+    expect(screen.getByText("0 sats confirmed")).toBeVisible();
+  });
+
   it.each([false, true])(
     "keeps the Lightning payout when order info is processed first: %s",
     async (infoFirst) => {
