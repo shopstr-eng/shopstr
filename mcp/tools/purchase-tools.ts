@@ -1,5 +1,9 @@
 import { getDbPool } from "@/utils/db/db-service";
-import { canActorUpdateMcpOrderStatus } from "./order-status-auth";
+import {
+  allowedSourceStatusesForMcpTarget,
+  canActorUpdateMcpOrderStatus,
+  canTransitionMcpOrderStatus,
+} from "./order-status-auth";
 
 export interface CreateOrderInput {
   productId: string;
@@ -293,10 +297,16 @@ export async function updateMcpOrderStatus(
   orderStatus: string,
   actorPubkey: string
 ): Promise<McpOrder | null> {
+  const allowedSourceStatuses = allowedSourceStatusesForMcpTarget(orderStatus);
+  if (!allowedSourceStatuses) {
+    return null;
+  }
+
   const order = await getMcpOrder(orderId);
   if (
     !order ||
-    !canActorUpdateMcpOrderStatus(order, orderStatus, actorPubkey)
+    !canActorUpdateMcpOrderStatus(order, orderStatus, actorPubkey) ||
+    !canTransitionMcpOrderStatus(order.order_status, orderStatus)
   ) {
     return null;
   }
@@ -313,8 +323,9 @@ export async function updateMcpOrderStatus(
        SET order_status = $1, updated_at = CURRENT_TIMESTAMP
        WHERE order_id = $2
          AND ${ownerColumn} = $3
+         AND order_status = ANY($4)
        RETURNING *`,
-      [orderStatus, orderId, actorPubkey]
+      [orderStatus, orderId, actorPubkey, allowedSourceStatuses]
     );
     if (result.rows.length === 0) return null;
     return result.rows[0];

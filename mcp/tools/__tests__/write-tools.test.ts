@@ -2291,6 +2291,29 @@ describe("registerWriteTools — (community & messaging)", () => {
 
       expect(textPayload(result).details).toBe("Unknown error");
     });
+
+    it.each(["delivered", "cancelled"])(
+      "blocks sending a shipping update when the order is already %s without publishing a DM",
+      async (currentStatus) => {
+        jest.mocked(getMcpOrder).mockResolvedValueOnce(
+          mockMcpOrder({
+            seller_pubkey: TEST_PUBKEY,
+            buyer_pubkey: "buyer-pubkey",
+            order_status: currentStatus,
+          }) as any
+        );
+        const tool = getCallback();
+
+        const result = await tool(baseParams);
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toBe(
+          "Invalid order status transition"
+        );
+        expect(createGiftWrapEvent).not.toHaveBeenCalled();
+        expect(updateMcpOrderStatus).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe("update_order_status", () => {
@@ -2363,6 +2386,42 @@ describe("registerWriteTools — (community & messaging)", () => {
       expect(textPayload(result).error).toBe("Buyer mismatch");
       expect(updateMcpOrderStatus).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ["delivered", "cancelled", "someone-else", TEST_PUBKEY],
+      ["shipped", "cancelled", "someone-else", TEST_PUBKEY],
+      ["delivered", "confirmed", TEST_PUBKEY, "actual-buyer"],
+      ["delivered", "shipped", TEST_PUBKEY, "actual-buyer"],
+      ["shipped", "confirmed", TEST_PUBKEY, "actual-buyer"],
+      ["cancelled", "confirmed", TEST_PUBKEY, "actual-buyer"],
+      ["cancelled", "delivered", TEST_PUBKEY, "actual-buyer"],
+    ])(
+      "rejects %s -> %s with 'Invalid order status transition' without updating the DB or sending a DM",
+      async (currentStatus, nextStatus, sellerPubkey, buyerPubkey) => {
+        jest.mocked(getMcpOrder).mockResolvedValueOnce(
+          mockMcpOrder({
+            seller_pubkey: sellerPubkey,
+            buyer_pubkey: buyerPubkey,
+            order_status: currentStatus,
+          }) as any
+        );
+        const tool = getCallback();
+
+        const result = await tool({
+          orderId: "order-1",
+          status: nextStatus,
+          buyerPubkey,
+          message: "Should not send",
+        });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toBe(
+          "Invalid order status transition"
+        );
+        expect(updateMcpOrderStatus).not.toHaveBeenCalled();
+        expect(createGiftWrapEvent).not.toHaveBeenCalled();
+      }
+    );
 
     it("returns 'Unauthorized order update' when updateMcpOrderStatus resolves null", async () => {
       jest.mocked(getMcpOrder).mockResolvedValueOnce(

@@ -375,7 +375,13 @@ describe("updateMcpOrderStatus", () => {
     expect(result).toBe(updatedRow);
     const [updateSql, updateParams] = query.mock.calls[1]!;
     expect(updateSql).toContain("AND seller_pubkey = $3");
-    expect(updateParams).toEqual(["shipped", "order-1", SELLER_PUBKEY]);
+    expect(updateSql).toContain("AND order_status = ANY($4)");
+    expect(updateParams).toEqual([
+      "shipped",
+      "order-1",
+      SELLER_PUBKEY,
+      ["pending", "confirmed", "shipped"],
+    ]);
   });
 
   it("scopes the UPDATE to buyer_pubkey when the actor is the buyer", async () => {
@@ -396,8 +402,41 @@ describe("updateMcpOrderStatus", () => {
     expect(result).toBe(updatedRow);
     const [updateSql, updateParams] = query.mock.calls[1]!;
     expect(updateSql).toContain("AND buyer_pubkey = $3");
-    expect(updateParams).toEqual(["cancelled", "order-1", BUYER_PUBKEY]);
+    expect(updateSql).toContain("AND order_status = ANY($4)");
+    expect(updateParams).toEqual([
+      "cancelled",
+      "order-1",
+      BUYER_PUBKEY,
+      ["pending", "confirmed", "cancelled"],
+    ]);
   });
+
+  it.each([
+    ["delivered", "confirmed", SELLER_PUBKEY],
+    ["delivered", "shipped", SELLER_PUBKEY],
+    ["shipped", "confirmed", SELLER_PUBKEY],
+    ["cancelled", "confirmed", SELLER_PUBKEY],
+    ["cancelled", "delivered", SELLER_PUBKEY],
+    ["shipped", "cancelled", BUYER_PUBKEY],
+    ["delivered", "cancelled", BUYER_PUBKEY],
+  ])(
+    "returns null without issuing an UPDATE for backwards/terminal transition %s -> %s",
+    async (currentStatus, nextStatus, actorPubkey) => {
+      const order = makeOrderRow({ order_status: currentStatus });
+      const { query } = mockDbPool((sql) =>
+        sql.trim().startsWith("SELECT") ? { rows: [order] } : { rows: [] }
+      );
+
+      const result = await updateMcpOrderStatus(
+        "order-1",
+        nextStatus,
+        actorPubkey
+      );
+
+      expect(result).toBeNull();
+      expect(query).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it("returns null when the authorized UPDATE still matches no row", async () => {
     const order = makeOrderRow();

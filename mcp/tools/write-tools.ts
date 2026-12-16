@@ -33,6 +33,7 @@ import { normalizeCustomDomain } from "@/utils/storefront-domains";
 import {
   canActorSendShippingUpdate,
   canActorUpdateMcpOrderStatus,
+  canTransitionMcpOrderStatus,
 } from "./order-status-auth";
 import {
   buildDiscountCodeCreateProof,
@@ -1938,6 +1939,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           );
         }
 
+        if (!canTransitionMcpOrderStatus(order.order_status, "shipped")) {
+          return errorResponse(
+            "Invalid order status transition",
+            `Order is already ${order.order_status}; its status cannot change to shipped.`,
+            startTime
+          );
+        }
+
         const senderPubkey = signer.getPubKey();
         const defaultRelays = getDefaultRelays();
         const relayHint: string =
@@ -2111,6 +2120,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           return errorResponse(
             "Buyer mismatch",
             `Provided buyer pubkey does not match order "${params.orderId}"`,
+            startTime
+          );
+        }
+
+        if (!canTransitionMcpOrderStatus(order.order_status, params.status)) {
+          return errorResponse(
+            "Invalid order status transition",
+            `Order is already ${order.order_status}; its status cannot change to ${params.status}.`,
             startTime
           );
         }

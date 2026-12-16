@@ -1,6 +1,8 @@
 import {
+  allowedSourceStatusesForMcpTarget,
   canActorSendShippingUpdate,
   canActorUpdateMcpOrderStatus,
+  canTransitionMcpOrderStatus,
 } from "@/mcp/tools/order-status-auth";
 
 const order = {
@@ -58,5 +60,38 @@ describe("order status auth helpers", () => {
     expect(
       canActorSendShippingUpdate(order, order.seller_pubkey, "someone-else")
     ).toBe(false);
+  });
+
+  it("enforces forward-only order status transitions and blocks leaving terminal states", () => {
+    expect(canTransitionMcpOrderStatus("pending", "confirmed")).toBe(true);
+    expect(canTransitionMcpOrderStatus("pending", "shipped")).toBe(true);
+    expect(canTransitionMcpOrderStatus("pending", "delivered")).toBe(true);
+    expect(canTransitionMcpOrderStatus("pending", "cancelled")).toBe(true);
+    expect(canTransitionMcpOrderStatus("confirmed", "shipped")).toBe(true);
+    expect(canTransitionMcpOrderStatus("confirmed", "cancelled")).toBe(true);
+    expect(canTransitionMcpOrderStatus("shipped", "delivered")).toBe(true);
+
+    // Backwards / post-shipment / post-terminal transitions must fail.
+    expect(canTransitionMcpOrderStatus("shipped", "confirmed")).toBe(false);
+    expect(canTransitionMcpOrderStatus("shipped", "cancelled")).toBe(false);
+    expect(canTransitionMcpOrderStatus("delivered", "confirmed")).toBe(false);
+    expect(canTransitionMcpOrderStatus("delivered", "shipped")).toBe(false);
+    expect(canTransitionMcpOrderStatus("delivered", "cancelled")).toBe(false);
+    expect(canTransitionMcpOrderStatus("cancelled", "confirmed")).toBe(false);
+    expect(canTransitionMcpOrderStatus("cancelled", "shipped")).toBe(false);
+    expect(canTransitionMcpOrderStatus("cancelled", "delivered")).toBe(false);
+    expect(canTransitionMcpOrderStatus(undefined, "confirmed")).toBe(true);
+    expect(canTransitionMcpOrderStatus("pending", "completed")).toBe(false);
+
+    expect(allowedSourceStatusesForMcpTarget("confirmed")).toEqual([
+      "pending",
+      "confirmed",
+    ]);
+    expect(allowedSourceStatusesForMcpTarget("cancelled")).toEqual([
+      "pending",
+      "confirmed",
+      "cancelled",
+    ]);
+    expect(allowedSourceStatusesForMcpTarget("completed")).toBeNull();
   });
 });
