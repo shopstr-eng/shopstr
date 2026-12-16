@@ -61,6 +61,7 @@ type IdempotencyContext = {
   key: string;
   requestHash: string;
   released: boolean;
+  sideEffectsStarted: boolean;
 };
 
 let tablesReady = false;
@@ -190,23 +191,37 @@ export default async function handler(
           key: idempotencyKey,
           requestHash,
           released: false,
+          sideEffectsStarted: false,
         };
         res.json = (async (body: unknown) => {
           if (!idempotencyContext.released) {
-            try {
-              await completeMcpIdempotencyKey(
-                apiKey.id,
-                idempotencyKey,
-                requestHash,
-                res.statusCode,
-                body
-              );
-            } catch (error) {
-              // The order path may already have created an invoice or spent a
-              // token. Send the response and leave the reservation in place;
-              // after its lease it will require manual reconciliation.
-              console.error("Failed to save MCP idempotency response:", error);
-              res.setHeader("Idempotency-Reconciliation-Required", "true");
+            if (
+              res.statusCode >= 500 &&
+              !idempotencyContext.sideEffectsStarted
+            ) {
+              // Transient failures before payment work begins are safe to retry
+              // with this key. If release fails, leave the reservation pending
+              // and skip completion so it cannot turn into a cached 5xx.
+              await releaseIdempotencyAfterEarlyFailure(idempotencyContext);
+            } else {
+              try {
+                await completeMcpIdempotencyKey(
+                  apiKey.id,
+                  idempotencyKey,
+                  requestHash,
+                  res.statusCode,
+                  body
+                );
+              } catch (error) {
+                // The order path may already have created an invoice or spent a
+                // token. Send the response and leave the reservation in place;
+                // after its lease it will require manual reconciliation.
+                console.error(
+                  "Failed to save MCP idempotency response:",
+                  error
+                );
+                res.setHeader("Idempotency-Reconciliation-Required", "true");
+              }
             }
           }
           return originalJson(body);
@@ -280,17 +295,25 @@ async function markIdempotencySideEffect(
     context.requestHash,
     orderId
   );
+  context.sideEffectsStarted = true;
 }
 
 async function releaseIdempotencyAfterEarlyFailure(
   context: IdempotencyContext | undefined
 ) {
-  if (!context) return;
-  await releaseMcpIdempotencyKey(
-    context.apiKeyId,
-    context.key,
-    context.requestHash
-  );
+  if (!context || context.released) return;
+  try {
+    await releaseMcpIdempotencyKey(
+      context.apiKeyId,
+      context.key,
+      context.requestHash
+    );
+  } catch (error) {
+    console.error(
+      "Failed to release early MCP idempotency reservation:",
+      error
+    );
+  }
   context.released = true;
 }
 
@@ -612,7 +635,8 @@ async function prepareSellerPayment(
   res: NextApiResponse,
   orderId: string,
   buyerPubkey: string,
-  product: any
+  product: any,
+  idempotencyContext?: IdempotencyContext
 ): Promise<string | null> {
   const userProfile = await getSellerProfile(product.pubkey, 0);
   if (isSellerP2pkEscrowActive(userProfile?.p2pk)) {
@@ -629,6 +653,7 @@ async function prepareSellerPayment(
   }
   const productAddress = `30402:${product.pubkey}:${product.d}`;
 
+  await markIdempotencySideEffect(idempotencyContext, orderId);
   await registerOrderParticipants({
     orderId,
     buyerPubkey,
@@ -666,12 +691,12 @@ async function handleLightningPayment(
   }
 
   try {
-    await markIdempotencySideEffect(idempotencyContext, orderId);
     const productAddress = await prepareSellerPayment(
       res,
       orderId,
       buyerPubkey,
-      product
+      product,
+      idempotencyContext
     );
     if (!productAddress) return;
 
@@ -830,12 +855,12 @@ async function handleCashuPayment(
       });
     }
 
-    await markIdempotencySideEffect(idempotencyContext, orderId);
     const productAddress = await prepareSellerPayment(
       res,
       orderId,
       buyerPubkey,
-      product
+      product,
+      idempotencyContext
     );
     if (!productAddress) return;
 

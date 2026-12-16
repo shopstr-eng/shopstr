@@ -69,7 +69,7 @@ describe("MCP order idempotency persistence", () => {
       refundToken: "cashu-refund-secret",
     };
     let storedBody: unknown;
-    const { query } = mockDbPool((sql, params) => {
+    mockDbPool((sql, params) => {
       if (sql.includes("UPDATE mcp_idempotency_requests")) {
         storedBody = JSON.parse(String(params?.[1]));
         return { rows: [{ idempotency_key: "key-1" }] };

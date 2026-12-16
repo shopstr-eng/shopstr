@@ -490,6 +490,30 @@ describe("request gating & routing", () => {
       expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
     });
 
+    it("releases the key after a transient listing lookup failure and safely retries", async () => {
+      const { DatabaseUnavailableError } =
+        await import("@/utils/db/db-service");
+      listingRowsMock
+        .mockRejectedValueOnce(new DatabaseUnavailableError("database offline"))
+        .mockResolvedValueOnce([makeProductEvent([["price", "1000", "sats"]])]);
+
+      const first = await createOrder(requestBody, {
+        "idempotency-key": "purchase-listing-retry",
+      });
+      expect(first.statusCode).toBe(503);
+      expect(releaseMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(completeMcpIdempotencyKeyMock).not.toHaveBeenCalled();
+
+      const retry = await createOrder(requestBody, {
+        "idempotency-key": "purchase-listing-retry",
+      });
+      expect(retry.statusCode).toBe(402);
+      expect(reserveMcpIdempotencyKeyMock).toHaveBeenCalledTimes(2);
+      expect(completeMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
+      expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
+    });
+
     it("returns 409 for a changed body or an in-progress attempt", async () => {
       reserveMcpIdempotencyKeyMock
         .mockResolvedValueOnce({ state: "payload_mismatch" })
