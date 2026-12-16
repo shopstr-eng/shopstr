@@ -210,11 +210,17 @@ jest.mock("@/utils/lightning/hodl-order-client", () => ({
   quoteHodlCheckout: jest.fn(),
 }));
 
-jest.mock("@/utils/cashu/wallet-recovery", () => ({
-  recoverProofsToBuyerWallet: jest.fn().mockResolvedValue(undefined),
-  withDeadline: jest.fn((fn: () => Promise<unknown>) => fn()),
-  isTimeoutError: jest.fn().mockReturnValue(false),
-}));
+jest.mock("@/utils/cashu/wallet-recovery", () => {
+  const actual = jest.requireActual("@/utils/cashu/wallet-recovery");
+  return {
+    ...actual,
+    recoverProofsToBuyerWallet: jest.fn().mockResolvedValue(undefined),
+    withDeadline: jest.fn((fn: (signal: AbortSignal) => Promise<unknown>) =>
+      fn(new AbortController().signal)
+    ),
+    isTimeoutError: jest.fn().mockReturnValue(false),
+  };
+});
 
 jest.mock("@/utils/cashu/p2pk-escrow-records", () => ({
   createBuyerP2pkEscrowRecord: jest.fn().mockReturnValue({}),
@@ -1542,9 +1548,10 @@ describe("sendTokens — per-product loop", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
 
-    await waitFor(() =>
-      expect(mockRecoverProofsToBuyerWallet).toHaveBeenCalled()
-    );
+    expect(
+      await screen.findByText(/Part of your cart was delivered/i)
+    ).toBeInTheDocument();
+    expect(mockRecoverProofsToBuyerWallet).not.toHaveBeenCalled();
     expect(setInvoiceIsPaid).not.toHaveBeenCalledWith(true);
     const sentForProductA = mockConstructGiftWrappedEvent.mock.calls.some(
       ([, , , subject, options]: any) =>
@@ -2510,4 +2517,77 @@ describe("cost breakdown shipping display (pre-payment form and invoice screen)"
     // prodA must still show 50 * 2 = 100 sats shipping cost
     expect(screen.getByText("100 sats")).toBeInTheDocument();
   });
+});
+
+describe("post-swap failure recovery", () => {
+  it("recovers unspent keep proofs (not spent original proofs) when a second seller fails after the first swap", async () => {
+    const products = makeDigitalCart();
+    mockGetLocalStorageData.mockReturnValue({ ...DEFAULT_LOCAL_STORAGE_DATA });
+    renderCartInvoiceCard(products);
+    fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+    mockFetchJsonOnce(makeCartQuoteResponse(products));
+
+    const originalProof = {
+      id: "ks1",
+      amount: 1500,
+      secret: "original-spent-secret",
+      C: "C_orig",
+    };
+    const keepProof = {
+      id: "ks1",
+      amount: 500,
+      secret: "keep-after-seller1",
+      C: "C_keep",
+    };
+    const seller1Send = {
+      id: "ks1",
+      amount: 1000,
+      secret: "seller1-send",
+      C: "C_send1",
+    };
+
+    const checkProofsStates = jest
+      .fn()
+      .mockResolvedValue([{ state: "UNSPENT" }]);
+    mockCashuWalletCtor.mockImplementation(() => ({
+      loadMint: jest.fn().mockResolvedValue(undefined),
+      checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state: "PAID" }),
+      mintProofsBolt11: jest.fn().mockResolvedValue([originalProof]),
+      checkProofsStates,
+      keyChain: { getKeysets: jest.fn().mockResolvedValue([]) },
+    }));
+
+    mockResolveSellerCheckoutProfile
+      .mockResolvedValueOnce({
+        content: { payment_preference: "ecash", shopstr_donation: 0 },
+      })
+      .mockRejectedValueOnce(new Error("seller 2 profile lookup failed"));
+
+    mockSafeSwap.mockResolvedValueOnce({
+      status: "swapped",
+      keep: [keepProof],
+      send: [seller1Send],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
+
+    expect(
+      await screen.findByText(
+        /Part of your cart was delivered/i,
+        {},
+        {
+          timeout: 8000,
+        }
+      )
+    ).toBeInTheDocument();
+
+    expect(checkProofsStates).toHaveBeenCalledWith([keepProof]);
+    expect(recoverProofsToBuyerWallet).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.any(String),
+      [keepProof],
+      500
+    );
+  }, 15000);
 });

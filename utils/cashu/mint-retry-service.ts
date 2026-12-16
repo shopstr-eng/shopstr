@@ -157,7 +157,11 @@ export async function withMintRetry<T>(
       lastError = error;
       options.onAttempt?.(attempt, error);
 
-      if (!isRetryableError(error) || attempt === opts.maxAttempts) {
+      if (
+        options.signal?.aborted ||
+        !isRetryableError(error) ||
+        attempt === opts.maxAttempts
+      ) {
         throw new MintOperationError(
           `Mint operation failed after ${attempt} attempt(s): ${
             error instanceof Error ? error.message : String(error)
