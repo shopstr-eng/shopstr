@@ -12,6 +12,7 @@ import {
   SIGNED_EVENT_HEADER,
 } from "@/utils/nostr/request-auth";
 import ConfirmActionModal from "../utility-components/modals/confirm-action-modal";
+import FailureModal from "../utility-components/failure-modal";
 
 interface DiscountCode {
   code: string;
@@ -27,6 +28,8 @@ export default function DiscountCodes() {
   const [newExpiration, setNewExpiration] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [discountError, setDiscountError] = useState("");
+  const [failureMessage, setFailureMessage] = useState("");
 
   useEffect(() => {
     if (pubkey && signer) {
@@ -60,14 +63,16 @@ export default function DiscountCodes() {
 
   const handleAddCode = async () => {
     const normalizedCode = newCode.trim().toUpperCase();
-    if (!pubkey || !signer || !normalizedCode || !newDiscount) return;
+    const trimmedDiscount = newDiscount.trim();
+    if (!pubkey || !signer || !normalizedCode || !trimmedDiscount) return;
 
-    const discount = parseFloat(newDiscount);
-    if (discount <= 0 || discount > 100) {
-      alert("Discount must be between 0 and 100");
+    const discount = Number(trimmedDiscount);
+    if (!Number.isFinite(discount) || discount <= 0 || discount > 100) {
+      setDiscountError("Discount must be between 0 and 100");
       return;
     }
 
+    setDiscountError("");
     setIsSaving(true);
     try {
       const expiration = newExpiration
@@ -104,11 +109,11 @@ export default function DiscountCodes() {
         setNewExpiration("");
         await fetchCodes();
       } else {
-        alert("Failed to add discount code");
+        setFailureMessage("Failed to add discount code");
       }
     } catch (error) {
       console.error("Failed to add discount code:", error);
-      alert("Failed to add discount code");
+      setFailureMessage("Failed to add discount code");
     } finally {
       setIsSaving(false);
     }
@@ -135,11 +140,11 @@ export default function DiscountCodes() {
       if (response.ok) {
         await fetchCodes();
       } else {
-        alert("Failed to delete discount code");
+        setFailureMessage("Failed to delete discount code");
       }
     } catch (error) {
       console.error("Failed to delete discount code:", error);
-      alert("Failed to delete discount code");
+      setFailureMessage("Failed to delete discount code");
     }
   };
 
@@ -182,7 +187,12 @@ export default function DiscountCodes() {
             max="100"
             step="0.01"
             value={newDiscount}
-            onChange={(e) => setNewDiscount(e.target.value)}
+            onChange={(e) => {
+              setNewDiscount(e.target.value);
+              if (discountError) setDiscountError("");
+            }}
+            isInvalid={Boolean(discountError)}
+            errorMessage={discountError}
             endContent={<span className="text-default-400">%</span>}
             className="text-light-text dark:text-dark-text"
           />
@@ -198,7 +208,7 @@ export default function DiscountCodes() {
           <Button
             className={SHOPSTRBUTTONCLASSNAMES}
             onClick={handleAddCode}
-            isDisabled={!newCode || !newDiscount || isSaving}
+            isDisabled={!newCode.trim() || !newDiscount.trim() || isSaving}
             isLoading={isSaving}
           >
             Add Code
@@ -253,7 +263,13 @@ export default function DiscountCodes() {
                     buttonLabel="Delete Code"
                     onConfirm={() => handleDeleteCode(code.code)}
                   >
-                    <Button isIconOnly color="danger" variant="light" size="sm">
+                    <Button
+                      isIconOnly
+                      color="danger"
+                      variant="light"
+                      size="sm"
+                      aria-label={`Delete discount code ${code.code}`}
+                    >
                       <TrashIcon className="h-5 w-5" />
                     </Button>
                   </ConfirmActionModal>
@@ -263,6 +279,11 @@ export default function DiscountCodes() {
           ))
         )}
       </div>
+      <FailureModal
+        bodyText={failureMessage}
+        isOpen={Boolean(failureMessage)}
+        onClose={() => setFailureMessage("")}
+      />
     </div>
   );
 }
