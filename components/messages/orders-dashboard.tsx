@@ -1604,6 +1604,7 @@ const OrdersDashboard = ({
         )}
         isLoading={hodlOrdersLoading || Boolean(chatsContext?.isLoading)}
         loadError={hodlOrdersError}
+        orderMessagesIncomplete={Boolean(chatsContext?.orderMessagesIncomplete)}
         onBack={() => setShowPayouts(false)}
       />
     );

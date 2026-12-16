@@ -28,6 +28,10 @@ import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import type { NostrManager } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import {
+  buildSellerPayoutCsv,
+  downloadSellerPayoutCsv,
+} from "@/utils/orders/seller-payout-report";
+import {
   readSellerWalletMatch,
   writeSellerWalletMatch,
 } from "@/utils/orders/seller-wallet-matches";
@@ -37,6 +41,11 @@ import {
 } from "@/utils/orders/order-id-list";
 
 const fetchOrderParticipantsMock = jest.fn();
+
+jest.mock("@/utils/orders/seller-payout-report", () => ({
+  ...jest.requireActual("@/utils/orders/seller-payout-report"),
+  downloadSellerPayoutCsv: jest.fn(),
+}));
 
 jest.mock("@/utils/db/order-participants-client", () => ({
   fetchOrderParticipants: (...args: unknown[]) =>
@@ -157,6 +166,7 @@ function renderDashboard(
     productReviewsData = new Map(),
     productEvents = [],
     sellerOnly = false,
+    orderMessagesIncomplete = false,
     signer = { getPubKey: async () => viewer, sign: jest.fn() },
     nostr = {},
     addNewlyCreatedMessageEvent = jest.fn(),
@@ -164,6 +174,7 @@ function renderDashboard(
     productReviewsData?: Map<string, Map<string, Map<string, string[][]>>>;
     productEvents?: NostrEvent[];
     sellerOnly?: boolean;
+    orderMessagesIncomplete?: boolean;
     signer?: Partial<NostrSigner>;
     nostr?: Partial<NostrManager>;
     addNewlyCreatedMessageEvent?: jest.Mock;
@@ -198,6 +209,7 @@ function renderDashboard(
                 {
                   chatsMap,
                   isLoading: false,
+                  orderMessagesIncomplete,
                   addNewlyCreatedMessageEvent,
                   markAllMessagesAsRead: jest.fn(),
                   newOrderIds: new Set(),
@@ -805,8 +817,8 @@ describe("OrdersDashboard seller payouts", () => {
   };
   const sellerView = { productEvents: [listing], sellerOnly: true };
 
-  function payout(method: string, amount?: string) {
-    const message = orderMessage(ALICE, { subject: "order-payment" });
+  function payout(method: string, amount?: string, orderId?: string) {
+    const message = orderMessage(ALICE, { subject: "order-payment", orderId });
     message.tags.push(
       ["type", "2"],
       ["p", BOB, "wss://relay.example"],
@@ -976,6 +988,89 @@ describe("OrdersDashboard seller payouts", () => {
     );
     expect(await screen.findByRole("cell", { name: "Reported" })).toBeVisible();
     expect(readSellerWalletMatch(BOB, ORDER_ID)).toBeNull();
+  });
+
+  it("exports exactly the filtered payouts and flags known incomplete order data", async () => {
+    writeSellerWalletMatch(BOB, ORDER_ID, {
+      amountSats: 19500,
+      paymentDate: "2024-02-29",
+    });
+    try {
+      renderDashboard(
+        BOB,
+        [payout("lightning", "20000"), payout("ecash", "8000", "other-order")],
+        { ...sellerView, orderMessagesIncomplete: true }
+      );
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Payouts" }));
+      expect(screen.getByRole("alert")).toHaveTextContent("partially loaded");
+      expect(
+        await screen.findByRole("cell", { name: "8,000 sats" })
+      ).toBeVisible();
+
+      await user.selectOptions(
+        screen.getByLabelText("Date field"),
+        "payoutDate"
+      );
+      fireEvent.change(screen.getByLabelText("From"), {
+        target: { value: "2024-02-29" },
+      });
+      fireEvent.change(screen.getByLabelText("Through"), {
+        target: { value: "2024-02-29" },
+      });
+      expect(
+        screen.queryByRole("cell", { name: "8,000 sats" })
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("19,500 sats matched by seller")).toBeVisible();
+
+      await user.click(
+        screen.getByRole("button", { name: "Download partial CSV" })
+      );
+      expect(downloadSellerPayoutCsv).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            orderId: ORDER_ID,
+            status: "matched",
+            amountSats: 19500,
+            payoutDate: "2024-02-29",
+          }),
+        ],
+        true
+      );
+
+      await user.selectOptions(
+        screen.getByLabelText("Payout status"),
+        "reported"
+      );
+      expect(screen.getByText("No payouts match these filters.")).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "Download partial CSV" })
+      ).toBeDisabled();
+    } finally {
+      writeSellerWalletMatch(BOB, ORDER_ID, null);
+    }
+  });
+
+  it("writes actual sats and escapes spreadsheet text in the partial CSV", () => {
+    const csv = buildSellerPayoutCsv(
+      [
+        {
+          orderId: "order-1",
+          productTitle: '=1+1, "Coffee"',
+          orderDate: "2024-02-15",
+          method: "Cashu",
+          amountSats: 19500,
+          status: "matched",
+          payoutDate: "2024-02-29",
+        },
+      ],
+      true
+    );
+    expect(csv.split("\r\n")).toEqual([
+      '"Order ID","Product","Order date","Payment method","Payout sats","Payout status","Payout date","Data availability"',
+      `"order-1","'=1+1, ""Coffee""","2024-02-15","Cashu",19500,"Matched by seller","2024-02-29","Partial"`,
+      "",
+    ]);
   });
 
   it.each([false, true])(
