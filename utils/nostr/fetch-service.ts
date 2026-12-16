@@ -778,16 +778,25 @@ export const fetchReports = async (
           productIdList.slice(from, to).forEach((e) => params.append("e", e));
           return params;
         });
-        const responses = await mapWithConcurrency(
+        // Each batch handles its own failure so one bad request does not
+        // discard the reports the other batches returned.
+        const batches = await mapWithConcurrency(
           queries,
           REPORT_QUERY_CONCURRENCY,
-          (params) => fetch(`/api/db/fetch-reports?${params.toString()}`)
+          async (params): Promise<NostrEvent[]> => {
+            try {
+              const response = await fetch(
+                `/api/db/fetch-reports?${params.toString()}`
+              );
+              if (!response.ok) return [];
+              return await response.json();
+            } catch (error) {
+              console.error("Failed to fetch reports from database: ", error);
+              return [];
+            }
+          }
         );
-        for (const response of responses) {
-          if (!response.ok) continue;
-          const reportsFromDb: NostrEvent[] = await response.json();
-          reportsFromDb.forEach(upsertReportEvent);
-        }
+        batches.flat().forEach(upsertReportEvent);
 
         if (reportEventsMap.size > 0) {
           editReportsContext(

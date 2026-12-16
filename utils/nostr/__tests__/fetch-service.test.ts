@@ -2119,6 +2119,52 @@ describe("fetchReports", () => {
 
     expect(reportEvents.map((event) => event.id)).toEqual(["report-late"]);
   });
+
+  it("keeps reports from successful DB batches when another batch fails", async () => {
+    jest.doMock("@/utils/db/db-client", () => ({
+      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const { fetchReports } = await import("../fetch-service");
+
+    const products = Array.from({ length: 150 }, (_, index) =>
+      makeProductEvent({
+        id: `prod-${index}`,
+        pubkey: `seller-${index}`,
+        created_at: 1,
+        tags: [["d", `item-${index}`]],
+        sig: `sig-${index}`,
+      })
+    );
+    const reportOnEarlyListing = makeReportEvent({
+      id: "report-early",
+      pubkey: "reporter-1",
+      created_at: 10,
+      tags: [["e", "prod-5", "spam"]],
+      sig: "sig-report-early",
+    });
+
+    // First batch succeeds, second batch hits a network failure.
+    global.fetch = jest.fn().mockImplementation(async (url: string) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      if (params.getAll("e").includes("prod-5")) {
+        return makeDbPayload([reportOnEarlyListing]);
+      }
+      throw new Error("network down");
+    }) as typeof global.fetch;
+
+    // Relays return nothing, so the DB batch is the only source.
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+
+    const { reportEvents } = await fetchReports(
+      nostr,
+      ["wss://relay.example"],
+      products as any,
+      jest.fn()
+    );
+
+    expect(reportEvents.map((event) => event.id)).toEqual(["report-early"]);
+  });
 });
 
 describe("fetchProfile", () => {
