@@ -637,7 +637,22 @@ export async function fetchHodlDisputeEvents(params: {
         maxCandidates: fresh.length,
       }))
     );
-    if (events.length < limit) break;
+    if (events.length < limit) {
+      if (
+        limit > MAX_GIFT_WRAP_CANDIDATES &&
+        events.length > 0 &&
+        fresh.length === 0
+      ) {
+        const cappedOldest = Math.min(
+          ...events.map((event) => event.created_at)
+        );
+        if (!Number.isFinite(cappedOldest) || cappedOldest <= 0) break;
+        until = cappedOldest - 1;
+        limit = MAX_GIFT_WRAP_CANDIDATES;
+        continue;
+      }
+      break;
+    }
     const oldest = Math.min(...events.map((event) => event.created_at));
     if (!Number.isFinite(oldest) || (until !== undefined && oldest > until)) {
       throw new HodlRelayUnavailableError({
@@ -696,19 +711,37 @@ export async function fetchHodlDisputeEvents(params: {
  * empty array therefore means relays answered and held no confirmation — the
  * one reading on which a caller may go on to refuse a settlement.
  */
+function normalizeAuthors(authors?: string[]): string[] {
+  if (!authors || authors.length === 0) return [];
+  return Array.from(
+    new Set(
+      authors
+        .filter((author): author is string => typeof author === "string")
+        .map((author) => author.trim().toLowerCase())
+        .filter((author) => author.length > 0)
+    )
+  );
+}
+
 export async function fetchHodlConfirmEvents(params: {
   nostr: NostrManager;
   paymentHash: string;
+  authors?: string[];
   timeoutMs?: number;
 }): Promise<ParsedHodlConfirmEvent[]> {
-  const { nostr, paymentHash, timeoutMs } = params;
+  const { nostr, paymentHash, authors, timeoutMs } = params;
 
   const orderId = normalizeOrderId(paymentHash);
   if (!orderId) return [];
 
+  const normalizedAuthors = normalizeAuthors(authors);
   const events = await fetchHodlEvents({
     nostr,
-    filter: { kinds: [HODL_CONFIRM_EVENT_KIND], "#d": [orderId] },
+    filter: {
+      kinds: [HODL_CONFIRM_EVENT_KIND],
+      "#d": [orderId],
+      ...(normalizedAuthors.length > 0 ? { authors: normalizedAuthors } : {}),
+    },
     timeoutMs,
     description: "look up buyer confirmations for this order",
   });
@@ -754,16 +787,22 @@ export async function fetchHodlConfirmEvents(params: {
 export async function fetchHodlReleaseEvents(params: {
   nostr: NostrManager;
   paymentHash: string;
+  authors?: string[];
   timeoutMs?: number;
 }): Promise<ParsedHodlReleaseEvent[]> {
-  const { nostr, paymentHash, timeoutMs } = params;
+  const { nostr, paymentHash, authors, timeoutMs } = params;
 
   const orderId = normalizeOrderId(paymentHash);
   if (!orderId) return [];
 
+  const normalizedAuthors = normalizeAuthors(authors);
   const events = await fetchHodlEvents({
     nostr,
-    filter: { kinds: [HODL_RELEASE_EVENT_KIND], "#d": [orderId] },
+    filter: {
+      kinds: [HODL_RELEASE_EVENT_KIND],
+      "#d": [orderId],
+      ...(normalizedAuthors.length > 0 ? { authors: normalizedAuthors } : {}),
+    },
     timeoutMs,
     description: "look up arbiter rulings for this order",
   });

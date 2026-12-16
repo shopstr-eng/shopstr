@@ -738,6 +738,31 @@ describe("fetchHodlConfirmEvents", () => {
     expect(results.map((r) => r.createdAt)).toEqual([300, 200, 100]);
   });
 
+  it("passes normalized authors filter when authors are provided", async () => {
+    const nostr = mkNostr([]);
+    const buyer = "AB".repeat(32);
+
+    await fetchHodlConfirmEvents({
+      nostr: nostr as any,
+      paymentHash: PAYMENT_HASH,
+      authors: [buyer, buyer.toLowerCase()],
+      timeoutMs: 2000,
+    });
+
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        {
+          kinds: [HODL_CONFIRM_EVENT_KIND],
+          "#d": [PAYMENT_HASH],
+          authors: [buyer.toLowerCase()],
+        },
+      ],
+      undefined,
+      undefined,
+      2000
+    );
+  });
+
   it("drops events whose signature does not verify", async () => {
     verifyEventMock.mockReturnValue(false);
     const nostr = mkNostr([
@@ -1215,6 +1240,31 @@ describe("fetchHodlReleaseEvents", () => {
     );
   });
 
+  it("passes normalized authors filter when authors are provided", async () => {
+    const nostr = mkNostr([]);
+    const arbiter = "CD".repeat(32);
+
+    await fetchHodlReleaseEvents({
+      nostr: nostr as any,
+      paymentHash: PAYMENT_HASH,
+      authors: [arbiter],
+      timeoutMs: 2000,
+    });
+
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        {
+          kinds: [HODL_RELEASE_EVENT_KIND],
+          "#d": [PAYMENT_HASH],
+          authors: [arbiter.toLowerCase()],
+        },
+      ],
+      undefined,
+      undefined,
+      2000
+    );
+  });
+
   it("returns parsed matches", async () => {
     const nostr = mkNostr([
       mkReleaseEvent({
@@ -1650,5 +1700,62 @@ describe("fetchHodlDisputeEvents", () => {
     });
 
     expect(results.map((r) => r.createdAt)).toEqual([300, 100]);
+  });
+
+  it("continues paging older disputes when a relay caps page size below doubled limit on a saturated timestamp", async () => {
+    const saturatedPage = Array.from({ length: 500 }, (_, index) => ({
+      ...mkWrap({
+        author: "spam-author",
+        createdAt: 200,
+        tags: [["p", ARBITER]],
+      }),
+      id: `spam-${index}`,
+      created_at: 200,
+    }));
+    const olderDispute = {
+      ...mkWrap({
+        author: "buyer-author",
+        createdAt: 150,
+        content: "missing delivery",
+        tags: [
+          ["d", PAYMENT_HASH],
+          ["p", ARBITER],
+        ],
+      }),
+      id: "older-dispute",
+      created_at: 150,
+    };
+
+    const nostr = {
+      fetchWithStatus: jest.fn(async ([filter]: [{ until?: number }]) => {
+        if (filter.until === undefined || filter.until >= 200) {
+          return { events: saturatedPage, complete: true };
+        }
+        return { events: [olderDispute], complete: true };
+      }),
+    };
+
+    const results = await fetchHodlDisputeEvents({
+      nostr: nostr as any,
+      arbiterPubkey: ARBITER,
+      decryptor,
+    });
+
+    expect(
+      results.some(
+        (r) => r.orderId === PAYMENT_HASH && r.authorPubkey === "buyer-author"
+      )
+    ).toBe(true);
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          until: 199,
+          limit: 500,
+        }),
+      ],
+      undefined,
+      undefined,
+      expect.any(Number)
+    );
   });
 });
