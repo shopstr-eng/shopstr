@@ -1,4 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import { getSatoshiValue } from "@getalby/lightning-tools";
@@ -21,6 +27,10 @@ import { generateKeys } from "@/utils/nostr/key-utilities";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import type { NostrManager } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
+import {
+  readSellerWalletMatch,
+  writeSellerWalletMatch,
+} from "@/utils/orders/seller-wallet-matches";
 import {
   MAX_ORDER_IDS_PER_REQUEST,
   parseOrderIdList,
@@ -927,6 +937,45 @@ describe("OrdersDashboard seller payouts", () => {
     expect(table.getByRole("cell", { name: "Needs review" })).toBeVisible();
     expect(table.queryByRole("cell", { name: /sats/ })).not.toBeInTheDocument();
     expect(screen.getByText("0 sats confirmed")).toBeVisible();
+  });
+
+  it("saves a wallet match for this seller, reloads it, and can remove it", async () => {
+    writeSellerWalletMatch(BOB, ORDER_ID, null);
+    renderDashboard(BOB, [payout("lightning", "20000")], sellerView);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Payouts" }));
+    await user.click(screen.getByRole("button", { name: "Match payment" }));
+    const modal = within(await screen.findByRole("dialog"));
+    const amount = modal.getByLabelText("Amount received (sats)");
+    expect(amount).toHaveValue("20000");
+    fireEvent.change(amount, { target: { value: "19500" } });
+    fireEvent.change(modal.getByLabelText("Date received"), {
+      target: { value: "2024-02-29" },
+    });
+    await user.click(modal.getByRole("button", { name: "Save match" }));
+
+    expect(
+      await screen.findByRole("cell", { name: "Matched by seller" })
+    ).toBeVisible();
+    expect(screen.getByText("19,500 sats matched by seller")).toBeVisible();
+    expect(screen.getByText("0 sats confirmed")).toBeVisible();
+    expect(readSellerWalletMatch(BOB, ORDER_ID)).toEqual({
+      amountSats: 19500,
+      paymentDate: "2024-02-29",
+    });
+    expect(readSellerWalletMatch(ALICE, ORDER_ID)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Back to orders" }));
+    await user.click(screen.getByRole("button", { name: "Payouts" }));
+    await user.click(await screen.findByRole("button", { name: "Edit match" }));
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Remove match",
+      })
+    );
+    expect(await screen.findByRole("cell", { name: "Reported" })).toBeVisible();
+    expect(readSellerWalletMatch(BOB, ORDER_ID)).toBeNull();
   });
 
   it.each([false, true])(

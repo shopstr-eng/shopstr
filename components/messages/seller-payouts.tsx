@@ -1,6 +1,14 @@
 import { Button } from "@heroui/react";
+import { useEffect, useState } from "react";
 import { formatTimestampParts } from "@/utils/date-display";
 import type { SellerPayout } from "@/utils/orders/seller-payouts";
+import {
+  readSellerWalletMatch,
+  sellerWalletMatchKey,
+  writeSellerWalletMatch,
+  type SellerWalletMatch,
+} from "@/utils/orders/seller-wallet-matches";
+import SellerWalletMatchModal from "./seller-wallet-match-modal";
 
 interface SellerPayoutOrder {
   orderId: string;
@@ -10,25 +18,81 @@ interface SellerPayoutOrder {
   sellerPayout?: SellerPayout;
 }
 
-const statusLabels: Record<SellerPayout["status"], string> = {
+const statusLabels: Record<SellerPayout["status"] | "matched", string> = {
   confirmed: "Confirmed",
   reported: "Reported",
   pending: "Pending",
   "needs-review": "Needs review",
   cancelled: "Cancelled",
+  matched: "Matched by seller",
 };
+
+function canMatchWalletPayment(order: SellerPayoutOrder): boolean {
+  const status = order.sellerPayout?.status ?? "needs-review";
+  return (
+    order.paymentMethod !== "hodl" &&
+    order.paymentMethod !== "Lightning Escrow" &&
+    (status === "reported" || status === "needs-review")
+  );
+}
 
 export default function SellerPayouts({
   orders,
+  sellerPubkey,
   isLoading,
   loadError,
   onBack,
 }: {
   orders: SellerPayoutOrder[];
+  sellerPubkey: string;
   isLoading: boolean;
   loadError: string | null;
   onBack: () => void;
 }) {
+  const [matches, setMatches] = useState(new Map<string, SellerWalletMatch>());
+  const [matchOrderId, setMatchOrderId] = useState<string | null>(null);
+  const [matchesUnavailable, setMatchesUnavailable] = useState(false);
+
+  useEffect(() => {
+    const orderIds = orders
+      .filter(canMatchWalletPayment)
+      .map((order) => order.orderId);
+    const keys = new Set<string>(
+      orderIds.map((orderId) => sellerWalletMatchKey(sellerPubkey, orderId))
+    );
+
+    function loadMatches() {
+      const nextMatches = new Map<string, SellerWalletMatch>();
+      try {
+        for (const orderId of orderIds) {
+          const match = readSellerWalletMatch(sellerPubkey, orderId);
+          if (match) nextMatches.set(orderId, match);
+        }
+        setMatches(nextMatches);
+        setMatchesUnavailable(false);
+      } catch {
+        setMatchesUnavailable(true);
+      }
+    }
+
+    function onStorage(event: StorageEvent) {
+      if (event.key === null || keys.has(event.key)) {
+        loadMatches();
+      }
+    }
+
+    loadMatches();
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [orders, sellerPubkey]);
+
+  const selectedOrder = orders.find(
+    (order) => order.orderId === matchOrderId && canMatchWalletPayment(order)
+  );
+  const matchedSats = orders.reduce((total, order) => {
+    if (!canMatchWalletPayment(order)) return total;
+    return total + (matches.get(order.orderId)?.amountSats ?? 0);
+  }, 0);
   const confirmedSats = orders.reduce((total, { sellerPayout }) => {
     return sellerPayout?.status === "confirmed"
       ? total + sellerPayout.amountSats
@@ -50,6 +114,11 @@ export default function SellerPayouts({
           {loadError} Payouts shown may be incomplete or out of date.
         </p>
       )}
+      {matchesUnavailable && (
+        <p role="alert" className="mb-4 text-red-600 dark:text-red-400">
+          Wallet matches could not be read from this browser.
+        </p>
+      )}
       {isLoading && (
         <p role="status" className="mb-4 text-gray-600 dark:text-gray-400">
           Loading payout records…
@@ -58,9 +127,12 @@ export default function SellerPayouts({
       {orders.length > 0 ? (
         <>
           {!isLoading && (
-            <p className="text-light-text dark:text-dark-text mb-1 text-lg font-semibold">
-              {confirmedSats.toLocaleString()} sats confirmed
-            </p>
+            <div className="text-light-text dark:text-dark-text mb-1 flex flex-wrap gap-x-6 text-lg font-semibold">
+              <p>{confirmedSats.toLocaleString()} sats confirmed</p>
+              {matchedSats > 0 && (
+                <p>{matchedSats.toLocaleString()} sats matched by seller</p>
+              )}
+            </div>
           )}
           <p className="mb-4 text-sm text-gray-600 dark:text-gray-400">
             Reported amounts come from order messages. Check these against your
@@ -89,16 +161,26 @@ export default function SellerPayouts({
                     Status
                   </th>
                   <th scope="col" className="px-4 py-3">
-                    Confirmed on
+                    Payout date
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Wallet match
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                 {orders.map((order) => {
                   const payout = order.sellerPayout;
-                  const hasAmount =
+                  const canMatch = canMatchWalletPayment(order);
+                  const match = canMatch
+                    ? matches.get(order.orderId)
+                    : undefined;
+                  const recordedSats =
                     payout?.status === "confirmed" ||
-                    payout?.status === "reported";
+                    payout?.status === "reported"
+                      ? payout.amountSats
+                      : undefined;
+                  const payoutSats = match?.amountSats ?? recordedSats;
                   const confirmedAt =
                     payout?.status === "confirmed" ? payout.confirmedAt : null;
                   return (
@@ -120,17 +202,36 @@ export default function SellerPayouts({
                             : order.paymentMethod || "Not specified"}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap tabular-nums">
-                        {hasAmount
-                          ? `${payout.amountSats.toLocaleString()} sats`
+                        {payoutSats !== undefined
+                          ? `${payoutSats.toLocaleString()} sats`
                           : "—"}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        {statusLabels[payout?.status ?? "needs-review"]}
+                        {
+                          statusLabels[
+                            match
+                              ? "matched"
+                              : (payout?.status ?? "needs-review")
+                          ]
+                        }
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        {confirmedAt
-                          ? formatTimestampParts(confirmedAt)[0] || "—"
-                          : "—"}
+                        {match?.paymentDate ??
+                          (confirmedAt
+                            ? formatTimestampParts(confirmedAt)[0] || "—"
+                            : "—")}
+                      </td>
+                      <td className="px-4 py-3">
+                        {canMatch && (
+                          <Button
+                            size="sm"
+                            variant="flat"
+                            isDisabled={matchesUnavailable}
+                            onPress={() => setMatchOrderId(order.orderId)}
+                          >
+                            {match ? "Edit match" : "Match payment"}
+                          </Button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -144,6 +245,29 @@ export default function SellerPayouts({
           {loadError ? "No payout records available." : "No seller orders yet."}
         </p>
       ) : null}
+      {selectedOrder && (
+        <SellerWalletMatchModal
+          key={selectedOrder.orderId}
+          productTitle={selectedOrder.productTitle || selectedOrder.orderId}
+          initialMatch={matches.get(selectedOrder.orderId)}
+          reportedAmountSats={
+            selectedOrder.sellerPayout?.status === "reported"
+              ? selectedOrder.sellerPayout.amountSats
+              : undefined
+          }
+          onClose={() => setMatchOrderId(null)}
+          onSave={(match) => {
+            writeSellerWalletMatch(sellerPubkey, selectedOrder.orderId, match);
+            setMatches((current) => {
+              const next = new Map(current);
+              if (match) next.set(selectedOrder.orderId, match);
+              else next.delete(selectedOrder.orderId);
+              return next;
+            });
+            setMatchOrderId(null);
+          }}
+        />
+      )}
     </div>
   );
 }
