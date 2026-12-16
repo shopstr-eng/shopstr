@@ -165,11 +165,22 @@ const ReceiveButton = () => {
           .filter((state) => state.state === "SPENT")
           .map((state) => state.Y)
       );
-      if (spentYs.size === 0) {
-        await storeReceivedProofs(tokenMint, tokenProofs, transactionAmount);
-      } else {
+      if (spentYs.size > 0) {
         setIsSpent(true);
+        return;
       }
+      if (
+        tokenProofs.some((proof: Proof) =>
+          tokens.some((token: Proof) => token.C === proof.C)
+        )
+      ) {
+        setIsDuplicateToken(true);
+        return;
+      }
+      // The sender still knows these proofs' secrets and could spend them
+      // again, so swap them at the mint and keep only the new proofs.
+      const freshProofs = await wallet.receive(tokenProofs);
+      await storeReceivedProofs(tokenMint, freshProofs, transactionAmount);
     } catch {
       setIsInvalidToken(true);
     }
