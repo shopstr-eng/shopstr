@@ -3,6 +3,7 @@ import type { Event } from "nostr-tools";
 import {
   buildPricingBlock,
   getEffectiveShippingCost,
+  normalizeCurrency,
   parseShippingFromTags,
   parseShippingTag,
   type PricingBlock,
@@ -110,6 +111,7 @@ export type ReviewResponse = {
 export {
   buildPricingBlock,
   getEffectiveShippingCost,
+  normalizeCurrency,
   parseShippingFromTags,
   parseShippingTag,
 };
