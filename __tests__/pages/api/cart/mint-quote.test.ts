@@ -497,20 +497,62 @@ describe("/api/cart/mint-quote", () => {
     expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
   });
 
-  it("adds no shipping for contact orders", async () => {
+  it("adds no shipping for contact orders on pickup or non-shipping listings", async () => {
+    const pickupWithTaggedCost = makeProductEvent({
+      id: "prod-pickup",
+      pubkey: "seller-2",
+      dTag: "d-pickup",
+      price: 50,
+      shippingType: "Free/Pickup",
+      shippingCost: 15,
+    });
+    fetchProductByIdFromDbMock.mockResolvedValueOnce(pickupWithTaggedCost);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValueOnce(pickupWithTaggedCost);
     const res = createResponse();
 
     await handler(
       createRequest({
-        items: [{ productId: "prod-a", quantity: 2 }],
+        items: [{ productId: "prod-pickup", quantity: 2 }],
         formType: "contact",
       }),
       res as unknown as NextApiResponse
     );
 
     expect(res.statusCode).toBe(200);
-    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(200);
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(100);
   });
+
+  it.each([
+    ["an Added Cost listing", [{ productId: "prod-a", quantity: 2 }]],
+    ["a Free shipping listing", [{ productId: "prod-b", quantity: 1 }]],
+    [
+      "a mixed cart containing an Added Cost listing",
+      [
+        { productId: "prod-a", quantity: 1 },
+        { productId: "prod-c", quantity: 1 },
+      ],
+    ],
+  ])(
+    "rejects contact formType when the cart includes %s",
+    async (_label, items) => {
+      const res = createResponse();
+
+      await handler(
+        createRequest({
+          items,
+          formType: "contact",
+        }),
+        res as unknown as NextApiResponse
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Invalid order type for cart",
+      });
+      expect(mockCashuMint).not.toHaveBeenCalled();
+      expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    }
+  );
 
   it("ships Free/Pickup products when the buyer prefers shipping in a mixed cart", async () => {
     const res = createResponse();

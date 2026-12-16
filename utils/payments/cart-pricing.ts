@@ -157,6 +157,14 @@ export async function computeCartPricing(
     if (updates.length > 0) throw new CartListingsChangedError(updates);
   }
 
+  const requiresShipping = listings.some(
+    ({ product }) =>
+      product.shippingType === "Added Cost" || product.shippingType === "Free"
+  );
+  if (request.formType === "contact" && requiresShipping) {
+    throw new PricingValidationError("Invalid order type for cart");
+  }
+
   const resolved = listings.map(({ item, product }) => {
     const unitPricing = computeListingUnitPricing(product, item);
     // computeListingUnitPricing only rejects sold-out listings, so the
