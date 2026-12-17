@@ -71,6 +71,7 @@ import { getOwnReviewScore } from "@/utils/parsers/product-reviews";
 import ReviewStars from "@/components/utility-components/review-stars";
 import ReviewFormModal from "./review-form-modal";
 import SellerPayouts from "./seller-payouts";
+import { linkedSellerCashuToken } from "@/utils/orders/seller-cashu-claims";
 import { createNip98AuthorizationHeader } from "@/utils/nostr/nip98-auth";
 import {
   MAX_ORDER_ID_LENGTH,
@@ -126,6 +127,7 @@ interface OrderData {
   amount: number;
   hasSellerPayout?: boolean;
   sellerPayout?: SellerPayout;
+  sellerCashuPaymentToken?: string;
   // Used to identify the latest message for status updates.
   timestamp: number;
   orderCreatedAt: number;
@@ -649,6 +651,15 @@ const OrdersDashboard = ({
               amount: hasAmount ? amount : productPrice * (quantity ?? 1),
               hasSellerPayout,
               sellerPayout,
+              sellerCashuPaymentToken:
+                isSale &&
+                (!participants ||
+                  participants.buyerPubkey === messageEvent.pubkey)
+                  ? linkedSellerCashuToken(
+                      messageEvent,
+                      userPubkey ?? undefined
+                    )
+                  : undefined,
               timestamp: messageEvent.created_at,
               status,
               statusTrusted: trustedStatus !== null,
@@ -761,6 +772,8 @@ const OrdersDashboard = ({
             selectedBulkOption:
               order.selectedBulkOption || existing.selectedBulkOption,
             paymentToken: order.paymentToken || existing.paymentToken,
+            sellerCashuPaymentToken:
+              order.sellerCashuPaymentToken || existing.sellerCashuPaymentToken,
             hodlPaymentHash: order.hodlPaymentHash || existing.hodlPaymentHash,
             paymentMethod:
               order.paymentMethod !== "Not specified"
@@ -2006,6 +2019,11 @@ const OrdersDashboard = ({
                             <ClaimButton
                               token={order.paymentToken}
                               orderId={order.orderId}
+                              recordSellerPayout={
+                                !!order.isSale &&
+                                order.paymentToken ===
+                                  order.sellerCashuPaymentToken
+                              }
                               buyerPubkey={order.buyerPubkey}
                               sellerPubkey={
                                 order.sellerPubkey ??

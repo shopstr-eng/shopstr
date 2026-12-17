@@ -17,7 +17,8 @@ export const sellerPayoutStatusLabels = {
   "needs-review": "Needs review",
   cancelled: "Cancelled",
   matched: "Matched by seller",
-} satisfies Record<SellerPayout["status"] | "matched", string>;
+  claimed: "Claimed in wallet",
+} satisfies Record<SellerPayout["status"] | "matched" | "claimed", string>;
 
 export type SellerPayoutStatus = keyof typeof sellerPayoutStatusLabels;
 
@@ -47,28 +48,37 @@ function calendarDate(timestamp?: number): string {
 
 export function toSellerPayoutReportRow(
   order: SellerPayoutOrder,
-  match?: SellerWalletMatch
+  match?: SellerWalletMatch,
+  claim?: SellerWalletMatch
 ): SellerPayoutReportRow {
   const payout = order.sellerPayout;
   const confirmed = payout?.status === "confirmed";
-  const matched = confirmed ? undefined : match;
+  const walletClaim = confirmed ? undefined : claim;
+  const matched = confirmed || walletClaim ? undefined : match;
   return {
     orderId: order.orderId,
     productTitle: order.productTitle || "Order",
     orderDate: calendarDate(order.orderCreatedAt),
-    method:
-      payout?.status === "reported"
+    method: walletClaim
+      ? "Cashu"
+      : payout?.status === "reported"
         ? payout.method
         : order.paymentMethod === "hodl"
           ? "Lightning Escrow"
           : order.paymentMethod || "Not specified",
     amountSats:
+      walletClaim?.amountSats ??
       matched?.amountSats ??
       (confirmed || payout?.status === "reported"
         ? payout.amountSats
         : undefined),
-    status: matched ? "matched" : (payout?.status ?? "needs-review"),
+    status: walletClaim
+      ? "claimed"
+      : matched
+        ? "matched"
+        : (payout?.status ?? "needs-review"),
     payoutDate:
+      walletClaim?.paymentDate ??
       matched?.paymentDate ??
       (confirmed ? calendarDate(payout.confirmedAt) : ""),
   };

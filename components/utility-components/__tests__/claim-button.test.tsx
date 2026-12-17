@@ -41,6 +41,12 @@ import {
 } from "@/utils/nostr/dispute-records";
 import { updateDisputeStatusWithSigner } from "@/utils/cashu/p2pk-escrow-records";
 import { hashEscrowToken } from "@/utils/cashu/escrow-order-commitment";
+import {
+  readSellerCashuClaim,
+  sellerCashuClaimKey,
+} from "@/utils/orders/seller-cashu-claims";
+
+const originalStorageSetItem = Storage.prototype.setItem;
 
 jest.setTimeout(15000);
 
@@ -321,6 +327,7 @@ interface ProviderOptions {
   orderId?: string;
   buyerPubkey?: string;
   sellerPubkey?: string;
+  recordSellerPayout?: boolean;
 }
 
 function renderClaimButton(
@@ -335,6 +342,7 @@ function renderClaimButton(
     orderId,
     buyerPubkey,
     sellerPubkey,
+    recordSellerPayout,
   } = options;
   // false means "explicitly absent" — distinct from undefined (use default)
   const cashuPrivkey =
@@ -388,6 +396,7 @@ function renderClaimButton(
                 orderId={orderId}
                 buyerPubkey={buyerPubkey}
                 sellerPubkey={sellerPubkey}
+                recordSellerPayout={recordSellerPayout}
               />
             </ChatsContext.Provider>
           </ProfileMapContext.Provider>
@@ -543,6 +552,45 @@ describe("ClaimButton — non-P2PK token (regression)", () => {
     expect(walletInstance.receive).not.toHaveBeenCalled();
   });
 
+  test("records a seller's claimed order and retries only the receipt when saving fails", async () => {
+    localStorage.clear();
+    const receiptKey = sellerCashuClaimKey("user-pubkey", "order-claim");
+    let rejectReceipt = true;
+    Storage.prototype.setItem = jest.fn(function (this: Storage, key, value) {
+      if (key === receiptKey && rejectReceipt)
+        throw new Error("Storage unavailable");
+      originalStorageSetItem.call(this, key, value);
+    });
+    try {
+      renderClaimButton("cashuAtoken", {
+        orderId: "order-claim",
+        sellerPubkey: "user-pubkey",
+        buyerPubkey: "buyer",
+        recordSellerPayout: true,
+      });
+      fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Receive$/i })
+      );
+      expect(
+        await screen.findByText("Token successfully claimed!")
+      ).toBeVisible();
+      expect(readSellerCashuClaim("user-pubkey", "order-claim")).toBeNull();
+      rejectReceipt = false;
+      fireEvent.click(
+        screen.getByRole("button", { name: "Retry saving receipt" })
+      );
+      expect(readSellerCashuClaim("user-pubkey", "order-claim")).toMatchObject({
+        amountSats: 100,
+      });
+      expect(readSellerCashuClaim("buyer", "order-claim")).toBeNull();
+      expect(mockPublishProofEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      Storage.prototype.setItem = originalStorageSetItem;
+      localStorage.clear();
+    }
+  });
+
   test("redeem path passes NO privkey to safeSwap for plain token", async () => {
     mockSafeSwap.mockResolvedValue({
       status: "swapped",
@@ -637,6 +685,45 @@ describe("ClaimButton — P2PK receive path", () => {
         createMeltQuoteBolt11: jest.fn(),
       })
     );
+  });
+
+  test("records the amount of fresh proofs actually credited to the seller", async () => {
+    localStorage.clear();
+    Storage.prototype.setItem = originalStorageSetItem;
+    mockParseP2PKProofSet.mockReturnValue({
+      p2pk: { ...mockParsedP2PK, pubkey: SELLER_CASHU_PUBKEY },
+    });
+    MockCashuWallet.mockImplementation(() =>
+      makeMockWallet({
+        receive: jest
+          .fn()
+          .mockResolvedValue([
+            { ...mockFreshProof, amount: { toNumber: () => 97 } },
+          ]),
+      })
+    );
+    try {
+      renderClaimButton("cashuAtoken", {
+        cashuPubkey: SELLER_CASHU_PUBKEY,
+        sellerPubkey: "user-pubkey",
+        buyerPubkey: "buyer",
+        orderId: "order-fresh",
+        recordSellerPayout: true,
+      });
+      await screen.findByTestId("p2pk-detected");
+      fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Receive$/i })
+      );
+      expect(
+        await screen.findByText("Token successfully claimed!")
+      ).toBeVisible();
+      expect(readSellerCashuClaim("user-pubkey", "order-fresh")).toMatchObject({
+        amountSats: 97,
+      });
+    } finally {
+      localStorage.clear();
+    }
   });
 
   test("calls wallet.loadMint() before wallet.receive()", async () => {

@@ -28,6 +28,10 @@ import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import type { NostrManager } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import {
+  sellerCashuClaimKey,
+  writeSellerCashuClaim,
+} from "@/utils/orders/seller-cashu-claims";
+import {
   buildSellerPayoutCsv,
   downloadSellerPayoutCsv,
 } from "@/utils/orders/seller-payout-report";
@@ -82,7 +86,12 @@ jest.mock("@/components/utility-components/profile/profile-dropdown", () => ({
     <span>{pubkey}</span>
   ),
 }));
-jest.mock("@/components/utility-components/claim-button", () => () => null);
+jest.mock(
+  "@/components/utility-components/claim-button",
+  () =>
+    ({ recordSellerPayout }: { recordSellerPayout?: boolean }) =>
+      recordSellerPayout ? <span data-testid="seller-cashu-claim" /> : null
+);
 jest.mock(
   "@/components/display-product-modal",
   () =>
@@ -949,6 +958,66 @@ describe("OrdersDashboard seller payouts", () => {
     expect(table.getByRole("cell", { name: "Needs review" })).toBeVisible();
     expect(table.queryByRole("cell", { name: /sats/ })).not.toBeInTheDocument();
     expect(screen.getByText("0 sats confirmed")).toBeVisible();
+  });
+
+  it("uses the order-linked cashu credit once and includes it in filtered exports", async () => {
+    try {
+      writeSellerWalletMatch(BOB, ORDER_ID, {
+        amountSats: 20000,
+        paymentDate: "2024-02-29",
+      });
+      writeSellerCashuClaim(BOB, ORDER_ID, {
+        amountSats: 19500,
+        paymentDate: "2024-02-29",
+      });
+      writeSellerCashuClaim(BOB, ORDER_ID, {
+        amountSats: 19500,
+        paymentDate: "2024-03-01",
+      });
+      renderDashboard(
+        BOB,
+        [payout("ecash", "20000"), payout("ecash", "20000")],
+        sellerView
+      );
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Payouts" }));
+      const table = within(
+        screen.getByRole("table", { name: "Seller payouts" })
+      );
+      expect(
+        await table.findByRole("cell", { name: "Claimed in wallet" })
+      ).toBeVisible();
+      expect(table.getAllByRole("row")).toHaveLength(2);
+      expect(screen.getByText("19,500 sats claimed in wallet")).toBeVisible();
+      expect(
+        screen.queryByText("20,000 sats matched by seller")
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("0 sats confirmed")).toBeVisible();
+      await user.selectOptions(
+        screen.getByLabelText("Payout status"),
+        "claimed"
+      );
+      await user.click(screen.getByRole("button", { name: "Download CSV" }));
+      expect(downloadSellerPayoutCsv).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            orderId: ORDER_ID,
+            status: "claimed",
+            amountSats: 19500,
+            payoutDate: "2024-02-29",
+          }),
+        ],
+        false
+      );
+    } finally {
+      writeSellerWalletMatch(BOB, ORDER_ID, null);
+      localStorage.removeItem(sellerCashuClaimKey(BOB, ORDER_ID));
+    }
+  });
+
+  it("enables automatic receipt recording for a linked seller payment", async () => {
+    renderDashboard(BOB, [payout("ecash", "20000")], sellerView);
+    expect(await screen.findByTestId("seller-cashu-claim")).toBeInTheDocument();
   });
 
   it("saves a wallet match for this seller, reloads it, and can remove it", async () => {

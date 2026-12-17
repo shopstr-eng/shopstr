@@ -15,6 +15,11 @@ import {
   type SellerWalletMatch,
 } from "@/utils/orders/seller-wallet-matches";
 import SellerWalletMatchModal from "./seller-wallet-match-modal";
+import {
+  readSellerCashuClaim,
+  sellerCashuClaimKey,
+} from "@/utils/orders/seller-cashu-claims";
+import { storageEmitter } from "@/utils/storage-emitter";
 
 const filterInputClass =
   "rounded-md border border-gray-300 bg-light-bg p-2 dark:border-gray-600 dark:bg-dark-bg";
@@ -48,6 +53,7 @@ export default function SellerPayouts({
   onBack: () => void;
 }) {
   const [matches, setMatches] = useState(new Map<string, SellerWalletMatch>());
+  const [claims, setClaims] = useState(new Map<string, SellerWalletMatch>());
   const [matchOrderId, setMatchOrderId] = useState<string | null>(null);
   const [matchesUnavailable, setMatchesUnavailable] = useState(false);
   const [filters, setFilters] = useState<SellerPayoutFilters>({
@@ -62,17 +68,24 @@ export default function SellerPayouts({
       .filter(canMatchWalletPayment)
       .map((order) => order.orderId);
     const keys = new Set<string>(
-      orderIds.map((orderId) => sellerWalletMatchKey(sellerPubkey, orderId))
+      orderIds.flatMap((orderId) => [
+        sellerWalletMatchKey(sellerPubkey, orderId),
+        sellerCashuClaimKey(sellerPubkey, orderId),
+      ])
     );
 
     function loadMatches() {
       const nextMatches = new Map<string, SellerWalletMatch>();
+      const nextClaims = new Map<string, SellerWalletMatch>();
       try {
         for (const orderId of orderIds) {
+          const claim = readSellerCashuClaim(sellerPubkey, orderId);
+          if (claim) nextClaims.set(orderId, claim);
           const match = readSellerWalletMatch(sellerPubkey, orderId);
           if (match) nextMatches.set(orderId, match);
         }
         setMatches(nextMatches);
+        setClaims(nextClaims);
         setMatchesUnavailable(false);
       } catch {
         setMatchesUnavailable(true);
@@ -86,12 +99,21 @@ export default function SellerPayouts({
     }
 
     loadMatches();
+    const unsubscribe = [...keys].map((key) =>
+      storageEmitter.on(key, loadMatches)
+    );
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    return () => {
+      unsubscribe.forEach((stop) => stop());
+      window.removeEventListener("storage", onStorage);
+    };
   }, [orders, sellerPubkey]);
 
   const selectedOrder = orders.find(
-    (order) => order.orderId === matchOrderId && canMatchWalletPayment(order)
+    (order) =>
+      order.orderId === matchOrderId &&
+      canMatchWalletPayment(order) &&
+      !claims.has(order.orderId)
   );
   const matchableOrderIds = new Set(
     orders.filter(canMatchWalletPayment).map((order) => order.orderId)
@@ -107,6 +129,9 @@ export default function SellerPayouts({
             order,
             matchableOrderIds.has(order.orderId)
               ? matches.get(order.orderId)
+              : undefined,
+            matchableOrderIds.has(order.orderId)
+              ? claims.get(order.orderId)
               : undefined
           )
         ),
@@ -116,9 +141,10 @@ export default function SellerPayouts({
     (total, row) => {
       if (row.status === "confirmed") total.confirmed += row.amountSats ?? 0;
       if (row.status === "matched") total.matched += row.amountSats ?? 0;
+      if (row.status === "claimed") total.claimed += row.amountSats ?? 0;
       return total;
     },
-    { confirmed: 0, matched: 0 }
+    { confirmed: 0, matched: 0, claimed: 0 }
   );
   const incomplete = Boolean(
     loadError || orderMessagesIncomplete || matchesUnavailable
@@ -147,7 +173,7 @@ export default function SellerPayouts({
       )}
       {matchesUnavailable && (
         <p role="alert" className="mb-4 text-red-600 dark:text-red-400">
-          Wallet matches could not be read from this browser.
+          Wallet matches or claim receipts could not be read from this browser.
         </p>
       )}
       {isLoading && (
@@ -238,11 +264,15 @@ export default function SellerPayouts({
               {totals.matched > 0 && (
                 <p>{totals.matched.toLocaleString()} sats matched by seller</p>
               )}
+              {totals.claimed > 0 && (
+                <p>{totals.claimed.toLocaleString()} sats claimed in wallet</p>
+              )}
             </div>
           )}
           <p className="mb-4 text-sm text-gray-600 dark:text-gray-400">
             Reported amounts come from order messages. Check these against your
-            wallet.
+            wallet. Cashu wallet claims reflect credits recorded in this
+            browser.
           </p>
           <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
             <table
@@ -276,7 +306,9 @@ export default function SellerPayouts({
               </thead>
               <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                 {rows.map((row) => {
-                  const canMatch = matchableOrderIds.has(row.orderId);
+                  const canMatch =
+                    matchableOrderIds.has(row.orderId) &&
+                    row.status !== "claimed";
                   return (
                     <tr key={row.orderId}>
                       <th scope="row" className="px-4 py-3 font-medium">
