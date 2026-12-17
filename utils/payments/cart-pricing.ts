@@ -17,6 +17,7 @@ import {
 } from "@/utils/cart-totals";
 import {
   computeListingUnitPricing,
+  getAllowedFormTypes,
   parseSelectedBulkOption,
   PricingValidationError,
 } from "@/utils/payments/listing-pricing";
@@ -115,6 +116,45 @@ function normalizeCartItems(items: unknown): NormalizedCartItem[] {
 }
 
 /**
+ * Validates `formType` against the resolved listings. The three branches are
+ * intentionally asymmetric:
+ * - "contact" suppresses shipping cart-wide, so every item must permit
+ *   pickup/digital delivery (rejects if any item disallows "contact").
+ * - "shipping" rejects only if no item supports shipping: it tolerates
+ *   untagged/"Pickup"/"N/A" companions because pages/cart omits undefined
+ *   shippingTypes from the UI map and their shipping cost is already 0.
+ * - "combined" is always permitted because mixed carts like Pickup + N/A rely
+ *   on it and getCartShippingPredicate always charges "Added Cost" items.
+ *
+ * Runs after requireCurrentListings (so 409 CartListingsChangedError takes
+ * precedence) and before computeListingUnitPricing/DB lookups (saving work on
+ * rejected requests; a sold-out item with an invalid formType reports
+ * "Invalid order type for cart" instead of "Listing is sold out", both 400).
+ */
+function validateCartOrderType(
+  formType: CartOrderFormType,
+  listings: ReadonlyArray<{ product: Pick<ProductData, "shippingType"> }>
+): void {
+  if (
+    formType === "contact" &&
+    listings.some(
+      ({ product }) => !getAllowedFormTypes(product).includes("contact")
+    )
+  ) {
+    throw new PricingValidationError("Invalid order type for cart");
+  }
+
+  if (
+    formType === "shipping" &&
+    !listings.some(({ product }) =>
+      getAllowedFormTypes(product).includes("shipping")
+    )
+  ) {
+    throw new PricingValidationError("Invalid order type for cart");
+  }
+}
+
+/**
  * Server-side source of truth for cart checkout pricing. Resolves every
  * listing to its latest event, validates selections/quantities/discount
  * codes, and reuses the exact same pure pricing functions the cart UI uses
@@ -157,13 +197,7 @@ export async function computeCartPricing(
     if (updates.length > 0) throw new CartListingsChangedError(updates);
   }
 
-  const requiresShipping = listings.some(
-    ({ product }) =>
-      product.shippingType === "Added Cost" || product.shippingType === "Free"
-  );
-  if (request.formType === "contact" && requiresShipping) {
-    throw new PricingValidationError("Invalid order type for cart");
-  }
+  validateCartOrderType(request.formType, listings);
 
   const resolved = listings.map(({ item, product }) => {
     const unitPricing = computeListingUnitPricing(product, item);

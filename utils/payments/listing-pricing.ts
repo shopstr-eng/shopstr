@@ -58,7 +58,9 @@ function requireFiniteAmount(
   }
 }
 
-function getAllowedFormTypes(product: ProductData): ListingOrderFormType[] {
+export function getAllowedFormTypes(
+  product: Pick<ProductData, "shippingType">
+): ListingOrderFormType[] {
   if (product.shippingType === "Free/Pickup") {
     return ["shipping", "contact"];
   }
