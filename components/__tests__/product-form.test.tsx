@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import ProductForm from "../product-form";
 import {
   makeProductData,
@@ -412,7 +412,7 @@ it("blocks flash sale publication while stock is zero", async () => {
   await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
 });
 
-it("creates a new listing with Sizes, Volumes, and Weights without crashing when option Maps are untouched", async () => {
+it("creates a new listing with untouched Size Quantities and priced Volumes and Weights without crashing", async () => {
   const newEvent = { ...previousEvent, id: "created-event" };
   const addNewlyCreatedProductEvent = jest.fn();
   jest.mocked(PostListing).mockResolvedValue(newEvent);
@@ -455,9 +455,17 @@ it("creates a new listing with Sizes, Volumes, and Weights without crashing when
   fireEvent.change(screen.getByRole("textbox", { name: "Volumes" }), {
     target: { value: "Pint" },
   });
+  fireEvent.change(
+    within(screen.getByText("Pint:").parentElement!).getByRole("spinbutton"),
+    { target: { value: "1500" } }
+  );
   fireEvent.change(screen.getByRole("textbox", { name: "Weights" }), {
     target: { value: "1 lb" },
   });
+  fireEvent.change(
+    within(screen.getByText("1 lb:").parentElement!).getByRole("spinbutton"),
+    { target: { value: "2000" } }
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "List Product" }));
 
@@ -467,8 +475,8 @@ it("creates a new listing with Sizes, Volumes, and Weights without crashing when
     expect.arrayContaining([
       ["size", "SM", "0"],
       ["size", "MD", "0"],
-      ["volume", "Pint", "0"],
-      ["weight", "1 lb", "0"],
+      ["volume", "Pint", "1500"],
+      ["weight", "1 lb", "2000"],
     ])
   );
   expect(addNewlyCreatedProductEvent).toHaveBeenCalledWith(newEvent);
