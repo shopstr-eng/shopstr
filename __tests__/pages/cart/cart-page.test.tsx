@@ -289,3 +289,67 @@ it("refreshes the size stock when the buyer reviews a new listing version", asyn
   expect(screen.getByText("4 in stock")).toBeInTheDocument();
   expect((await openCheckout()).products[0]?.id).toBe("updated-shirt");
 });
+
+it("displays selected volume and weight options on cart items", async () => {
+  const volumeProduct = {
+    ...parseTags(
+      listing([
+        ["volume", "16 oz", "500"],
+        ["weight", "1 lb", "800"],
+      ])
+    )!,
+    selectedVolume: "16 oz",
+    selectedWeight: "1 lb",
+  };
+  storage.setJson(STORAGE_KEYS.CART, [volumeProduct]);
+
+  render(<CartPage />);
+
+  expect(await screen.findByText("Volume: 16 oz")).toBeInTheDocument();
+  expect(screen.getByText("Weight: 1 lb")).toBeInTheDocument();
+});
+
+it("clears a seller's saved discount only when their last item is removed from the cart", async () => {
+  const sellerA = "a".repeat(64);
+  const sellerB = "b".repeat(64);
+  const itemA1 = {
+    ...parseTags({ ...listing([]), id: "item-a1", pubkey: sellerA })!,
+  };
+  const itemA2 = {
+    ...parseTags({ ...listing([]), id: "item-a2", pubkey: sellerA })!,
+  };
+  const itemB1 = {
+    ...parseTags({ ...listing([]), id: "item-b1", pubkey: sellerB })!,
+  };
+
+  storage.setJson(STORAGE_KEYS.CART, [itemA1, itemA2, itemB1]);
+  storage.setJson(STORAGE_KEYS.CART_DISCOUNTS, {
+    [sellerA]: { code: "SAVEA" },
+    [sellerB]: { code: "SAVEB" },
+  });
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ valid: true, discount_percentage: 10 }),
+  }) as unknown as typeof fetch;
+
+  render(<CartPage />);
+
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(2));
+  const productRemoveButtons = await screen.findAllByRole("button", {
+    name: "Remove",
+  });
+  // First Remove button belongs to itemA1
+  fireEvent.click(productRemoveButtons[0]!);
+
+  expect(storage.getJson(STORAGE_KEYS.CART_DISCOUNTS, {})).toEqual({
+    [sellerA]: { code: "SAVEA" },
+    [sellerB]: { code: "SAVEB" },
+  });
+
+  // Now remove sellerA's remaining item (itemA2)
+  fireEvent.click(screen.getAllByRole("button", { name: "Remove" })[0]!);
+
+  expect(storage.getJson(STORAGE_KEYS.CART_DISCOUNTS, {})).toEqual({
+    [sellerB]: { code: "SAVEB" },
+  });
+});

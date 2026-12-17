@@ -334,9 +334,18 @@ export default function CheckoutCard({
 
   const handleAddToCart = () => {
     if (isLoggedIn) {
+      const hasSelectedPriceVariant = Boolean(
+        selectedVolume ||
+        selectedWeight ||
+        (selectedBulkOption && selectedBulkOption !== "1")
+      );
+      const effectiveTotalCost = hasSelectedPriceVariant
+        ? currentPrice + (productData.shippingCost ?? 0)
+        : productData.totalCost;
+
       if (
         !currencySelection.hasOwnProperty(productData.currency.toUpperCase()) ||
-        productData.totalCost < 1
+        effectiveTotalCost < 1
       ) {
         setFailureText(
           "The price and/or currency set for this listing was invalid."
