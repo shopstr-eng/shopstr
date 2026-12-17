@@ -31,6 +31,11 @@ import {
 } from "@/utils/storefront-domain-dns";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
 import {
+  DEFAULT_BLOSSOM_SERVER_URL,
+  readBoundedResponseText,
+  resolveSafeBlossomServerUrl,
+} from "./blossom-url-safety";
+import {
   canActorSendShippingUpdate,
   canActorUpdateMcpOrderStatus,
 } from "./order-status-auth";
@@ -2568,6 +2573,17 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
+        const safeTarget = await resolveSafeBlossomServerUrl(
+          params.serverUrl ?? DEFAULT_BLOSSOM_SERVER_URL
+        );
+        if (!safeTarget.ok) {
+          return errorResponse(
+            "Invalid serverUrl",
+            safeTarget.error,
+            startTime
+          );
+        }
+
         const fileBuffer = Buffer.from(params.fileBase64, "base64");
         const binaryData = new Uint8Array(
           fileBuffer.buffer as ArrayBuffer,
@@ -2600,37 +2616,93 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         );
         const authorization = `Nostr ${authBase64}`;
 
-        const serverUrl = params.serverUrl || "https://cdn.nostrcheck.me";
-        const uploadUrl = new URL("/upload", serverUrl);
+        const maxErrorBytes = 8 * 1024;
+        const maxSuccessBytes = 64 * 1024;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30_000);
+        let response: Response;
+        try {
+          response = await fetch(safeTarget.uploadUrl, {
+            method: "PUT",
+            body: new Blob([binaryData], {
+              type: params.mimeType,
+            }),
+            headers: {
+              authorization,
+              "content-type": params.mimeType,
+            },
+            redirect: "manual",
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
 
-        const response = await fetch(uploadUrl.toString(), {
-          method: "PUT",
-          body: new Blob([binaryData], {
-            type: params.mimeType,
-          }),
-          headers: {
-            authorization,
-            "content-type": params.mimeType,
-          },
-        });
-
-        if (!response.ok) {
-          const errorText = await response.text();
+        if (
+          response.type === "opaqueredirect" ||
+          (response.status >= 300 && response.status < 400)
+        ) {
+          await response.body?.cancel?.().catch(() => {});
           return errorResponse(
             "Upload failed",
-            `Server responded with ${response.status}: ${errorText}`,
+            "Blossom server redirects are not allowed",
             startTime
           );
         }
 
-        const result = await response.json();
+        if (!response.ok) {
+          const { text: errorText, truncated } = await readBoundedResponseText(
+            response,
+            maxErrorBytes
+          );
+          const suffix = truncated ? "... (truncated)" : "";
+          return errorResponse(
+            "Upload failed",
+            `Server responded with ${response.status}: ${errorText}${suffix}`,
+            startTime
+          );
+        }
+
+        const rawContentLength = response.headers?.get?.("content-length");
+        const parsedContentLength = rawContentLength
+          ? Number(rawContentLength)
+          : NaN;
+        if (
+          Number.isFinite(parsedContentLength) &&
+          parsedContentLength > maxSuccessBytes
+        ) {
+          await response.body?.cancel?.().catch(() => {});
+          return errorResponse(
+            "Upload failed",
+            "Blossom server response exceeded maximum allowed size",
+            startTime
+          );
+        }
+
+        let result: { url?: string; sha256?: string; size?: number };
+        if (response.body?.getReader) {
+          const { text: bodyText, truncated } = await readBoundedResponseText(
+            response,
+            maxSuccessBytes
+          );
+          if (truncated) {
+            return errorResponse(
+              "Upload failed",
+              "Blossom server response exceeded maximum allowed size",
+              startTime
+            );
+          }
+          result = JSON.parse(bodyText);
+        } else {
+          result = await response.json();
+        }
 
         return successResponse(
           {
             url: result.url,
             sha256: result.sha256 || hash,
             size: result.size || binaryData.length,
-            serverUrl,
+            serverUrl: safeTarget.serverUrl,
           },
           startTime
         );
