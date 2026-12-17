@@ -548,6 +548,20 @@ describe("ClaimButton — non-P2PK token (regression)", () => {
     );
   });
 
+  test("receive path stores the fresh proofs before publishing them", async () => {
+    // A signer prompt that is never answered (e.g. the tab is closed).
+    mockPublishProofEvent.mockImplementationOnce(() => new Promise(() => {}));
+    renderClaimButton();
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Receive$/i }));
+
+    await waitFor(() => expect(mockPublishProofEvent).toHaveBeenCalled());
+    expect(Storage.prototype.setItem).toHaveBeenCalledWith(
+      "tokens",
+      JSON.stringify([mockFreshProof])
+    );
+  });
+
   test("receive path stores nothing when the mint refuses the swap", async () => {
     MockCashuWallet.mockImplementation(() =>
       makeMockWallet({
@@ -734,6 +748,21 @@ describe("ClaimButton — P2PK receive path", () => {
     expect(Storage.prototype.setItem).not.toHaveBeenCalledWith(
       "tokens",
       JSON.stringify([mockP2PKProof])
+    );
+  });
+
+  test("stores freshProofs before publishing them", async () => {
+    // A signer prompt that is never answered (e.g. the tab is closed).
+    mockPublishProofEvent.mockImplementationOnce(() => new Promise(() => {}));
+    renderClaimButton();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Receive$/i }));
+
+    await waitFor(() => expect(mockPublishProofEvent).toHaveBeenCalled());
+    expect(Storage.prototype.setItem).toHaveBeenCalledWith(
+      "tokens",
+      JSON.stringify([mockFreshProof])
     );
   });
 
