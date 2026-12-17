@@ -2,6 +2,7 @@ import { getDbPool } from "@/utils/db/db-service";
 import {
   createMcpOrder,
   getMcpOrder,
+  isMcpOrderAddressEditable,
   listMcpOrders,
   listMcpOrdersAsSeller,
   updateMcpOrderPayment,
@@ -436,9 +437,24 @@ describe("updateMcpOrderAddress", () => {
 
     expect(result).toBe(updatedRow);
     expect(query).toHaveBeenCalledWith(
-      expect.stringContaining("WHERE order_id = $2 AND buyer_pubkey = $3"),
-      [JSON.stringify(address), "order-1", BUYER_PUBKEY]
+      expect.stringMatching(
+        /WHERE order_id = \$2[\s\S]*AND buyer_pubkey = \$3[\s\S]*AND order_status = ANY\(\$4\)/
+      ),
+      [
+        JSON.stringify(address),
+        "order-1",
+        BUYER_PUBKEY,
+        ["pending", "confirmed"],
+      ]
     );
+  });
+
+  it("allows address edits only for pending and confirmed orders", () => {
+    expect(isMcpOrderAddressEditable("pending")).toBe(true);
+    expect(isMcpOrderAddressEditable("confirmed")).toBe(true);
+    expect(isMcpOrderAddressEditable("shipped")).toBe(false);
+    expect(isMcpOrderAddressEditable("delivered")).toBe(false);
+    expect(isMcpOrderAddressEditable("cancelled")).toBe(false);
   });
 
   it("returns null when the order/buyer combination doesn't match (e.g. a seller cannot rewrite the buyer's address)", async () => {

@@ -323,6 +323,12 @@ export async function updateMcpOrderStatus(
   }
 }
 
+const ADDRESS_EDITABLE_STATUSES = ["pending", "confirmed"] as const;
+
+export function isMcpOrderAddressEditable(orderStatus: string): boolean {
+  return (ADDRESS_EDITABLE_STATUSES as readonly string[]).includes(orderStatus);
+}
+
 export async function updateMcpOrderAddress(
   orderId: string,
   buyerPubkey: string,
@@ -334,8 +340,16 @@ export async function updateMcpOrderAddress(
     client = await pool.connect();
     const result = await client.query(
       `UPDATE mcp_orders SET shipping_address = $1, updated_at = CURRENT_TIMESTAMP
-       WHERE order_id = $2 AND buyer_pubkey = $3 RETURNING *`,
-      [JSON.stringify(newAddress), orderId, buyerPubkey] as any[]
+       WHERE order_id = $2
+         AND buyer_pubkey = $3
+         AND order_status = ANY($4)
+       RETURNING *`,
+      [
+        JSON.stringify(newAddress),
+        orderId,
+        buyerPubkey,
+        ADDRESS_EDITABLE_STATUSES,
+      ] as any[]
     );
     if (result.rows.length === 0) return null;
     return result.rows[0];
