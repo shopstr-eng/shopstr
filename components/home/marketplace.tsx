@@ -109,6 +109,21 @@ function MarketplacePage({
 
   const [wotFilter, setWotFilter] = useState(false);
 
+  const hasActiveFilters = Boolean(
+    selectedSearch.trim() ||
+    selectedCategories.size > 0 ||
+    selectedLocation !== "" ||
+    wotFilter
+  );
+
+  const handleClearFilters = () => {
+    setSelectedSearch("");
+    setSelectedCategories(new Set<string>([]));
+    setCategorySearch("");
+    setSelectedLocation("");
+    setWotFilter(false);
+  };
+
   const [merchantReview, setMerchantReview] = useState(0);
   const [merchantQuality, setMerchantQuality] = useState("");
   const [filteredProducts, setFilteredProducts] = useState<ProductData[]>([]);
@@ -616,6 +631,7 @@ function MarketplacePage({
                 aria-label="Location"
                 placeholder="Location"
                 value={selectedLocation}
+                selectedKeys={selectedLocation ? [selectedLocation] : []}
                 onChange={(event: any) => {
                   setSelectedLocation(event.target.value);
                 }}
@@ -626,6 +642,16 @@ function MarketplacePage({
                   setWotFilter={setWotFilter}
                 />
               ) : null}
+              {hasActiveFilters && (
+                <Button
+                  variant="flat"
+                  size="sm"
+                  className="text-light-text dark:text-dark-text shrink-0"
+                  onClick={handleClearFilters}
+                >
+                  Clear filters
+                </Button>
+              )}
             </div>
           </div>
         )}
@@ -655,6 +681,8 @@ function MarketplacePage({
             setCategories={setCategories}
             onFilteredProductsChange={handleFilteredProductsChange}
             searchBarRef={searchBarRef}
+            hasActiveFilters={hasActiveFilters}
+            onClearFilters={handleClearFilters}
           />
         )}
         {selectedSection === "about" && shopAbout && (

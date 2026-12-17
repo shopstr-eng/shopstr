@@ -60,6 +60,8 @@ const DisplayProducts = ({
   setCategories,
   onFilteredProductsChange,
   searchBarRef,
+  hasActiveFilters,
+  onClearFilters,
 }: {
   focusedPubkey?: string;
   selectedCategories: Set<string>;
@@ -70,6 +72,8 @@ const DisplayProducts = ({
   setCategories?: (categories: string[]) => void;
   onFilteredProductsChange?: (products: ProductData[]) => void;
   searchBarRef?: React.RefObject<HTMLDivElement | null>;
+  hasActiveFilters?: boolean;
+  onClearFilters?: () => void;
 }) => {
   const [productEvents, setProductEvents] = useState<ProductData[]>([]);
   const [isProductsLoading, setIsProductLoading] = useState(true);
@@ -557,6 +561,14 @@ const DisplayProducts = ({
                 <p className="text-light-text dark:text-dark-text mt-4 text-lg">
                   Try changing your search or clearing some filters.
                 </p>
+                {hasActiveFilters && onClearFilters && (
+                  <Button
+                    className={`${SHOPSTRBUTTONCLASSNAMES} mt-6`}
+                    onClick={onClearFilters}
+                  >
+                    Clear filters
+                  </Button>
+                )}
               </div>
             </div>
           )}

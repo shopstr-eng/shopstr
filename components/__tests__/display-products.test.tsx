@@ -126,6 +126,8 @@ const buildDisplayProducts = ({
   isMyListings = false,
   wotFilter,
   followsLoading = false,
+  hasActiveFilters,
+  onClearFilters,
 }: {
   focusedPubkey?: string;
   nostr: { fetch: jest.Mock };
@@ -142,6 +144,8 @@ const buildDisplayProducts = ({
   isMyListings?: boolean;
   wotFilter?: boolean;
   followsLoading?: boolean;
+  hasActiveFilters?: boolean;
+  onClearFilters?: () => void;
 }) => (
   <SignerContext.Provider value={{ pubkey: "viewer-pubkey", isLoggedIn: true }}>
     <NostrContext.Provider value={{ nostr: nostr as unknown as NostrManager }}>
@@ -199,6 +203,8 @@ const buildDisplayProducts = ({
                     selectedSearch={selectedSearch}
                     isMyListings={isMyListings}
                     wotFilter={wotFilter}
+                    hasActiveFilters={hasActiveFilters}
+                    onClearFilters={onClearFilters}
                   />
                 </ProductContext.Provider>
               </ReportsContext.Provider>
@@ -1322,5 +1328,25 @@ describe("DisplayProducts empty state", () => {
     });
 
     expect(await screen.findByText("No products found...")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Clear filters" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders a Clear filters button in the empty state when filters are active and calls onClearFilters", async () => {
+    const onClearFilters = jest.fn();
+    renderDisplayProducts({
+      nostr: { fetch: jest.fn().mockResolvedValue([]) },
+      selectedSearch: "nonexistent",
+      productEvents: [],
+      hasActiveFilters: true,
+      onClearFilters,
+    });
+
+    const clearButton = await screen.findByRole("button", {
+      name: "Clear filters",
+    });
+    fireEvent.click(clearButton);
+    expect(onClearFilters).toHaveBeenCalledTimes(1);
   });
 });
