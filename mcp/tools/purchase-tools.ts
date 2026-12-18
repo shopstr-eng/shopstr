@@ -69,9 +69,14 @@ export async function reserveMcpIdempotencyKey(
   let client;
   try {
     client = await pool.connect();
+    // Expired rows go, except a pending one that may have started an order:
+    // that one stays until it is reconciled.
     await client.query(
       `DELETE FROM mcp_idempotency_requests
-       WHERE expires_at <= CURRENT_TIMESTAMP AND response_status IS NOT NULL`
+       WHERE expires_at <= CURRENT_TIMESTAMP
+         AND (response_status IS NOT NULL
+           OR (order_id IS NULL
+             AND lease_until <= CURRENT_TIMESTAMP))`
     );
 
     const inserted = await client.query(
@@ -92,6 +97,29 @@ export async function reserveMcpIdempotencyKey(
     );
 
     if (inserted.rows.length > 0) return { state: "reserved" };
+
+    // An earlier attempt with this key and body ran out of lease before it
+    // tagged an order id, so no order, invoice or token swap ever started
+    // (the handler tags the id before each one). Take the reservation over
+    // instead of blocking every retry for reconciliation. The conditional
+    // UPDATE lets only one concurrent retry win.
+    const reclaimed = await client.query(
+      `UPDATE mcp_idempotency_requests
+       SET lease_until = CURRENT_TIMESTAMP + ($4 * INTERVAL '1 minute'),
+           expires_at = CURRENT_TIMESTAMP + ($5 * INTERVAL '1 hour')
+       WHERE api_key_id = $1 AND idempotency_key = $2 AND request_hash = $3
+         AND response_status IS NULL AND order_id IS NULL
+         AND lease_until <= CURRENT_TIMESTAMP
+       RETURNING idempotency_key`,
+      [
+        apiKeyId,
+        idempotencyKey,
+        requestHash,
+        MCP_IDEMPOTENCY_LEASE_MINUTES,
+        MCP_IDEMPOTENCY_TTL_HOURS,
+      ]
+    );
+    if (reclaimed.rows.length > 0) return { state: "reserved" };
 
     const existing = await client.query(
       `SELECT request_hash, response_status, response_body, lease_until, order_id
@@ -140,6 +168,7 @@ export async function setMcpIdempotencyOrderId(
        SET order_id = $1
        WHERE api_key_id = $2 AND idempotency_key = $3
          AND request_hash = $4 AND response_status IS NULL
+         AND lease_until > CURRENT_TIMESTAMP
        RETURNING idempotency_key`,
       [orderId, apiKeyId, idempotencyKey, requestHash]
     );

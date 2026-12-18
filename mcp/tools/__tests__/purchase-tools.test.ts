@@ -70,7 +70,7 @@ describe("MCP order idempotency persistence", () => {
     };
     let storedBody: unknown;
     mockDbPool((sql, params) => {
-      if (sql.includes("UPDATE mcp_idempotency_requests")) {
+      if (sql.includes("SET response_status")) {
         storedBody = JSON.parse(String(params?.[1]));
         return { rows: [{ idempotency_key: "key-1" }] };
       }
@@ -119,6 +119,73 @@ describe("MCP order idempotency persistence", () => {
       state: "reconciliation_required",
       orderId: "order-1",
     });
+  });
+
+  it("hands an expired reservation that never started an order to the retry", async () => {
+    // The first attempt died before any order or payment work (order_id is
+    // still NULL), so a retry with the same key and body may take it over.
+    const { query } = mockDbPool((sql) => {
+      if (sql.includes("INSERT INTO mcp_idempotency_requests"))
+        return { rows: [] };
+      if (sql.includes("SET lease_until"))
+        return { rows: [{ idempotency_key: "key-1" }] };
+      if (sql.includes("SELECT request_hash"))
+        return {
+          rows: [
+            {
+              request_hash: "hash-1",
+              response_status: null,
+              response_body: null,
+              lease_until: new Date(Date.now() - 1000),
+              order_id: null,
+            },
+          ],
+        };
+      return { rows: [] };
+    });
+
+    expect(await reserveMcpIdempotencyKey(1, "key-1", "hash-1")).toEqual({
+      state: "reserved",
+    });
+    const takeOver = query.mock.calls.find(([sql]) =>
+      String(sql).includes("SET lease_until")
+    );
+    expect(takeOver?.[0]).toEqual(expect.stringContaining("order_id IS NULL"));
+    expect(takeOver?.[0]).toEqual(
+      expect.stringContaining("lease_until <= CURRENT_TIMESTAMP")
+    );
+    expect(takeOver?.[0]).toEqual(
+      expect.stringContaining("response_status IS NULL")
+    );
+    expect(takeOver?.[1]).toEqual(
+      expect.arrayContaining([1, "key-1", "hash-1"])
+    );
+  });
+
+  it("only takes an order id while its own lease is still running", async () => {
+    const { query } = mockDbPool(() => ({
+      rows: [{ idempotency_key: "key-1" }],
+    }));
+    await setMcpIdempotencyOrderId(1, "key-1", "hash-1", "order-1");
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("lease_until > CURRENT_TIMESTAMP"),
+      ["order-1", 1, "key-1", "hash-1"]
+    );
+  });
+
+  it("clears expired reservations that never started an order", async () => {
+    const { query } = mockDbPool((sql) => {
+      if (sql.includes("INSERT INTO mcp_idempotency_requests"))
+        return { rows: [{ request_hash: "hash-1" }] };
+      return { rows: [] };
+    });
+    await reserveMcpIdempotencyKey(1, "key-1", "hash-1");
+    const cleanup = String(query.mock.calls[0][0]);
+    expect(cleanup).toContain("DELETE FROM mcp_idempotency_requests");
+    expect(cleanup).toContain("response_status IS NOT NULL");
+    expect(cleanup).toMatch(
+      /order_id IS NULL\s+AND lease_until <= CURRENT_TIMESTAMP/
+    );
   });
 
   it("supports tagging an order and releasing a reservation before side effects", async () => {
