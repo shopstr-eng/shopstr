@@ -17,6 +17,8 @@ import {
 } from "@/utils/cart-totals";
 import {
   computeListingUnitPricing,
+  getAvailableStock,
+  getStockUnits,
   parseSelectedBulkOption,
   PricingValidationError,
 } from "@/utils/payments/listing-pricing";
@@ -162,11 +164,13 @@ export async function computeCartPricing(
     // computeListingUnitPricing only rejects sold-out listings, so the
     // requested quantity is checked here. A selected size has its own stock;
     // a missing stock value means unlimited. With a bulk tier, the quantity
-    // counts bundles, as in the MCP create-order route.
-    const availableStock = item.selectedSize
-      ? product.sizeQuantities?.get(item.selectedSize)
-      : product.quantity;
-    if (availableStock !== undefined && item.quantity > availableStock) {
+    // counts bundles and each bundle takes its units from the stock.
+    const availableStock = getAvailableStock(product, item.selectedSize);
+    if (
+      availableStock !== undefined &&
+      getStockUnits(item.quantity, unitPricing.selectedBulkOption) >
+        availableStock
+    ) {
       throw new PricingValidationError(
         `Insufficient stock for "${product.title}"`
       );
