@@ -1,4 +1,5 @@
-import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { act, screen, fireEvent, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 global.ResizeObserver = class ResizeObserver {
@@ -464,6 +465,52 @@ describe("pricing passthrough to ProductInvoiceCard", () => {
     const props = latestCallProps(mockProductInvoiceCard);
     expect(props.productData.selectedBulkOption).toBeUndefined();
     expect(props.productData.bulkPrice).toBeUndefined();
+  });
+
+  it("keeps the bundle during checkout when the listing updates with less stock", () => {
+    const listing = (stock: number) =>
+      makeProductData({
+        pubkey: SELLER_PUBKEY,
+        ...makeVariantProduct({ sizeQuantities: new Map([["S", stock]]) }),
+      });
+    function LiveListing() {
+      const [productData, setProductData] = useState(listing(5));
+      return (
+        <>
+          <button onClick={() => setProductData(listing(3))}>Update</button>
+          <CheckoutCard
+            productData={productData}
+            setInvoiceIsPaid={jest.fn()}
+            setInvoiceGenerationFailed={jest.fn()}
+            setCashuPaymentSent={jest.fn()}
+            setCashuPaymentFailed={jest.fn()}
+          />
+        </>
+      );
+    }
+    renderWithCheckoutContext(<LiveListing />, {
+      signer: { pubkey: BUYER_PUBKEY, isLoggedIn: true },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "S" }));
+    fireEvent.click(screen.getByRole("button", { name: "500ml" }));
+    fireEvent.click(screen.getByRole("button", { name: "1kg" }));
+    fireEvent.click(screen.getByRole("button", { name: "bulk-5" }));
+    fireEvent.click(screen.getByRole("button", { name: "Buy Now" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+
+    const props = latestCallProps(mockProductInvoiceCard);
+    expect(props.productData.sizeQuantities.get("S")).toBe(3);
+    expect(props.selectedBulkOption).toBe(5);
+    expect(props.productData.selectedBulkOption).toBe(5);
+    expect(props.productData.bulkPrice).toBe(2000);
+
+    // Leaving checkout checks the bundle against the new stock again.
+    act(() => props.setIsBeingPaid(false));
+    fireEvent.click(screen.getByRole("button", { name: "Buy Now" }));
+    expect(
+      latestCallProps(mockProductInvoiceCard).productData.selectedBulkOption
+    ).toBeUndefined();
   });
 });
 

@@ -156,10 +156,12 @@ export default function CheckoutCard({
   const bundleStock = getAvailableStock(productData, selectedSize);
 
   useEffect(() => {
+    // The invoice may already be for this bundle, so keep it during checkout.
+    if (isBeingPaid) return;
     if (bundleStock !== undefined && Number(selectedBulkOption) > bundleStock) {
       setSelectedBulkOption("1");
     }
-  }, [bundleStock, selectedBulkOption]);
+  }, [bundleStock, isBeingPaid, selectedBulkOption]);
 
   const isExpired = productData.expiration
     ? Date.now() / 1000 > productData.expiration
