@@ -63,32 +63,50 @@ function hasBrowserCors(response: Response, requestOrigin: string): boolean {
   return normalized === "*" || normalized === requestOrigin;
 }
 
+type CancelableStream = {
+  cancel?: () => unknown;
+};
+
+async function cancelQuietly(
+  target: CancelableStream | null | undefined
+): Promise<void> {
+  try {
+    await target?.cancel?.();
+  } catch {
+    // Ignore errors from already-errored or aborted streams during cleanup.
+  }
+}
+
 // Reads a body only up to the limit; null when it is larger.
 async function readLimitedText(
   response: Response,
   maxBytes: number
 ): Promise<string | null> {
   if (Number(response.headers.get("content-length")) > maxBytes) {
-    await response.body?.cancel();
+    await cancelQuietly(response.body);
     return null;
   }
 
-  const reader = response.body?.getReader();
+  const reader = response.body?.getReader?.();
   if (!reader) return "";
 
   const decoder = new TextDecoder();
   let text = "";
   let bytesRead = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
 
-    bytesRead += value.byteLength;
-    if (bytesRead > maxBytes) {
-      await reader.cancel();
-      return null;
+      bytesRead += value.byteLength;
+      if (bytesRead > maxBytes) {
+        await cancelQuietly(reader);
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
     }
-    text += decoder.decode(value, { stream: true });
+  } finally {
+    reader.releaseLock?.();
   }
 }
 
@@ -113,8 +131,12 @@ async function fetchJson(
       },
     });
 
-    if (!response.ok) return { ok: false, reason: "request" };
+    if (!response.ok) {
+      await cancelQuietly(response.body);
+      return { ok: false, reason: "request" };
+    }
     if (!hasBrowserCors(response, requestOrigin)) {
+      await cancelQuietly(response.body);
       return { ok: false, reason: "cors" };
     }
 

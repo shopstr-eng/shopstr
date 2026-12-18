@@ -67,6 +67,9 @@ function getOptionNames(options: unknown): string[] {
   return names.map((name) => name.trim()).filter(Boolean);
 }
 
+// One bulk tier: [units in the bundle, total price for the bundle].
+type BulkTier = [number, number];
+
 interface ProductFormProps {
   handleModalToggle: () => void;
   showModal: boolean;
@@ -134,8 +137,8 @@ export default function ProductForm({
             ? oldValues.bulkPrices.size > 0
             : false,
           "Bulk Prices": oldValues.bulkPrices
-            ? oldValues.bulkPrices
-            : new Map<number, number>(),
+            ? Array.from(oldValues.bulkPrices).sort((a, b) => a[0] - b[0])
+            : [],
           Condition: oldValues.condition ? oldValues.condition : "",
           Status: oldValues.status ? oldValues.status : "",
           Required: oldValues.required ? oldValues.required : "",
@@ -295,8 +298,8 @@ export default function ProductForm({
     }
 
     if (data["Bulk Pricing Enabled"] && data["Bulk Prices"]) {
-      const bulkPrices = data["Bulk Prices"] as unknown as Map<number, number>;
-      bulkPrices.forEach((price, units) => {
+      const bulkPrices = data["Bulk Prices"] as unknown as BulkTier[];
+      bulkPrices.forEach(([units, price]) => {
         if (units > 0 && price > 0) {
           tags.push(["bulk", units.toString(), price.toString()]);
         }
@@ -1031,48 +1034,37 @@ export default function ProductForm({
             <Controller
               name="Bulk Prices"
               control={control}
+              rules={{
+                validate: (tiers: BulkTier[] = []) => {
+                  if (!watch("Bulk Pricing Enabled")) return true;
+                  const units = tiers
+                    .filter(([tierUnits, price]) => tierUnits > 0 && price > 0)
+                    .map(([tierUnits]) => tierUnits);
+                  return (
+                    new Set(units).size === units.length ||
+                    "Each bulk tier needs a different number of units."
+                  );
+                },
+              }}
               render={({
-                field: { onChange, value = new Map<number, number>() },
+                field: { onChange, value = [] },
+                fieldState: { error },
               }) => {
                 const bulkEnabled = watch("Bulk Pricing Enabled");
                 if (!bulkEnabled) return <></>;
 
-                const handleAddTier = () => {
-                  const newPrices = new Map(value);
-                  newPrices.set(0, 0);
-                  onChange(newPrices);
-                };
+                // Tiers stay a list in the order they were added, so editing
+                // the units never merges two tiers or moves a row while the
+                // seller is typing in it.
+                const tiers = value as BulkTier[];
 
-                const handleRemoveTier = (units: number) => {
-                  const newPrices = new Map(value);
-                  newPrices.delete(units);
-                  onChange(newPrices);
-                };
+                const handleAddTier = () => onChange([...tiers, [0, 0]]);
 
-                const handleUnitsChange = (
-                  oldUnits: number,
-                  newUnits: number
-                ) => {
-                  const newPrices = new Map<number, number>();
-                  value.forEach((price: number, units: number) => {
-                    if (units === oldUnits) {
-                      newPrices.set(newUnits, price);
-                    } else {
-                      newPrices.set(units, price);
-                    }
-                  });
-                  onChange(newPrices);
-                };
+                const handleRemoveTier = (index: number) =>
+                  onChange(tiers.filter((_, i) => i !== index));
 
-                const handlePriceChange = (units: number, price: number) => {
-                  const newPrices = new Map(value);
-                  newPrices.set(units, price);
-                  onChange(newPrices);
-                };
-
-                const entries = Array.from(value.entries()).sort(
-                  (a: [number, number], b: [number, number]) => a[0] - b[0]
-                );
+                const updateTier = (index: number, tier: BulkTier) =>
+                  onChange(tiers.map((t, i) => (i === index ? tier : t)));
 
                 return (
                   <div className="mt-2 space-y-3">
@@ -1080,54 +1072,52 @@ export default function ProductForm({
                       Set prices for different unit quantities. These prices
                       override the single-unit price.
                     </p>
-                    {entries.map(
-                      ([units, price]: [number, number], index: number) => (
-                        <div key={index} className="flex items-center gap-2">
-                          <Input
-                            type="number"
-                            min="1"
-                            label="Units"
-                            labelPlacement="inside"
-                            value={units > 0 ? units.toString() : ""}
-                            onChange={(e) =>
-                              handleUnitsChange(
-                                units,
-                                parseInt(e.target.value) || 0
-                              )
-                            }
-                            className="w-24"
-                          />
-                          <Input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            label="Total Price"
-                            labelPlacement="inside"
-                            value={price > 0 ? price.toString() : ""}
-                            onChange={(e) =>
-                              handlePriceChange(
-                                units,
-                                parseFloat(e.target.value) || 0
-                              )
-                            }
-                            className="flex-1"
-                            endContent={
-                              <span className="text-small text-default-400">
-                                {watchCurrency}
-                              </span>
-                            }
-                          />
-                          <Button
-                            isIconOnly
-                            color="danger"
-                            variant="light"
-                            onClick={() => handleRemoveTier(units)}
-                          >
-                            <TrashIcon className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      )
-                    )}
+                    {tiers.map(([units, price]: BulkTier, index: number) => (
+                      <div key={index} className="flex items-center gap-2">
+                        <Input
+                          type="number"
+                          min="1"
+                          label="Units"
+                          labelPlacement="inside"
+                          value={units > 0 ? units.toString() : ""}
+                          onChange={(e) =>
+                            updateTier(index, [
+                              parseInt(e.target.value) || 0,
+                              price,
+                            ])
+                          }
+                          className="w-24"
+                        />
+                        <Input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          label="Total Price"
+                          labelPlacement="inside"
+                          value={price > 0 ? price.toString() : ""}
+                          onChange={(e) =>
+                            updateTier(index, [
+                              units,
+                              parseFloat(e.target.value) || 0,
+                            ])
+                          }
+                          className="flex-1"
+                          endContent={
+                            <span className="text-small text-default-400">
+                              {watchCurrency}
+                            </span>
+                          }
+                        />
+                        <Button
+                          isIconOnly
+                          color="danger"
+                          variant="light"
+                          onClick={() => handleRemoveTier(index)}
+                        >
+                          <TrashIcon className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    ))}
                     {theme === "dark" ? (
                       <Button
                         variant="bordered"
@@ -1147,7 +1137,12 @@ export default function ProductForm({
                         Add Bulk Tier
                       </Button>
                     )}
-                    {entries.length > 0 && (
+                    {error?.message && (
+                      <p role="alert" className="text-danger text-sm">
+                        {error.message}
+                      </p>
+                    )}
+                    {tiers.length > 0 && (
                       <div className="text-light-text dark:text-dark-text w-full text-xs opacity-75">
                         Note: Bulk prices override the single-unit price when a
                         buyer selects a bundle option.

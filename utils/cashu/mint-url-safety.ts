@@ -1,5 +1,4 @@
-import { lookup } from "dns/promises";
-import net from "net";
+import { isSafePublicHostname } from "@/utils/network/ip-safety";
 
 const MAX_MINT_URL_LENGTH = 500;
 
@@ -19,73 +18,6 @@ export function isLocalMintValidationAllowed(): boolean {
     process.env.NODE_ENV !== "production" &&
     process.env.CASHU_MINT_VALIDATION_ALLOW_LOCAL === "true"
   );
-}
-
-function isPrivateIPv4(ip: string): boolean {
-  const parts = ip.split(".").map(Number);
-  if (
-    parts.length !== 4 ||
-    parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)
-  ) {
-    return true;
-  }
-
-  const [a, b] = parts as [number, number, number, number];
-  if (a === 10) return true;
-  if (a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 0) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a >= 224) return true;
-
-  return false;
-}
-
-function isPrivateIPv6(ip: string): boolean {
-  const normalized = ip.toLowerCase();
-  if (normalized === "::1") return true;
-  if (normalized.startsWith("::ffff:")) {
-    return isPrivateIPv4(normalized.slice("::ffff:".length));
-  }
-  if (/^fe[89ab]/.test(normalized)) return true;
-  if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
-  if (normalized === "::") return true;
-  return false;
-}
-
-async function isSafePublicHostname(hostname: string): Promise<boolean> {
-  const lowered = hostname.toLowerCase();
-  if (
-    lowered === "localhost" ||
-    lowered.endsWith(".localhost") ||
-    lowered.endsWith(".local")
-  ) {
-    return false;
-  }
-
-  // URL keeps the brackets around IPv6 literals, which net.isIP rejects.
-  const literal =
-    lowered.startsWith("[") && lowered.endsWith("]")
-      ? lowered.slice(1, -1)
-      : lowered;
-  const ipType = net.isIP(literal);
-  if (ipType === 4) return !isPrivateIPv4(literal);
-  if (ipType === 6) return !isPrivateIPv6(literal);
-
-  try {
-    const addresses = await lookup(hostname, { all: true });
-    if (addresses.length === 0) return false;
-
-    return addresses.every((addr) => {
-      if (addr.family === 4) return !isPrivateIPv4(addr.address);
-      if (addr.family === 6) return !isPrivateIPv6(addr.address);
-      return false;
-    });
-  } catch {
-    return false;
-  }
 }
 
 export function normalizeMintUrl(rawMintUrl: unknown): string | null {
