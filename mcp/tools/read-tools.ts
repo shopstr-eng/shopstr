@@ -324,6 +324,23 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
       limit,
     }) => {
       const startTime = Date.now();
+      if (currency && !currency.trim()) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                error: "currency must not be blank",
+                _meta: {
+                  responseTimeMs: Date.now() - startTime,
+                  dataSource: "cached_db",
+                },
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
       try {
         // A filter can match a listing older than the newest page, so a
         // filtered search reads them all in one query. Paging would re-run

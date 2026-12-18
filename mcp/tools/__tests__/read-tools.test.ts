@@ -678,6 +678,23 @@ describe("search_products", () => {
       }
     );
 
+    it("rejects a whitespace-only currency instead of matching unpriced listings", async () => {
+      mockDbPool(() => ({
+        rows: [
+          makeProductRow({ id: "no-currency", tags: [["price", "5"]] }),
+          makeProductRow({ id: "usd", tags: [["price", "5", "USD"]] }),
+        ],
+      }));
+      const tool = getCallback();
+
+      const result = await tool({ currency: "  " });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result)).toMatchObject({
+        error: "currency must not be blank",
+      });
+    });
+
     it("minPrice/maxPrice are inclusive bounds", async () => {
       mockDbPool(() => ({ rows: twoProducts() }));
       const tool = getCallback();
