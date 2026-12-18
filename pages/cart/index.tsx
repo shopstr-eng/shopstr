@@ -579,7 +579,59 @@ export default function Component() {
   const handleRemoveFromCart = (productId: string) => {
     const cartContent = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
     if (cartContent.length > 0) {
-      saveCart(cartContent.filter((product) => product.id !== productId));
+      const removedProduct = cartContent.find(
+        (product) => product.id === productId
+      );
+      const updatedCart = cartContent.filter(
+        (product) => product.id !== productId
+      );
+      saveCart(updatedCart);
+      setQuantities((prev) => {
+        if (!(productId in prev)) return prev;
+        const next = { ...prev };
+        delete next[productId];
+        return next;
+      });
+
+      if (
+        removedProduct &&
+        !updatedCart.some((product) => product.pubkey === removedProduct.pubkey)
+      ) {
+        const sellerPubkey = removedProduct.pubkey;
+        setDiscountCodes((prev) => {
+          if (!(sellerPubkey in prev)) return prev;
+          const next = { ...prev };
+          delete next[sellerPubkey];
+          return next;
+        });
+        setAppliedDiscounts((prev) => {
+          if (!(sellerPubkey in prev)) return prev;
+          const next = { ...prev };
+          delete next[sellerPubkey];
+          return next;
+        });
+        setDiscountErrors((prev) => {
+          if (!(sellerPubkey in prev)) return prev;
+          const next = { ...prev };
+          delete next[sellerPubkey];
+          return next;
+        });
+
+        const discounts = storage.getJson<CartDiscountsMap>(
+          STORAGE_KEYS.CART_DISCOUNTS,
+          {},
+          { removeOnError: true, validate: isCartDiscountsMap }
+        );
+        if (sellerPubkey in discounts) {
+          delete discounts[sellerPubkey];
+          if (Object.keys(discounts).length > 0) {
+            storage.setJson(STORAGE_KEYS.CART_DISCOUNTS, discounts);
+          } else {
+            storage.removeItem(STORAGE_KEYS.CART_DISCOUNTS);
+          }
+        }
+      }
+
       const remainingUpdates = listingUpdates.filter(
         (update) => update.productId !== productId
       );
@@ -869,6 +921,16 @@ export default function Component() {
                                   {product.selectedSize && (
                                     <p className="text-sm">
                                       Size {product.selectedSize}
+                                    </p>
+                                  )}
+                                  {product.selectedVolume && (
+                                    <p className="text-sm">
+                                      Volume: {product.selectedVolume}
+                                    </p>
+                                  )}
+                                  {product.selectedWeight && (
+                                    <p className="text-sm">
+                                      Weight: {product.selectedWeight}
                                     </p>
                                   )}
                                   <QuantitySelector

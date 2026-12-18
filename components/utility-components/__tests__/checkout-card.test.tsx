@@ -502,6 +502,32 @@ describe("handleAddToCart", () => {
     );
   });
 
+  it("allows adding a variant-priced listing to cart when a valid volume price is selected despite base totalCost < 1", () => {
+    renderCheckoutCard({
+      price: 0,
+      totalCost: 0,
+      currency: "SATS",
+      volumes: ["500ml"],
+      volumePrices: new Map([["500ml", 700]]),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "500ml" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add To Cart" }));
+
+    expect(
+      screen.queryByText(
+        "The price and/or currency set for this listing was invalid."
+      )
+    ).not.toBeInTheDocument();
+    expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual([
+      expect.objectContaining({
+        id: "prod1",
+        selectedVolume: "500ml",
+        volumePrice: 700,
+      }),
+    ]);
+  });
+
   it("shows FailureModal for an invalid currency", () => {
     renderCheckoutCard({ currency: "FAKECUR", totalCost: 500 });
 
