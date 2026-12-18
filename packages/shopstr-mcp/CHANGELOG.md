@@ -6,6 +6,10 @@ All notable changes to `@shopstr/mcp` are documented in this file.
 
 ### Changed
 
+- `search_products` treats the currency codes `SAT`, `SATS` and `sats` as one
+  currency. A pagination cursor from a search that used `SAT` before this
+  change no longer matches; restart that search without the cursor. `sats`
+  cursors keep working, and the spelling can now change between pages.
 - Internal API: `NostrManager.fetch()` no longer rejects with `TimeoutError`
   when a relay fetch times out. It now resolves with the events received
   before the timeout. The internal `fetchWithStatus()` method distinguishes a
