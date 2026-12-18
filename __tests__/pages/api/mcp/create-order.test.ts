@@ -605,6 +605,22 @@ describe("handleCreateOrder validation & pricing", () => {
         error: "Failed to create order",
       });
     });
+
+    it("rejects self-purchase when the buyer pubkey matches the seller pubkey", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]], { pubkey: BUYER_PUBKEY }),
+      ]);
+
+      const res = await createOrder({ productId: "product-1" });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Buyer and seller must be different",
+      });
+      expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
   });
 
   describe("size selection", () => {
@@ -1676,6 +1692,28 @@ describe("handleCashuPayment", () => {
   });
 
   describe("seller checks", () => {
+    it("rejects Cashu self-purchase before registering participants or swapping", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent(
+          [
+            ["d", "listing-1"],
+            ["price", "1000", "sats"],
+          ],
+          { pubkey: BUYER_PUBKEY }
+        ),
+      ]);
+
+      const res = await createCashuOrder();
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Buyer and seller must be different",
+      });
+      expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+      expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
+
     it("refuses sellers with dispute escrow before taking any funds", async () => {
       fetchAllProfilesFromDbMock.mockResolvedValue([
         {
