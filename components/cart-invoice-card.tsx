@@ -87,6 +87,10 @@ import {
   recoverProofsToBuyerWallet,
   withDeadline,
   isTimeoutError,
+  filterUnspentProofs,
+  createCheckoutProofTracker,
+  throwIfAborted,
+  CheckoutProofTracker,
 } from "@/utils/cashu/wallet-recovery";
 import {
   createBuyerP2pkEscrowRecord,
@@ -1426,21 +1430,27 @@ export default function CartInvoiceCard({
               }
               // Bound the seller hand-off so a hung relay / signing step
               // can't strand the buyer indefinitely. On failure or timeout,
-              // the freshly-minted proofs are credited to the buyer's local
-              // wallet so they keep their sats and can retry.
+              // only confirmed-unspent live proofs (keep + unsent outputs)
+              // are credited to the buyer's local wallet.
+              const tracker = createCheckoutProofTracker(
+                proofs,
+                `shopstr_checkout_checkpoint_${hash}`
+              );
               try {
                 await withDeadline(
-                  () =>
+                  (signal) =>
                     sendTokens(
                       wallet,
                       proofs,
                       data,
                       serverBreakdown,
-                      paymentMintUrl
+                      paymentMintUrl,
+                      { signal, tracker }
                     ),
                   45000,
                   "seller payment hand-off"
                 );
+                tracker.clear();
                 markMintQuoteClaimed(hash);
                 removeCartItems(checkoutProductIds);
                 setPaymentConfirmed(true);
@@ -1452,7 +1462,11 @@ export default function CartInvoiceCard({
                   isUnresolvedSellerLightningPayoutError(handoffError);
                 const proofsToRecover = unresolvedPayout
                   ? handoffError.recoverableProofs
-                  : proofs;
+                  : await filterUnspentProofs(
+                      wallet,
+                      tracker.getCandidateRecoverableProofs(),
+                      !tracker.hadUnknownSwap()
+                    );
                 if (proofsToRecover.length > 0) {
                   await recoverProofsToBuyerWallet(
                     nostr!,
@@ -1462,16 +1476,20 @@ export default function CartInvoiceCard({
                     sumProofAmounts(proofsToRecover)
                   );
                 }
+                tracker.clear();
                 markMintQuoteClaimed(hash);
                 setShowInvoiceCard(false);
                 setInvoice("");
                 setQrCodeUrl(null);
+                const partialSellersPaid = tracker.getSellersPaidCount() > 0;
                 setFailureText(
                   unresolvedPayout
                     ? handoffError.message
-                    : isTimeoutError(handoffError)
-                      ? "Your payment was received but delivery to the seller timed out. Your sats have been credited to your wallet — please try the order again."
-                      : "Your payment was received but couldn't be delivered to the seller. Your sats have been credited to your wallet — please try the order again."
+                    : partialSellersPaid
+                      ? "Part of your cart was delivered to a seller, but a later item failed. Any remaining unspent sats have been credited to your wallet — please check your orders before retrying."
+                      : isTimeoutError(handoffError)
+                        ? "Your payment was received but delivery to the seller timed out. Any unspent sats have been credited to your wallet — please check your orders before trying again."
+                        : "Your payment was received but couldn't be delivered to the seller. Any unspent sats have been credited to your wallet — please try the order again."
                 );
                 setShowFailureModal(true);
                 console.warn(
@@ -1561,7 +1579,11 @@ export default function CartInvoiceCard({
     proofs: Proof[],
     data: any,
     productTotals: { [productId: string]: number },
-    paymentMintUrl: string
+    paymentMintUrl: string,
+    options?: {
+      signal?: AbortSignal;
+      tracker?: CheckoutProofTracker;
+    }
   ) => {
     let remainingProofs = proofs;
 
@@ -1590,6 +1612,7 @@ export default function CartInvoiceCard({
       : undefined;
 
     for (const product of products) {
+      throwIfAborted(options?.signal);
       const { shippingType, ships, address, pickupLocation } =
         getItemFulfillment(
           product,
@@ -1663,6 +1686,7 @@ export default function CartInvoiceCard({
       const lnurl = sellerProfile?.content?.lud16 || "";
 
       if (sellerAmount > 0) {
+        throwIfAborted(options?.signal);
         const swapOutcome = await safeSwap(
           wallet,
           sellerAmount,
@@ -1670,8 +1694,12 @@ export default function CartInvoiceCard({
           {
             sendConfig: { includeFees: true },
             outputConfig: p2pkOutputConfig,
+            signal: options?.signal,
           }
         );
+        if (swapOutcome.status === "unknown") {
+          options?.tracker?.markUnknownSwap();
+        }
         if (swapOutcome.status !== "swapped") {
           throw new Error(
             swapOutcome.errorMessage ??
@@ -1685,16 +1713,24 @@ export default function CartInvoiceCard({
           proofs: send,
         });
         remainingProofs = keep;
+        options?.tracker?.recordSellerSwap(keep, send);
       }
 
       // Handle donation if applicable
       if (donationAmount > 0) {
+        throwIfAborted(options?.signal);
         const swapOutcome = await safeSwap(
           wallet,
           donationAmount,
           remainingProofs,
-          { sendConfig: { includeFees: true } }
+          {
+            sendConfig: { includeFees: true },
+            signal: options?.signal,
+          }
         );
+        if (swapOutcome.status === "unknown") {
+          options?.tracker?.markUnknownSwap();
+        }
         if (swapOutcome.status !== "swapped") {
           throw new Error(
             swapOutcome.errorMessage ??
@@ -1708,6 +1744,7 @@ export default function CartInvoiceCard({
         });
         donationProofs = send;
         remainingProofs = keep;
+        options?.tracker?.recordDonationSwap(keep, send);
       }
 
       if (p2pkOutputConfig && sellerToken) {
@@ -1736,6 +1773,7 @@ export default function CartInvoiceCard({
       let ecashPayoutAmount = sellerAmount;
 
       if (isLightningPayout && sellerProofs) {
+        throwIfAborted(options?.signal);
         const payoutOutcome = await executeSellerLightningPayout(
           wallet,
           lnurl,
@@ -1743,6 +1781,7 @@ export default function CartInvoiceCard({
           sellerProofs
         );
         if (payoutOutcome.status === "completed") {
+          options?.tracker?.markSellerHandedOff();
           const { meltAmount, changeProofs, changeAmount } = payoutOutcome;
           const paymentMessage = buildLightningPaymentMessage({
             buyerNpub: userNPub,
@@ -1851,6 +1890,7 @@ export default function CartInvoiceCard({
 
       if (shouldSendEcashPayout) {
         if (sellerToken && sellerProofs) {
+          throwIfAborted(options?.signal);
           const paymentMessage = buildEcashPaymentMessage({
             buyerNpub: userNPub,
             title,
@@ -1877,6 +1917,7 @@ export default function CartInvoiceCard({
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
           });
+          options?.tracker?.markSellerHandedOff();
         }
       }
 
@@ -1890,6 +1931,7 @@ export default function CartInvoiceCard({
             product,
             isDonation: true,
           });
+          options?.tracker?.markDonationHandedOff();
           await new Promise((resolve) => setTimeout(resolve, 500));
         } catch (error) {
           console.error("Failed to send donation message:", error);
@@ -2077,8 +2119,10 @@ export default function CartInvoiceCard({
   const handleCashuPayment = async (price: number, data: any) => {
     let cashuPaymentContext:
       | {
+          wallet: CashuWallet;
           currentTokens: Proof[];
           filteredProofs: Proof[];
+          tracker: CheckoutProofTracker;
         }
       | undefined;
     try {
@@ -2110,9 +2154,15 @@ export default function CartInvoiceCard({
       const filteredProofs = (currentTokens as Proof[]).filter((p: Proof) =>
         mintKeySetIds?.some((keysetId: MintKeyset) => keysetId.id === p.id)
       );
+      const tracker = createCheckoutProofTracker(
+        filteredProofs,
+        `shopstr_cashu_checkout_checkpoint_${Date.now()}`
+      );
       cashuPaymentContext = {
+        wallet,
         currentTokens: currentTokens as Proof[],
         filteredProofs,
+        tracker,
       };
       const deletedEventIds = [
         ...new Set([
@@ -2132,8 +2182,10 @@ export default function CartInvoiceCard({
         filteredProofs,
         data,
         cartQuote.breakdown,
-        mints[0]!
+        mints[0]!,
+        { tracker }
       );
+      tracker.clear();
       const remainingProofs = (currentTokens as Proof[]).filter(
         (p: Proof) =>
           !mintKeySetIds?.some((keysetId: MintKeyset) => keysetId.id === p.id)
@@ -2167,29 +2219,39 @@ export default function CartInvoiceCard({
       setPaymentConfirmed(true);
       setCashuPaymentSent(true);
     } catch (error) {
-      if (
-        isUnresolvedSellerLightningPayoutError(error) &&
-        cashuPaymentContext
-      ) {
-        const consumedSecrets = new Set(
-          cashuPaymentContext.filteredProofs.map((proof) => proof.secret)
-        );
-        const unaffectedProofs = cashuPaymentContext.currentTokens.filter(
-          (proof) => !consumedSecrets.has(proof.secret)
-        );
-        try {
-          storage.setJson(STORAGE_KEYS.TOKENS, [
-            ...unaffectedProofs,
-            ...error.recoverableProofs,
-          ]);
-        } catch (storageError) {
-          console.warn(
-            "[cart-invoice-card] failed to restore confirmed-unspent proofs to the local wallet:",
-            storageError
+      if (cashuPaymentContext) {
+        const unresolvedPayout = isUnresolvedSellerLightningPayoutError(error);
+        if (unresolvedPayout || cashuPaymentContext.tracker.hasSwapped()) {
+          const consumedSecrets = new Set(
+            cashuPaymentContext.filteredProofs.map((proof) => proof.secret)
           );
+          const unaffectedProofs = cashuPaymentContext.currentTokens.filter(
+            (proof) => !consumedSecrets.has(proof.secret)
+          );
+          const proofsToRestore = unresolvedPayout
+            ? error.recoverableProofs
+            : await filterUnspentProofs(
+                cashuPaymentContext.wallet,
+                cashuPaymentContext.tracker.getCandidateRecoverableProofs(),
+                !cashuPaymentContext.tracker.hadUnknownSwap()
+              );
+          try {
+            storage.setJson(STORAGE_KEYS.TOKENS, [
+              ...unaffectedProofs,
+              ...proofsToRestore,
+            ]);
+          } catch (storageError) {
+            console.warn(
+              "[cart-invoice-card] failed to restore confirmed-unspent proofs to the local wallet:",
+              storageError
+            );
+          }
+          if (unresolvedPayout) {
+            setFailureText(error.message);
+            setShowFailureModal(true);
+          }
         }
-        setFailureText(error.message);
-        setShowFailureModal(true);
+        cashuPaymentContext.tracker.clear();
       }
       setCashuPaymentFailed(true);
     }

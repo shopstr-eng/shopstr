@@ -165,11 +165,17 @@ jest.mock("@/utils/cashu/pending-mint-operations", () => ({
   removePendingMintQuote: jest.fn(),
 }));
 
-jest.mock("@/utils/cashu/wallet-recovery", () => ({
-  recoverProofsToBuyerWallet: jest.fn().mockResolvedValue(undefined),
-  withDeadline: jest.fn((fn: () => Promise<unknown>) => fn()),
-  isTimeoutError: jest.fn().mockReturnValue(false),
-}));
+jest.mock("@/utils/cashu/wallet-recovery", () => {
+  const actual = jest.requireActual("@/utils/cashu/wallet-recovery");
+  return {
+    ...actual,
+    recoverProofsToBuyerWallet: jest.fn().mockResolvedValue(undefined),
+    withDeadline: jest.fn((fn: (signal: AbortSignal) => Promise<unknown>) =>
+      fn(new AbortController().signal)
+    ),
+    isTimeoutError: jest.fn().mockReturnValue(false),
+  };
+});
 
 jest.mock("@/utils/cashu/p2pk-escrow-records", () => ({
   createBuyerP2pkEscrowRecord: jest.fn().mockReturnValue({}),
@@ -1900,4 +1906,77 @@ describe("buyer receipt filing into chat history (checkout path)", () => {
       mockSendGiftWrappedMessageEvent.mockResolvedValue(undefined);
     }
   }, 30000);
+
+  it("recovers live keep and unsent seller proofs (not spent original proofs) when donation swap fails", async () => {
+    mockGetLocalStorageData.mockReturnValue({ ...DEFAULT_LOCAL_STORAGE_DATA });
+    renderProductInvoiceCard(makeDigitalProduct());
+    fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+    mockFetchJsonOnce(makeMintQuoteResponse());
+
+    const originalProof = {
+      id: "ks1",
+      amount: 1000,
+      secret: "original-spent-secret",
+      C: "C_orig",
+    };
+    const keepProof = {
+      id: "ks1",
+      amount: 21,
+      secret: "keep-after-seller-swap",
+      C: "C_keep",
+    };
+    const sellerSend = {
+      id: "ks1",
+      amount: 979,
+      secret: "unsent-seller-send",
+      C: "C_send",
+    };
+
+    const checkProofsStates = jest
+      .fn()
+      .mockResolvedValue([{ state: "UNSPENT" }, { state: "UNSPENT" }]);
+    mockCashuWalletCtor.mockImplementation(() => ({
+      loadMint: jest.fn().mockResolvedValue(undefined),
+      checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state: "PAID" }),
+      mintProofsBolt11: jest.fn().mockResolvedValue([originalProof]),
+      checkProofsStates,
+      keyChain: { getKeysets: jest.fn().mockResolvedValue([]) },
+    }));
+
+    mockResolveSellerCheckoutProfile.mockResolvedValueOnce({
+      content: { payment_preference: "ecash", shopstr_donation: 2.1 },
+    });
+
+    mockSafeSwap
+      .mockResolvedValueOnce({
+        status: "swapped",
+        keep: [keepProof],
+        send: [sellerSend],
+      })
+      .mockResolvedValueOnce({
+        status: "unswapped",
+        keep: [],
+        send: [],
+        errorMessage: "donation swap failed",
+      });
+
+    fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
+
+    expect(
+      await screen.findByText(
+        /couldn't be delivered to the seller/i,
+        {},
+        { timeout: 8000 }
+      )
+    ).toBeInTheDocument();
+
+    expect(checkProofsStates).toHaveBeenCalledWith([keepProof, sellerSend]);
+    expect(recoverProofsToBuyerWallet).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.any(String),
+      [keepProof, sellerSend],
+      1000
+    );
+  }, 15000);
 });
