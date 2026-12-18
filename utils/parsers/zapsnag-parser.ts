@@ -7,10 +7,11 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
 
   const priceRegex =
     /(?:price|cost|⚡)\s*[:=-]?\s*(\d+[\d,]*)\s*(sats?|satoshis?|usd|eur)?/i;
-  // The listing form writes the price line right before the hashtag, after the
-  // description, which can mention other prices ("Retail price: 90000").
-  const priceLine = content.match(/^Price: .*(?=\n\n#zapsnag$)/m)?.[0];
-  const match = (priceLine ?? content).match(priceRegex);
+  // The listing form writes its price line last, right before the hashtag. The
+  // description can mention other prices, even a whole earlier flash sale.
+  const priceLines = [...content.matchAll(/^Price: .*(?=\n\n#zapsnag$)/gm)];
+  const priceLine = priceLines[priceLines.length - 1];
+  const match = (priceLine?.[0] ?? content).match(priceRegex);
 
   let price = 0;
   let currency = "sats";
@@ -32,8 +33,12 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
     image = `https://robohash.org/${event.id}`;
   }
 
-  const cleanContent = content
-    .replace(priceLine ?? priceRegex, "")
+  const withoutPrice = priceLine
+    ? content.slice(0, priceLine.index) +
+      content.slice(priceLine.index + priceLine[0].length)
+    : content.replace(priceRegex, "");
+
+  const cleanContent = withoutPrice
     .replace(/#zapsnag/gi, "")
     .replace(imageRegex, "")
     .trim();

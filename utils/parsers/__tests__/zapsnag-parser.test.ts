@@ -65,6 +65,19 @@ describe("parseZapsnagNote", () => {
     }
   );
 
+  it("reads the last price line when an old flash sale is pasted into the description", () => {
+    const oldSale =
+      "Hat\n\nPrice: 100 SAT\n\n#zapsnag\nhttps://img.com/old.jpg";
+    const result = parseZapsnagNote(
+      createEvent(
+        `${oldSale}\n\nPrice: 21000 SAT\n\n#zapsnag\nhttps://img.com/new.jpg`
+      )
+    );
+
+    expect(result.price).toBe(21000);
+    expect(result.currency).toBe("sats");
+  });
+
   it("extracts the first image URL found", () => {
     const event = createEvent(
       "Check this https://example.com/image.jpg and https://example.com/other.png"
