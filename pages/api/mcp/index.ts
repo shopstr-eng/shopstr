@@ -776,14 +776,27 @@ export default async function handler(
       res.setHeader("X-Response-Time", `${durationMs}ms`);
     }
   };
+  const recordMetricsOnce = (durationMs: number, statusCode: number) => {
+    if (!metricsRecorded) {
+      metricsRecorded = true;
+      recordRequest(durationMs, statusCode < 400, req.body?.method);
+    }
+  };
 
   if (typeof res.writeHead === "function") {
     const originalWriteHead = res.writeHead;
     res.writeHead = function (
       ...args: Parameters<NextApiResponse["writeHead"]>
     ) {
-      setResponseTimeHeader(Date.now() - requestStart);
-      return Reflect.apply(originalWriteHead, res, args);
+      const durationMs = Date.now() - requestStart;
+      setResponseTimeHeader(durationMs);
+      const result = Reflect.apply(originalWriteHead, res, args);
+      if (req.method === "GET") {
+        const statusCode =
+          typeof args[0] === "number" ? args[0] : res.statusCode;
+        recordMetricsOnce(durationMs, statusCode);
+      }
+      return result;
     } as NextApiResponse["writeHead"];
   }
 
@@ -791,10 +804,7 @@ export default async function handler(
   res.end = function (...args: Parameters<NextApiResponse["end"]>) {
     const durationMs = Date.now() - requestStart;
     setResponseTimeHeader(durationMs);
-    if (!metricsRecorded) {
-      metricsRecorded = true;
-      recordRequest(durationMs, res.statusCode < 400, req.body?.method);
-    }
+    recordMetricsOnce(durationMs, res.statusCode);
     return Reflect.apply(originalEnd, res, args);
   } as NextApiResponse["end"];
 
