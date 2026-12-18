@@ -289,4 +289,80 @@ describe("recoverPendingMintQuotes", () => {
     expect(onProofsClaimed).toHaveBeenCalledTimes(1);
     expect(getPendingMintQuotes()).toHaveLength(0);
   });
+
+  it("scopes recovery to ownerPubkey and skips other owners and unbound records", async () => {
+    recordPendingMintQuote({
+      quoteId: "q-owner-a",
+      mintUrl: "https://m",
+      amount: 100,
+      invoice: "ia",
+      ownerPubkey: "pubA",
+      status: "paid_unclaimed",
+    });
+    recordPendingMintQuote({
+      quoteId: "q-owner-b",
+      mintUrl: "https://m",
+      amount: 200,
+      invoice: "ib",
+      ownerPubkey: "pubB",
+      status: "paid_unclaimed",
+    });
+    recordPendingMintQuote({
+      quoteId: "q-unbound",
+      mintUrl: "https://m",
+      amount: 50,
+      invoice: "iu",
+      status: "paid_unclaimed",
+    });
+
+    const wallet = {
+      checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state: "PAID" }),
+      mintProofsBolt11: jest
+        .fn()
+        .mockResolvedValue([{ id: "k", amount: 100, secret: "sa", C: "c" }]),
+    } as unknown as CashuWallet;
+
+    const result = await recoverPendingMintQuotes({
+      ownerPubkey: "pubA",
+      buildWallet: async () => wallet,
+      onProofsClaimed: jest.fn().mockResolvedValue(undefined),
+    });
+
+    expect(result.total).toBe(1);
+    expect(result.recovered).toBe(1);
+    expect(getPendingMintQuotes().map((q) => q.quoteId)).toEqual([
+      "q-owner-b",
+      "q-unbound",
+    ]);
+  });
+
+  it("does not mark quote failed_terminal if onProofsClaimed throws an error mentioning already/issued", async () => {
+    recordPendingMintQuote({
+      quoteId: "q-persist-err",
+      mintUrl: "https://m",
+      amount: 100,
+      invoice: "i",
+      ownerPubkey: "pubA",
+      status: "paid_unclaimed",
+    });
+    const wallet = {
+      checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state: "PAID" }),
+      mintProofsBolt11: jest
+        .fn()
+        .mockResolvedValue([{ id: "k", amount: 100, secret: "s", C: "c" }]),
+    } as unknown as CashuWallet;
+
+    const result = await recoverPendingMintQuotes({
+      ownerPubkey: "pubA",
+      buildWallet: async () => wallet,
+      onProofsClaimed: jest
+        .fn()
+        .mockRejectedValue(new Error("storage already full")),
+      logger: { warn: jest.fn(), error: jest.fn(), info: jest.fn() },
+    });
+
+    expect(result.failed).toBe(1);
+    expect(result.abandoned).toBe(0);
+    expect(getPendingMintQuotes()[0]?.status).toBe("paid_unclaimed");
+  });
 });
