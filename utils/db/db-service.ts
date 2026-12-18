@@ -196,6 +196,35 @@ export async function incrementFailedRelayPublishRetryForOwner(
   }
 }
 
+// Neon's pooled host is the direct one with "-pooler" after the endpoint id.
+// Only the host in the URL's authority (before the path, query and fragment) is
+// looked at, with or without credentials and a port. A URL that is already
+// pooled, another provider's host, or a Neon-looking string elsewhere in the
+// URL is returned exactly as given.
+const NEON_DIRECT_HOST = /^([^./:@]+)(\.us-east-2\.aws\.neon\.tech)$/i;
+
+function toPooledDatabaseUrl(databaseUrl: string): string {
+  const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([\s\S]*)$/i.exec(
+    databaseUrl
+  );
+  if (!parts) return databaseUrl;
+  const scheme = parts[1]!;
+  const authority = parts[2]!;
+  const rest = parts[3]!;
+
+  // The credentials end at the last "@", as in a standard URL.
+  const userInfoEnd = authority.lastIndexOf("@") + 1;
+  const hostAndPort = authority.slice(userInfoEnd);
+  const portStart = hostAndPort.search(/:\d*$/);
+  const host = portStart === -1 ? hostAndPort : hostAndPort.slice(0, portStart);
+  const port = portStart === -1 ? "" : hostAndPort.slice(portStart);
+
+  const neon = NEON_DIRECT_HOST.exec(host);
+  if (!neon || neon[1]!.toLowerCase().endsWith("-pooler")) return databaseUrl;
+
+  return `${scheme}${authority.slice(0, userInfoEnd)}${neon[1]}-pooler${neon[2]}${port}${rest}`;
+}
+
 // Initialize the database connection pool
 export function getDbPool(): Pool {
   if (!pool) {
@@ -205,7 +234,7 @@ export function getDbPool(): Pool {
     }
 
     // Use pooled connection for better performance
-    const poolUrl = databaseUrl.replace(".us-east-2", "-pooler.us-east-2");
+    const poolUrl = toPooledDatabaseUrl(databaseUrl);
     pool = new Pool({
       connectionString: poolUrl,
       max: 10, // Increased pool size

@@ -1344,10 +1344,103 @@ describe("db-service helpers", () => {
       });
     });
 
+    test.each([
+      [
+        "a direct Neon host",
+        "postgres://test@ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "a direct Neon host without credentials",
+        "postgres://ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "a direct Neon host with a port, password and query",
+        "postgresql://u:secret@ep-test-1234.us-east-2.aws.neon.tech:5432/testdb?sslmode=require",
+        "postgresql://u:secret@ep-test-1234-pooler.us-east-2.aws.neon.tech:5432/testdb?sslmode=require",
+      ],
+      [
+        "a direct Neon host with an unencoded @ in the password",
+        "postgres://u:p@ss@ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://u:p@ss@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "an already pooled Neon host",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "an AWS RDS host in us-east-2",
+        "postgres://test@db.abc123.us-east-2.rds.amazonaws.com:5432/testdb",
+        "postgres://test@db.abc123.us-east-2.rds.amazonaws.com:5432/testdb",
+      ],
+      [
+        "a local host with a Neon host in a query value",
+        "postgres://u@localhost/db?application_name=worker@ep-demo.us-east-2.aws.neon.tech",
+        "postgres://u@localhost/db?application_name=worker@ep-demo.us-east-2.aws.neon.tech",
+      ],
+      [
+        "a local host with a Neon host in the path",
+        "postgres://u@localhost/ep-demo.us-east-2.aws.neon.tech",
+        "postgres://u@localhost/ep-demo.us-east-2.aws.neon.tech",
+      ],
+      [
+        "a local host with a Neon host as the password",
+        "postgres://u:ep-demo.us-east-2.aws.neon.tech@localhost/db",
+        "postgres://u:ep-demo.us-east-2.aws.neon.tech@localhost/db",
+      ],
+      [
+        "a Neon host in another region",
+        "postgres://u@ep-demo.eu-west-2.aws.neon.tech/db",
+        "postgres://u@ep-demo.eu-west-2.aws.neon.tech/db",
+      ],
+      [
+        "a host that only ends in the Neon domain",
+        "postgres://u@ep-demo.us-east-2.aws.neon.tech.example.com/db",
+        "postgres://u@ep-demo.us-east-2.aws.neon.tech.example.com/db",
+      ],
+    ])(
+      "getDbPool uses the right host for %s",
+      async (_, databaseUrl, expected) => {
+        await jest.isolateModulesAsync(async () => {
+          const prev = process.env.DATABASE_URL;
+          process.env.DATABASE_URL = databaseUrl;
+          const connectionStrings: string[] = [];
+
+          try {
+            jest.doMock("pg", () => ({
+              Pool: class {
+                on = jest.fn();
+                end = jest.fn(async () => undefined);
+                connect = jest.fn(async () => ({
+                  query: jest.fn(async () => ({ rows: [], rowCount: 1 })),
+                  release: jest.fn(),
+                }));
+                constructor(options: FakePoolOptions) {
+                  connectionStrings.push(options.connectionString);
+                }
+              },
+            }));
+
+            const mod = await import("../db-service");
+            mod.getDbPool();
+
+            expect(connectionStrings).toEqual([expected]);
+
+            await mod.closeDbPool();
+          } finally {
+            process.env.DATABASE_URL = prev;
+          }
+        });
+      }
+    );
+
     test("getDbPool registers and logs idle pool errors", async () => {
       await jest.isolateModulesAsync(async () => {
         const prev = process.env.DATABASE_URL;
-        process.env.DATABASE_URL = "postgres://test@db.us-east-2/testdb";
+        process.env.DATABASE_URL =
+          "postgres://test@ep-test-1234.us-east-2.aws.neon.tech/testdb";
         const errorSpy = jest
           .spyOn(console, "error")
           .mockImplementation(() => undefined);
@@ -1372,7 +1465,7 @@ describe("db-service helpers", () => {
             Pool: class {
               constructor(options: FakePoolOptions) {
                 expect(options.connectionString).toBe(
-                  "postgres://test@db-pooler.us-east-2/testdb"
+                  "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb"
                 );
                 return pool;
               }
