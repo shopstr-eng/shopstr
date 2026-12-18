@@ -131,6 +131,7 @@ function renderEdit(event: NostrEvent, d?: string) {
         d,
         quantity: parseTags(event)?.quantity,
         visibility: parseTags(event)?.visibility,
+        bulkPrices: parseTags(event)?.bulkPrices,
         rawEvent: event,
       })}
       handleModalToggle={jest.fn()}
@@ -375,4 +376,77 @@ it("blocks flash sale publication while stock is zero", async () => {
   fireEvent.click(flashSale);
   submitEdit();
   await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+});
+
+describe("bulk tiers", () => {
+  const bulkEvent = {
+    ...previousEvent,
+    tags: [...previousEvent.tags, ["bulk", "2", "18"], ["bulk", "20", "150"]],
+  };
+  const unitsInputs = () =>
+    screen.getAllByRole("spinbutton", { name: "Units" });
+  const priceInputs = () =>
+    screen.getAllByRole("spinbutton", { name: "Total Price" });
+  const savedBulkTags = () =>
+    jest
+      .mocked(PostListing)
+      .mock.calls[0]![0].filter(([name]) => name === "bulk");
+
+  it("keeps the other tier when the units pass through its value while typing", async () => {
+    renderEdit(bulkEvent, "my-listing");
+
+    // Typing 25 over 20 passes through 2, which the other tier already uses.
+    fireEvent.change(unitsInputs()[1]!, { target: { value: "2" } });
+    fireEvent.change(unitsInputs()[1]!, { target: { value: "25" } });
+
+    expect(unitsInputs().map((input) => input.getAttribute("value"))).toEqual([
+      "2",
+      "25",
+    ]);
+    expect(priceInputs().map((input) => input.getAttribute("value"))).toEqual([
+      "18",
+      "150",
+    ]);
+
+    submitEdit();
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(savedBulkTags()).toEqual([
+      ["bulk", "2", "18"],
+      ["bulk", "25", "150"],
+    ]);
+  });
+
+  it("keeps a new tier in place while its units are typed", async () => {
+    renderEdit(bulkEvent, "my-listing");
+    fireEvent.click(screen.getByRole("button", { name: "Add Bulk Tier" }));
+
+    fireEvent.change(unitsInputs()[2]!, { target: { value: "1" } });
+    fireEvent.change(unitsInputs()[2]!, { target: { value: "10" } });
+    fireEvent.change(priceInputs()[2]!, { target: { value: "80" } });
+
+    expect(unitsInputs().map((input) => input.getAttribute("value"))).toEqual([
+      "2",
+      "20",
+      "10",
+    ]);
+
+    submitEdit();
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(savedBulkTags()).toEqual([
+      ["bulk", "2", "18"],
+      ["bulk", "20", "150"],
+      ["bulk", "10", "80"],
+    ]);
+  });
+
+  it("asks for different units instead of dropping a tier", async () => {
+    renderEdit(bulkEvent, "my-listing");
+    fireEvent.change(unitsInputs()[1]!, { target: { value: "2" } });
+    submitEdit();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Each bulk tier needs a different number of units."
+    );
+    expect(PostListing).not.toHaveBeenCalled();
+  });
 });
