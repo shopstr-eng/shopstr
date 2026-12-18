@@ -56,6 +56,17 @@ import {
 import { ProductFormValues } from "../utils/types/types";
 import { useTheme } from "next-themes";
 
+// Option names as the form shows them, so prices are looked up and saved under
+// the same name.
+function getOptionNames(options: unknown): string[] {
+  const names = Array.isArray(options)
+    ? options
+    : typeof options === "string"
+      ? options.split(",")
+      : [];
+  return names.map((name) => name.trim()).filter(Boolean);
+}
+
 interface ProductFormProps {
   handleModalToggle: () => void;
   showModal: boolean;
@@ -193,11 +204,7 @@ export default function ProductForm({
       ["Volumes", "Volume Prices", "volume"],
       ["Weights", "Weight Prices", "weight"],
     ] as const) {
-      const options = data[optionsField];
-      if (!options) continue;
-      const optionList = Array.isArray(options)
-        ? options
-        : (options as string).split(",").filter(Boolean);
+      const optionList = getOptionNames(data[optionsField]);
       const prices = data[pricesField] as Map<string, number> | undefined;
       if (optionList.some((option) => !((prices?.get(option) ?? 0) >= 1))) {
         setShowOptionalTags(true);
@@ -272,10 +279,7 @@ export default function ProductForm({
     }
 
     if (data["Volumes"]) {
-      const volumesArray = Array.isArray(data["Volumes"])
-        ? data["Volumes"]
-        : (data["Volumes"] as string).split(",").filter(Boolean);
-      volumesArray.forEach((volume) => {
+      getOptionNames(data["Volumes"]).forEach((volume) => {
         const price =
           (data["Volume Prices"] as Map<string, number>).get(volume) || 0;
         tags.push(["volume", volume, price.toString()]);
@@ -283,10 +287,7 @@ export default function ProductForm({
     }
 
     if (data["Weights"]) {
-      const weightsArray = Array.isArray(data["Weights"])
-        ? data["Weights"]
-        : (data["Weights"] as string).split(",").filter(Boolean);
-      weightsArray.forEach((weight) => {
+      getOptionNames(data["Weights"]).forEach((weight) => {
         const price =
           (data["Weight Prices"] as Map<string, number>).get(weight) || 0;
         tags.push(["weight", weight, price.toString()]);
@@ -1385,15 +1386,7 @@ export default function ProductForm({
                       clearErrors("Volume Prices");
                     };
 
-                    const volumes = watch("Volumes");
-                    const volumeArray = Array.isArray(volumes)
-                      ? volumes
-                      : typeof volumes === "string"
-                        ? volumes
-                            .split(",")
-                            .filter(Boolean)
-                            .map((v) => v.trim())
-                        : [];
+                    const volumeArray = getOptionNames(watch("Volumes"));
 
                     return (
                       <div className="mt-4 flex flex-wrap gap-4">
@@ -1524,15 +1517,7 @@ export default function ProductForm({
                       clearErrors("Weight Prices");
                     };
 
-                    const weights = watch("Weights");
-                    const weightArray = Array.isArray(weights)
-                      ? weights
-                      : typeof weights === "string"
-                        ? weights
-                            .split(",")
-                            .filter(Boolean)
-                            .map((w) => w.trim())
-                        : [];
+                    const weightArray = getOptionNames(watch("Weights"));
 
                     return (
                       <div className="mt-4 flex flex-wrap gap-4">

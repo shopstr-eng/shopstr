@@ -417,3 +417,38 @@ it.each([
     ]);
   }
 );
+
+it.each(["volume", "weight"])(
+  "saves a %s whose name has a comma and a space",
+  async (tag) => {
+    renderEdit(
+      {
+        ...previousEvent,
+        tags: [...previousEvent.tags, [tag, "Glass, 1L", "900"]],
+      },
+      "my-listing"
+    );
+    submitEdit();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Set a price of at least 1 for each ${tag}.`
+    );
+
+    for (const [option, price] of [
+      ["Glass", "900"],
+      ["1L", "950"],
+    ]) {
+      fireEvent.change(
+        screen.getByRole("spinbutton", { name: `${option} price` }),
+        { target: { value: price } }
+      );
+    }
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+    expect(tags.filter(([name]) => name === tag)).toEqual([
+      [tag, "Glass", "900"],
+      [tag, "1L", "950"],
+    ]);
+  }
+);
