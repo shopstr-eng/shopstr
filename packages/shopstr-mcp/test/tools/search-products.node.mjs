@@ -1003,6 +1003,79 @@ test("search_products accepts equivalent case-insensitive filters across cursor 
   assert.equal(second.products[0].id, hex("2"));
 });
 
+test("search_products treats SAT, SATS and sats as one currency", async () => {
+  const events = ["SAT", "SATS", "sats", "USD"].map((currency, index) =>
+    productEvent({
+      id: hex(String(index + 1)),
+      created_at: 100 - index,
+      tags: [
+        ["d", currency],
+        ["title", `Priced in ${currency}`],
+        ["price", "5000", currency],
+      ],
+    })
+  );
+
+  for (const currency of ["sats", "SAT"]) {
+    const response = await handleSearchProducts(
+      { currency, maxPrice: 10000 },
+      context({ "wss://relay.example.com": events })
+    );
+    const titles = JSON.parse(response.content[0].text).products.map(
+      (product) => product.title
+    );
+    assert.deepEqual(titles, [
+      "Priced in SAT",
+      "Priced in SATS",
+      "Priced in sats",
+    ]);
+  }
+});
+
+test("search_products accepts SAT, SATS and sats across cursor pages", async () => {
+  const events = ["SAT", "sats", "SATS"].map((currency, index) =>
+    productEvent({
+      id: hex(String(index + 1)),
+      created_at: 100 - index,
+      tags: [
+        ["d", `item-${index}`],
+        ["title", `Priced in ${currency}`],
+        ["price", "5000", currency],
+      ],
+    })
+  );
+  const ctx = context({ "wss://relay.example.com": events });
+  const spellings = ["SAT", "sats", "SATS"];
+  const titles = [];
+  let cursor;
+
+  for (const currency of spellings) {
+    const response = await handleSearchProducts(
+      { currency, limit: 1, ...(cursor ? { cursor } : {}) },
+      ctx
+    );
+    assert.equal(response.isError, undefined);
+    const page = JSON.parse(response.content[0].text);
+    titles.push(...page.products.map((product) => product.title));
+    cursor = page._pagination.nextCursor;
+  }
+
+  assert.deepEqual(titles, [
+    "Priced in SAT",
+    "Priced in sats",
+    "Priced in SATS",
+  ]);
+});
+
+test("search_products rejects a whitespace-only currency", async () => {
+  const response = await handleSearchProducts(
+    { currency: "   " },
+    context({ "wss://relay.example.com": [] })
+  );
+
+  assert.equal(response.isError, true);
+});
+
 test("search_products never resurfaces a stale revision of a consumed product", async () => {
   const seller = hex("b");
   const latest = productEvent({
