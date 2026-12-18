@@ -21,6 +21,7 @@ jest.mock("@/utils/nostr/request-auth", () => ({
 
 import type { NextApiRequest, NextApiResponse } from "next";
 import handler from "@/pages/api/db/discount-codes";
+import { DISCOUNT_PERCENTAGE_ERROR } from "@/utils/cart-discounts";
 import { __resetRateLimitBuckets } from "@/utils/rate-limit";
 
 function createResponse() {
@@ -71,26 +72,29 @@ describe("POST /api/db/discount-codes", () => {
     verifySignedHttpRequestProofMock.mockReturnValue({ ok: true });
   });
 
-  it.each([20, 100, 0.5])("saves a discount of %p percent", async (value) => {
-    const res = await post(value);
+  it.each([0.01, 0.5, 19.99, 20, 100])(
+    "saves a discount of %p percent",
+    async (value) => {
+      const res = await post(value);
 
-    expect(res.statusCode).toBe(200);
-    expect(addDiscountCodeMock).toHaveBeenCalledWith(
-      "SUMMER",
-      "seller",
-      value,
-      undefined
-    );
-  });
+      expect(res.statusCode).toBe(200);
+      expect(addDiscountCodeMock).toHaveBeenCalledWith(
+        "SUMMER",
+        "seller",
+        value,
+        undefined
+      );
+    }
+  );
 
-  it.each([150, 100.01, -5, 0, Number.NaN, "20"])(
+  it.each([150, 100.01, 100.001, -5, 0, 0.001, 10.123, Number.NaN, "20"])(
     "answers 400 without touching the database for %p",
     async (value) => {
       const res = await post(value);
 
       expect(res.statusCode).toBe(400);
       expect(res.jsonBody).toEqual({
-        error: "discountPercentage must be greater than 0 and at most 100",
+        error: DISCOUNT_PERCENTAGE_ERROR,
       });
       expect(addDiscountCodeMock).not.toHaveBeenCalled();
     }

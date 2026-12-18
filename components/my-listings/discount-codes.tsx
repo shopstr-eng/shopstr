@@ -13,6 +13,10 @@ import {
 } from "@/utils/nostr/request-auth";
 import ConfirmActionModal from "../utility-components/modals/confirm-action-modal";
 import FailureModal from "../utility-components/failure-modal";
+import {
+  DISCOUNT_PERCENTAGE_ERROR,
+  isValidDiscountPercentage,
+} from "@/utils/cart-discounts";
 
 interface DiscountCode {
   code: string;
@@ -67,8 +71,8 @@ export default function DiscountCodes() {
     if (!pubkey || !signer || !normalizedCode || !trimmedDiscount) return;
 
     const discount = Number(trimmedDiscount);
-    if (!Number.isFinite(discount) || discount <= 0 || discount > 100) {
-      setDiscountError("Discount must be between 0 and 100");
+    if (!isValidDiscountPercentage(discount)) {
+      setDiscountError(DISCOUNT_PERCENTAGE_ERROR);
       return;
     }
 
