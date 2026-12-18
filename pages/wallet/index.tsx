@@ -7,6 +7,7 @@ import SendButton from "../../components/wallet/send-button";
 import PayButton from "../../components/wallet/pay-button";
 import Transactions from "../../components/wallet/transactions";
 import PendingPayouts from "../../components/wallet/pending-payouts";
+import PendingWalletMelts from "../../components/wallet/pending-wallet-melts";
 import {
   Mint as CashuMint,
   Wallet as CashuWallet,
@@ -107,6 +108,7 @@ const Wallet = () => {
           </div>
 
           <PendingPayouts />
+          <PendingWalletMelts />
 
           <div className="flex justify-center">
             <Transactions />

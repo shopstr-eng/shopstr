@@ -753,6 +753,69 @@ describe("PayButton Component", () => {
     expect(localStorageMock.getItem("shopstr.pendingWalletMelts")).toBeNull();
   });
 
+  test("persists keep proofs and pending wallet melt BEFORE meltProofsBolt11 resolves (#923)", async () => {
+    const keepProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 12,
+      secret: "INFLIGHT_keep_12",
+    };
+    const sendProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 52,
+      secret: "INFLIGHT_send_52",
+    };
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "inflight-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({ keep: [keepProof], send: [sendProof] });
+    let resolveMelt!: (value: unknown) => void;
+    mockMeltProofs.mockReturnValue(
+      new Promise((res) => {
+        resolveMelt = res;
+      })
+    );
+    (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+    fireEvent.change(await screen.findByLabelText("Lightning invoice"), {
+      target: { value: "lnbc100n..." },
+    });
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Pay" })
+    );
+
+    await waitFor(() => expect(mockMeltProofs).toHaveBeenCalledTimes(1));
+
+    // Mid-melt: spent proof is gone, keep is persisted, and send is quarantined in pendingWalletMelts
+    const midTokens = JSON.parse(localStorageMock.getItem("tokens") || "[]");
+    expect(midTokens).toEqual([
+      expect.objectContaining({ secret: "other_secret" }),
+      expect.objectContaining({ secret: "INFLIGHT_keep_12" }),
+    ]);
+    const midPending = JSON.parse(
+      localStorageMock.getItem("shopstr.pendingWalletMelts") || "[]"
+    );
+    expect(midPending).toHaveLength(1);
+    expect(midPending[0]).toMatchObject({
+      meltQuoteId: "inflight-quote",
+      ownerPubkey: "owner-pubkey",
+      status: "pending",
+    });
+    expect(midPending[0].quarantinedProofs).toEqual([
+      expect.objectContaining({ secret: "INFLIGHT_send_52" }),
+    ]);
+
+    // Once melt resolves PAID, pending record is cleared
+    resolveMelt({ quote: { state: "PAID" }, change: [] });
+    await waitFor(() => {
+      expect(localStorageMock.getItem("shopstr.pendingWalletMelts")).toBeNull();
+    });
+  });
+
   test("closes payment failed modal", async () => {
     const mockInvoice = "lnbc100n...";
     mockCreateMeltQuote.mockResolvedValue({

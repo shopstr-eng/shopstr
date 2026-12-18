@@ -40,7 +40,10 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { NostrNIP46Signer } from "@/utils/nostr/signers/nostr-nip46-signer";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
-import { recordPendingWalletMelt } from "@/utils/payments/pending-wallet-melts";
+import {
+  recordPendingWalletMelt,
+  removePendingWalletMelt,
+} from "@/utils/payments/pending-wallet-melts";
 
 // Invoices are case-insensitive and are often shown in uppercase or with a
 // "lightning:" prefix, for example when copied from a QR code.
@@ -175,6 +178,34 @@ const PayButton = () => {
             .map((event) => event.id),
         ]),
       ];
+      // Persist swap outputs immediately before melting so a tab close or crash
+      // mid-melt cannot lose keep (rest of wallet on this mint) or send (#923).
+      storage.setJson(STORAGE_KEYS.TOKENS, [
+        ...proofsOutsideMint,
+        ...keep,
+        ...send,
+      ]);
+      let preMeltRecorded = false;
+      try {
+        recordPendingWalletMelt({
+          meltQuoteId: meltQuote.quote,
+          mintUrl: mints[0]!,
+          invoice: invoiceString,
+          ownerPubkey,
+          status: "pending",
+          recoverableProofs: keep,
+          quarantinedProofs: send,
+          errorMessage: "Lightning payment in flight",
+        });
+        preMeltRecorded = true;
+        storage.setJson(STORAGE_KEYS.TOKENS, [...proofsOutsideMint, ...keep]);
+      } catch (recordErr) {
+        console.warn(
+          "[pay-button] failed to persist pre-melt record; keeping send proofs in wallet:",
+          recordErr
+        );
+      }
+
       const meltOutcome = await safeMeltProofs(wallet, meltQuote, send);
       if (meltOutcome.status === "unpaid") {
         // Mint never accepted the melt; swap outputs are still unspent.
@@ -182,6 +213,16 @@ const PayButton = () => {
         // wipe the wallet down to empty (#700).
         const restoredProofs = [...proofsOutsideMint, ...keep, ...send];
         storage.setJson(STORAGE_KEYS.TOKENS, restoredProofs);
+        if (preMeltRecorded) {
+          try {
+            removePendingWalletMelt(meltQuote.quote);
+          } catch (removeErr) {
+            console.warn(
+              "[pay-button] failed to clear unpaid melt record:",
+              removeErr
+            );
+          }
+        }
         await publishProofEvent(
           nostr!,
           signer!,
@@ -200,8 +241,7 @@ const PayButton = () => {
         meltOutcome.status === "unknown"
       ) {
         // Keep change is spendable; quarantine `send` until the quote
-        // resolves. Persist the quarantined proofs before recording the
-        // pending melt so a storage failure cannot lose the proof of funds.
+        // resolves. Retain send in TOKENS unless the pending record is durable.
         storage.setJson(STORAGE_KEYS.TOKENS, [
           ...proofsOutsideMint,
           ...keep,
@@ -249,6 +289,16 @@ const PayButton = () => {
         proofArray = [...remainingProofs];
       }
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
+      if (preMeltRecorded) {
+        try {
+          removePendingWalletMelt(meltQuote.quote);
+        } catch (removeErr) {
+          console.warn(
+            "[pay-button] failed to clear completed melt record:",
+            removeErr
+          );
+        }
+      }
       const filteredTokenAmount = sumProofAmounts(filteredProofs);
       const transactionAmount = filteredTokenAmount - changeAmount;
       storage.setJson(STORAGE_KEYS.HISTORY, [
