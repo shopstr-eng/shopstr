@@ -13,6 +13,10 @@ import {
   verifySignedHttpRequestProof,
 } from "@/utils/nostr/request-auth";
 import { applyRateLimit } from "@/utils/rate-limit";
+import {
+  DISCOUNT_PERCENTAGE_ERROR,
+  isValidDiscountPercentage,
+} from "@/utils/cart-discounts";
 
 // Low-volume CRUD for sellers; validation reads (GET with code+pubkey) sit
 // on the buyer checkout path, so the limit is generous enough to cover a
@@ -38,16 +42,11 @@ export default async function handler(
         return res.status(400).json({ error: "Missing required fields" });
       }
 
-      // Same range as the seller form and the discount_codes CHECK constraint,
-      // so a bad value is a 400 here instead of a database error and a 500.
-      if (
-        typeof discountPercentage !== "number" ||
-        !Number.isFinite(discountPercentage) ||
-        discountPercentage <= 0 ||
-        discountPercentage > 100
-      ) {
+      // Same range and precision as the seller form and DECIMAL(5,2) CHECK
+      // constraint, so bad or over-precise values return 400 instead of 500 or rounding.
+      if (!isValidDiscountPercentage(discountPercentage)) {
         return res.status(400).json({
-          error: "discountPercentage must be greater than 0 and at most 100",
+          error: DISCOUNT_PERCENTAGE_ERROR,
         });
       }
 
