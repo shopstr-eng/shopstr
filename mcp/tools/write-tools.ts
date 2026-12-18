@@ -126,6 +126,48 @@ function errorResponse(message: string, details: string, startTime: number) {
 const AMOUNT_RE = /^\d+(\.\d+)?$/;
 const AMOUNT_MESSAGE = "Use a plain number, for example 12.50";
 
+// The earlier tools published one tag per subscription frequency and per required field, and
+// "subscription_enabled" instead of "subscription". Readers only look at the first tag of
+// each name, so an update merges them while it carries the old tags over.
+function carryOverTags(
+  existing: string[][],
+  replaced: Set<string | undefined>
+): string[][] {
+  const kept = existing.filter((tag) => !replaced.has(tag[0]!));
+  const merged: Record<string, string[]> = {};
+  const carried: string[][] = [];
+  for (const tag of kept) {
+    const name = tag[0]!;
+    if (name === "subscription_frequency") {
+      merged[name] = [...(merged[name] ?? []), ...tag.slice(1)];
+    } else if (name === "required_customer_info") {
+      merged[name] = [...(merged[name] ?? []), tag[1] ?? ""];
+    } else if (name === "subscription_enabled") {
+      if (
+        !replaced.has("subscription") &&
+        !existing.some((t) => t[0] === "subscription")
+      ) {
+        carried.push(["subscription", tag[1] ?? "false"]);
+      }
+    } else {
+      carried.push(tag);
+    }
+  }
+  if (merged["subscription_frequency"]) {
+    carried.push([
+      "subscription_frequency",
+      ...new Set(merged["subscription_frequency"]),
+    ]);
+  }
+  if (merged["required_customer_info"]) {
+    carried.push([
+      "required_customer_info",
+      merged["required_customer_info"].filter(Boolean).join(", "),
+    ]);
+  }
+  return carried;
+}
+
 // An unparseable date would be published as `valid_until: "NaN"`, which readers drop, so the
 // listing would never expire; a past date publishes a listing that is already expired. Returns
 // the error to answer with, or null when the date is usable.
@@ -1252,6 +1294,15 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         }
         const shippingOption = params.shippingOption || oldShipping?.[1];
         if ((params.shippingOption || params.shippingCost) && shippingOption) {
+          if (
+            !(SHIPPING_OPTIONS as readonly string[]).includes(shippingOption)
+          ) {
+            return errorResponse(
+              "Invalid shipping type",
+              `The stored shipping type "${shippingOption}" is not one the site reads. Send shippingOption as well, one of: ${SHIPPING_OPTIONS.join(", ")}`,
+              startTime
+            );
+          }
           // an old cost only carries over while the shipping type is the same
           const oldCost =
             shippingOption === oldShipping?.[1] ? oldShipping?.[2] : undefined;
@@ -1369,7 +1420,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.subscriptionEnabled !== undefined) {
           replaced.add("subscription_enabled");
         }
-        tags.push(...existing.tags.filter((tag) => !replaced.has(tag[0]!)));
+        tags.push(...carryOverTags(existing.tags, replaced));
 
         const eventTemplate: EventTemplate = {
           created_at,

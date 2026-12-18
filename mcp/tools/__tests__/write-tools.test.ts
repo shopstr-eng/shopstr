@@ -1404,6 +1404,73 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       });
     });
 
+    describe("listings published by the earlier tools", () => {
+      const oldListing = {
+        tags: [
+          ["d", "t"],
+          ["subscription_enabled", "true"],
+          ["subscription_frequency", "weekly"],
+          ["subscription_frequency", "monthly"],
+          ["required_customer_info", "name"],
+          ["required_customer_info", "phone"],
+        ],
+        content: "",
+      } as any;
+
+      async function updateWith(params: Record<string, unknown>) {
+        jest
+          .mocked(fetchProductByDTagAndPubkey)
+          .mockResolvedValueOnce(oldListing);
+        await getCallback()({ dTag: "t", ...params });
+        return parseProductEvent(
+          jest.mocked(signAndPublishEvent).mock.calls[0]![1] as any
+        );
+      }
+
+      it("keeps every old frequency when only subscriptionEnabled is sent", async () => {
+        const listing = await updateWith({ subscriptionEnabled: true });
+
+        expect(listing.subscription).toEqual({
+          enabled: true,
+          frequencies: ["weekly", "monthly"],
+        });
+      });
+
+      it("keeps the subscription on when only the frequencies are sent", async () => {
+        const listing = await updateWith({
+          subscriptionFrequencies: ["monthly"],
+        });
+
+        expect(listing.subscription).toEqual({
+          enabled: true,
+          frequencies: ["monthly"],
+        });
+      });
+
+      it("keeps every required field when only the title changes", async () => {
+        const listing = await updateWith({ title: "New title" });
+
+        expect(listing.required).toBe("name, phone");
+        expect(listing.subscription.frequencies).toEqual(["weekly", "monthly"]);
+      });
+    });
+
+    it("refuses a shipping cost for a stored shipping type the site cannot read", async () => {
+      jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce({
+        tags: [
+          ["d", "t"],
+          ["shipping", "free", "0", "USD"],
+        ],
+        content: "",
+      } as any);
+
+      const result = await getCallback()({ dTag: "t", shippingCost: "5" });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).details).toMatch(/free.*shippingOption/);
+      expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
     it("returns errorResponse when signAndPublishEvent throws", async () => {
       jest
         .mocked(signAndPublishEvent)
