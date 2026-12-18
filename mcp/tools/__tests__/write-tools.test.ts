@@ -30,6 +30,7 @@ import {
   signAndPublishEventWithDelivery,
 } from "@/utils/mcp/nostr-signing";
 import { registerWriteTools } from "@/mcp/tools/write-tools";
+import { RESERVED_STOREFRONT_SLUGS } from "@/utils/storefront-slug";
 import {
   fetchProductByIdFromDb,
   fetchProductByDTagAndPubkey,
@@ -805,6 +806,22 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(result.isError).toBe(true);
       expect(textPayload(result).error).toBe("Reserved slug");
     });
+
+    // The settings form and /api/storefront/register-slug reject these; an
+    // agent must not be able to take one of them through MCP either.
+    it.each(RESERVED_STOREFRONT_SLUGS.filter((slug) => slug.length >= 3))(
+      "rejects the storefront-reserved slug '%s'",
+      async (slug) => {
+        const pool = mockPool();
+        const tool = getCallback();
+
+        const result = await tool({ slug });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toBe("Reserved slug");
+        expect(pool.query).not.toHaveBeenCalled();
+      }
+    );
 
     it("rejects when the slug is already registered to a different pubkey", async () => {
       const pool = mockPool();
