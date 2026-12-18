@@ -112,9 +112,9 @@ export async function executeHodlSettlement(paymentHash: string) {
     throw error;
   }
 
-  let orderExists: boolean;
+  let parties: Awaited<ReturnType<typeof getHodlEscrowOrderParties>>;
   try {
-    orderExists = (await getHodlEscrowOrderParties(paymentHash)) !== null;
+    parties = await getHodlEscrowOrderParties(paymentHash);
   } catch (error) {
     console.error(
       `Failed to look up hodl escrow order ${paymentHash}: ${describeFailure(error, paymentHash)}`
@@ -125,7 +125,7 @@ export async function executeHodlSettlement(paymentHash: string) {
     }
     return respond(500, { error: "Failed to look up escrow order" });
   }
-  if (!orderExists) {
+  if (!parties) {
     const rejection = REJECTION_RESPONSES.no_such_order;
     return respond(rejection.status, {
       error: rejection.error,
@@ -133,14 +133,16 @@ export async function executeHodlSettlement(paymentHash: string) {
     });
   }
 
-  // Fetched here, server-side, from the payment hash alone. The client never
-  // gets to say which events count.
+  // Fetched here, server-side, from the payment hash alone. Scoping to the
+  // committed buyer prevents unrelated or forged 30408 events from crowding
+  // the genuine confirmation out of relay responses.
   let candidates: ParsedHodlConfirmEvent[];
   const nostr = createServerNostrManager();
   try {
     candidates = await fetchHodlConfirmEvents({
       nostr,
       paymentHash,
+      authors: [parties.buyerNostrPubkey],
       timeoutMs: RELAY_TIMEOUT_MS,
     });
   } catch (error) {
