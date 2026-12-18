@@ -71,7 +71,7 @@ async function claimHodlPayoutLease(
     const payout = (
       await query(
         `SELECT status, payout_invoice, attempt_count,
-                (claimed_at IS NOT NULL AND claimed_at >= CURRENT_TIMESTAMP - INTERVAL '${PAYOUT_LEASE_SECONDS} seconds') AS lease_active
+                (claimed_at IS NOT NULL AND claimed_at >= clock_timestamp() - INTERVAL '${PAYOUT_LEASE_SECONDS} seconds') AS lease_active
          FROM hodl_escrow_payouts WHERE payment_hash = $1 FOR UPDATE`,
         [hash]
       )
@@ -90,6 +90,7 @@ async function claimHodlPayoutLease(
         [hash]
       );
       leaseToken = claimed.rows[0]?.lease_token ?? null;
+      if (!leaseToken) throw new Error("Failed to claim payout lease");
     }
 
     await query("COMMIT");
@@ -127,6 +128,7 @@ export async function withHodlPayout<T>(
 
   let leaseToken = claim.leaseToken;
   let finished = false;
+  let leaseLost = false;
   try {
     return await work({
       orderStatus: claim.order.status,
@@ -136,6 +138,7 @@ export async function withHodlPayout<T>(
       invoice: claim.payout.payout_invoice,
       attemptCount: Number(claim.payout.attempt_count),
       async saveInvoice(invoice) {
+        if (leaseLost) throw new Error("Payout lease lost");
         if (!leaseToken) throw new Error("Payout is already paid");
         const result = await pool.query(
           "UPDATE hodl_escrow_payouts SET payout_invoice = $2, invoice_stored_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE payment_hash = $1 AND payout_invoice IS NULL AND status <> 'paid' AND claimed_at = $3::timestamptz",
@@ -145,22 +148,33 @@ export async function withHodlPayout<T>(
           throw new Error("Payout invoice is already recorded");
       },
       async recordAttempt() {
+        if (leaseLost) throw new Error("Payout lease lost");
         if (!leaseToken) throw new Error("Payout is already paid");
         const result = await pool.query(
           "UPDATE hodl_escrow_payouts SET attempt_count = attempt_count + 1, claimed_at = clock_timestamp(), updated_at = CURRENT_TIMESTAMP WHERE payment_hash = $1 AND status <> 'paid' AND claimed_at = $2::timestamptz RETURNING claimed_at::text AS lease_token",
           [hash, leaseToken]
         );
-        if (result.rowCount !== 1 || !result.rows[0]?.lease_token)
+        if (result.rowCount !== 1 || !result.rows[0]?.lease_token) {
+          leaseToken = null;
+          leaseLost = true;
           throw new Error("Payout lease lost");
+        }
         leaseToken = result.rows[0].lease_token;
       },
       async finish(status, reason) {
-        if (!leaseToken) return;
-        await pool.query(
+        if (leaseLost) throw new Error("Payout lease lost");
+        if (!leaseToken || finished) return;
+        const result = await pool.query(
           "UPDATE hodl_escrow_payouts SET status = $2, last_error = $3, claimed_at = NULL, updated_at = CURRENT_TIMESTAMP, paid_at = CASE WHEN $2 = 'paid' THEN CURRENT_TIMESTAMP ELSE paid_at END WHERE payment_hash = $1 AND status <> 'paid' AND claimed_at = $4::timestamptz",
           [hash, status, reason?.slice(0, 500) ?? null, leaseToken]
         );
+        if (result.rowCount !== 1) {
+          leaseToken = null;
+          leaseLost = true;
+          throw new Error("Payout lease lost");
+        }
         finished = true;
+        leaseToken = null;
       },
     });
   } finally {
@@ -185,7 +199,7 @@ export async function listOwedHodlPayouts(): Promise<string[]> {
     SELECT o.payment_hash FROM hodl_escrow_orders o
     LEFT JOIN hodl_escrow_payouts p USING (payment_hash)
     WHERE o.status = 'settled' AND (p.status IS NULL OR p.status <> 'paid')
-      AND (p.claimed_at IS NULL OR p.claimed_at < CURRENT_TIMESTAMP - INTERVAL '${PAYOUT_LEASE_SECONDS} seconds')
+      AND (p.claimed_at IS NULL OR p.claimed_at < clock_timestamp() - INTERVAL '${PAYOUT_LEASE_SECONDS} seconds')
       AND (p.updated_at IS NULL OR p.updated_at < CURRENT_TIMESTAMP - INTERVAL '30 seconds')
     ORDER BY p.updated_at ASC NULLS FIRST, o.payment_hash LIMIT 100
   `);

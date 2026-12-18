@@ -161,6 +161,31 @@ it("rejects recordAttempt if another worker took over an expired lease", async (
       await row!.recordAttempt();
     })
   ).rejects.toThrow("lease lost");
+
+  expect(pool.query).toHaveBeenCalledTimes(1);
+});
+
+it("throws lease lost when finish loses lease ownership and skips extra cleanup", async () => {
+  await expect(
+    withHodlPayout("hash", async (row) => {
+      pool.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+      await row!.finish("paid", null);
+    })
+  ).rejects.toThrow("lease lost");
+
+  expect(pool.query).toHaveBeenCalledTimes(1);
+});
+
+it("rejects subsequent writes after lease ownership is lost", async () => {
+  await withHodlPayout("hash", async (row) => {
+    pool.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    await expect(row!.finish("paid", null)).rejects.toThrow("lease lost");
+    await expect(row!.saveInvoice("invoice")).rejects.toThrow("lease lost");
+    await expect(row!.recordAttempt()).rejects.toThrow("lease lost");
+    await expect(row!.finish("pending", "retry")).rejects.toThrow("lease lost");
+  });
+
+  expect(pool.query).toHaveBeenCalledTimes(1);
 });
 
 it("clears claimed_at when finish completes normally without an extra cleanup query", async () => {
