@@ -9,6 +9,7 @@ import { timeSinceMessageDisplayText } from "../../utils/messages/utils";
 import { getTokenMetadata } from "@cashu/cashu-ts";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
+import { linkedSellerCashuToken } from "@/utils/orders/seller-cashu-claims";
 
 function isDecodableToken(token: string): boolean {
   try {
@@ -191,6 +192,13 @@ const ChatMessage = ({
                 <ClaimButton
                   token={cashuPrefix + tokenAfterCashuVersion}
                   orderId={localOrderId || undefined}
+                  recordSellerPayout={
+                    linkedSellerCashuToken(
+                      messageEvent,
+                      userPubkey ?? undefined
+                    ) ===
+                    cashuPrefix + tokenAfterCashuVersion
+                  }
                   buyerPubkey={messageEvent.pubkey}
                   sellerPubkey={
                     messageEvent.pubkey === userPubkey

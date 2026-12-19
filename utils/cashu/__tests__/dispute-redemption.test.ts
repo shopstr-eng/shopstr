@@ -100,7 +100,7 @@ describe("combineAndRedeem", () => {
       history: [],
     });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({ success: true, creditedProofs: freshProofs });
 
     expect(mockReceive).toHaveBeenCalledTimes(1);
     const [receivedProofs, receivedOptions] = mockReceive.mock.calls[0]!;

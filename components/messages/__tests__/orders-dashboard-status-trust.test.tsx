@@ -1,4 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import { getSatoshiValue } from "@getalby/lightning-tools";
@@ -17,16 +23,39 @@ import {
 import type { NostrEvent, NostrMessageEvent } from "@/utils/types/types";
 import type { StoredHodlOrder } from "@/utils/db/hodl-order-store";
 import { fetchGiftWrappedChatsAndMessages } from "@/utils/nostr/fetch-service";
+import { constructGiftWrappedEvent } from "@/utils/nostr/gift-wrap";
+import {
+  buildEcashPaymentMessage,
+  buildLightningPaymentMessage,
+  buildPaymentEventOptions,
+} from "@/utils/payments/checkout-messages";
 import { generateKeys } from "@/utils/nostr/key-utilities";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import type { NostrManager } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
+import {
+  sellerCashuClaimKey,
+  writeSellerCashuClaim,
+} from "@/utils/orders/seller-cashu-claims";
+import {
+  buildSellerPayoutCsv,
+  downloadSellerPayoutCsv,
+} from "@/utils/orders/seller-payout-report";
+import {
+  readSellerWalletMatch,
+  writeSellerWalletMatch,
+} from "@/utils/orders/seller-wallet-matches";
 import {
   MAX_ORDER_IDS_PER_REQUEST,
   parseOrderIdList,
 } from "@/utils/orders/order-id-list";
 
 const fetchOrderParticipantsMock = jest.fn();
+
+jest.mock("@/utils/orders/seller-payout-report", () => ({
+  ...jest.requireActual("@/utils/orders/seller-payout-report"),
+  downloadSellerPayoutCsv: jest.fn(),
+}));
 
 jest.mock("@/utils/db/order-participants-client", () => ({
   fetchOrderParticipants: (...args: unknown[]) =>
@@ -63,7 +92,12 @@ jest.mock("@/components/utility-components/profile/profile-dropdown", () => ({
     <span>{pubkey}</span>
   ),
 }));
-jest.mock("@/components/utility-components/claim-button", () => () => null);
+jest.mock(
+  "@/components/utility-components/claim-button",
+  () =>
+    ({ recordSellerPayout }: { recordSellerPayout?: boolean }) =>
+      recordSellerPayout ? <span data-testid="seller-cashu-claim" /> : null
+);
 jest.mock(
   "@/components/display-product-modal",
   () =>
@@ -147,6 +181,7 @@ function renderDashboard(
     productReviewsData = new Map(),
     productEvents = [],
     sellerOnly = false,
+    orderMessagesIncomplete = false,
     signer = { getPubKey: async () => viewer, sign: jest.fn() },
     nostr = {},
     addNewlyCreatedMessageEvent = jest.fn(),
@@ -154,6 +189,7 @@ function renderDashboard(
     productReviewsData?: Map<string, Map<string, Map<string, string[][]>>>;
     productEvents?: NostrEvent[];
     sellerOnly?: boolean;
+    orderMessagesIncomplete?: boolean;
     signer?: Partial<NostrSigner>;
     nostr?: Partial<NostrManager>;
     addNewlyCreatedMessageEvent?: jest.Mock;
@@ -188,6 +224,7 @@ function renderDashboard(
                 {
                   chatsMap,
                   isLoading: false,
+                  orderMessagesIncomplete,
                   addNewlyCreatedMessageEvent,
                   markAllMessagesAsRead: jest.fn(),
                   newOrderIds: new Set(),
@@ -795,8 +832,8 @@ describe("OrdersDashboard seller payouts", () => {
   };
   const sellerView = { productEvents: [listing], sellerOnly: true };
 
-  function payout(method: string, amount?: string) {
-    const message = orderMessage(ALICE, { subject: "order-payment" });
+  function payout(method: string, amount?: string, orderId?: string) {
+    const message = orderMessage(ALICE, { subject: "order-payment", orderId });
     message.tags.push(
       ["type", "2"],
       ["p", BOB, "wss://relay.example"],
@@ -826,6 +863,77 @@ describe("OrdersDashboard seller payouts", () => {
     jest.mocked(getSatoshiValue).mockResolvedValue(0);
   });
 
+  async function checkoutPayment(
+    kind: "ecash" | "lightning" | "fee-change",
+    buyerPubkey = ALICE
+  ): Promise<NostrMessageEvent> {
+    const details = {
+      buyerNpub: nip19.npubEncode(buyerPubkey),
+      title: "Coffee",
+      productDetails: "",
+    };
+    const token = kind === "fee-change" ? "cashuAchange" : "cashuApayment";
+    const lnurl = "seller@example.com";
+    const content =
+      kind === "lightning"
+        ? buildLightningPaymentMessage({ ...details, lnurl })
+        : kind === "fee-change"
+          ? `Overpaid fee change: ${token}`
+          : buildEcashPaymentMessage({ ...details, token });
+    const event = await constructGiftWrappedEvent(
+      getPublicKey(new Uint8Array(32).fill(3)),
+      BOB,
+      content,
+      "order-payment",
+      buildPaymentEventOptions({
+        orderId: ORDER_ID,
+        buyerPubkey,
+        productAddress: PRODUCT_ADDRESS,
+        quantity: 1,
+        paymentType: kind === "lightning" ? "lightning" : "ecash",
+        paymentReference: kind === "lightning" ? lnurl : token,
+        orderAmount: kind === "fee-change" ? 12 : 20000,
+      })
+    );
+    return { ...event, sig: "", read: true };
+  }
+
+  it.each([
+    ["Cashu", ["ecash"]],
+    ["Lightning", ["lightning", "fee-change"]],
+    ["Lightning", ["fee-change", "lightning"]],
+  ] as const)(
+    "reports the checkout payout for %s with messages %j",
+    async (method, kinds) => {
+      const messages = await Promise.all(
+        kinds.map((kind) => checkoutPayment(kind))
+      );
+      renderDashboard(BOB, messages, sellerView);
+      expect(
+        await screen.findByRole("cell", { name: "20,000 sats" })
+      ).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Payouts" }));
+      const table = within(
+        screen.getByRole("table", { name: "Seller payouts" })
+      );
+      expect(table.getByRole("cell", { name: "Reported" })).toBeVisible();
+      expect(table.getByRole("cell", { name: method })).toBeVisible();
+      expect(table.getByRole("cell", { name: "20,000 sats" })).toBeVisible();
+      expect(table.getAllByRole("row")).toHaveLength(2);
+      expect(screen.getByText("0 sats confirmed")).toBeVisible();
+    }
+  );
+
+  it("does not report an ephemeral payment with a different buyer tag", async () => {
+    renderDashboard(BOB, [await checkoutPayment("ecash", MALLORY)], sellerView);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Payouts" })
+    );
+    expect(
+      await screen.findByRole("cell", { name: "Needs review" })
+    ).toBeVisible();
+  });
+
   it("uses the recorded Cashu payout for the seller row, totals, and chart", async () => {
     renderDashboard(BOB, [payout("ecash", "20000")], sellerView);
 
@@ -845,6 +953,281 @@ describe("OrdersDashboard seller payouts", () => {
     expect(jest.mocked(Line).mock.lastCall?.[0].data.datasets[0]?.data).toEqual(
       [20]
     );
+  });
+
+  it("shows confirmed, pending, and reported payouts once for the signed-in seller", async () => {
+    const confirmed: StoredHodlOrder = {
+      paymentHash: "a".repeat(64),
+      buyerPubkey: ALICE,
+      sellerPubkey: BOB,
+      arbiterPubkey: MALLORY,
+      status: "settled",
+      payoutStatus: "paid",
+      payoutConfirmedAt: 1_700_172_800,
+      amountSats: 21000,
+      createdAt: 1_700_000_000,
+      details: null,
+    };
+    const pending: StoredHodlOrder = {
+      ...confirmed,
+      paymentHash: "b".repeat(64),
+      payoutStatus: "pending",
+      payoutConfirmedAt: undefined,
+    };
+    const purchase: StoredHodlOrder = {
+      ...confirmed,
+      paymentHash: "c".repeat(64),
+      buyerPubkey: BOB,
+      sellerPubkey: ALICE,
+    };
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url === "/api/lightning/hodl-orders"
+          ? { orders: [confirmed, pending, purchase] }
+          : { statuses: {} },
+    }));
+    renderDashboard(
+      BOB,
+      [payout("ecash", "20000"), payout("ecash", "20000")],
+      sellerView
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Payouts" })
+    );
+    const table = within(screen.getByRole("table", { name: "Seller payouts" }));
+    expect(await table.findByRole("cell", { name: "Confirmed" })).toBeVisible();
+    expect(table.getByRole("cell", { name: "Pending" })).toBeVisible();
+    expect(table.getByRole("cell", { name: "Reported" })).toBeVisible();
+    expect(table.getAllByRole("row")).toHaveLength(4);
+    expect(table.queryByText(purchase.paymentHash)).not.toBeInTheDocument();
+    expect(table.getByRole("cell", { name: "20,000 sats" })).toBeVisible();
+    expect(table.getByRole("cell", { name: "21,000 sats" })).toBeVisible();
+    expect(
+      table.getByRole("cell", {
+        name: new Date(
+          confirmed.payoutConfirmedAt! * 1000
+        ).toLocaleDateString(),
+      })
+    ).toBeVisible();
+    expect(screen.getByText("21,000 sats confirmed")).toBeVisible();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Back to orders" })
+    );
+    expect(
+      screen.getByRole("heading", { name: "Seller Orders Dashboard" })
+    ).toBeVisible();
+  });
+
+  it("flags conflicting reports for review without showing either as the payout", async () => {
+    renderDashboard(
+      BOB,
+      [payout("ecash", "20000"), payout("ecash", "22000")],
+      sellerView
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Payouts" })
+    );
+    const table = within(screen.getByRole("table", { name: "Seller payouts" }));
+    expect(table.getByRole("cell", { name: "Needs review" })).toBeVisible();
+    expect(table.queryByRole("cell", { name: /sats/ })).not.toBeInTheDocument();
+    expect(screen.getByText("0 sats confirmed")).toBeVisible();
+  });
+
+  it("uses the order-linked cashu credit once and includes it in filtered exports", async () => {
+    try {
+      writeSellerWalletMatch(BOB, ORDER_ID, {
+        amountSats: 20000,
+        paymentDate: "2024-02-29",
+      });
+      writeSellerCashuClaim(BOB, ORDER_ID, {
+        amountSats: 19500,
+        paymentDate: "2024-02-29",
+      });
+      writeSellerCashuClaim(BOB, ORDER_ID, {
+        amountSats: 19500,
+        paymentDate: "2024-03-01",
+      });
+      renderDashboard(
+        BOB,
+        [payout("ecash", "20000"), payout("ecash", "20000")],
+        sellerView
+      );
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Payouts" }));
+      const table = within(
+        screen.getByRole("table", { name: "Seller payouts" })
+      );
+      expect(
+        await table.findByRole("cell", { name: "Claimed in wallet" })
+      ).toBeVisible();
+      expect(table.getAllByRole("row")).toHaveLength(2);
+      expect(screen.getByText("19,500 sats claimed in wallet")).toBeVisible();
+      expect(
+        screen.queryByText("20,000 sats matched by seller")
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("0 sats confirmed")).toBeVisible();
+      await user.selectOptions(
+        screen.getByLabelText("Payout status"),
+        "claimed"
+      );
+      await user.click(screen.getByRole("button", { name: "Download CSV" }));
+      expect(downloadSellerPayoutCsv).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            orderId: ORDER_ID,
+            status: "claimed",
+            amountSats: 19500,
+            payoutDate: "2024-02-29",
+          }),
+        ],
+        false
+      );
+    } finally {
+      writeSellerWalletMatch(BOB, ORDER_ID, null);
+      localStorage.removeItem(sellerCashuClaimKey(BOB, ORDER_ID));
+    }
+  });
+
+  it("enables automatic receipt recording for a linked seller payment", async () => {
+    renderDashboard(BOB, [await checkoutPayment("ecash")], sellerView);
+    await screen.findByRole("cell", { name: "20,000 sats" });
+    expect(await screen.findByTestId("seller-cashu-claim")).toBeInTheDocument();
+  });
+
+  it("keeps a Lightning fee refund out of seller wallet claim receipts", async () => {
+    renderDashboard(
+      BOB,
+      [await checkoutPayment("lightning"), await checkoutPayment("fee-change")],
+      sellerView
+    );
+    await screen.findByRole("cell", { name: "20,000 sats" });
+    expect(screen.queryByTestId("seller-cashu-claim")).not.toBeInTheDocument();
+  });
+
+  it("saves a wallet match for this seller, reloads it, and can remove it", async () => {
+    writeSellerWalletMatch(BOB, ORDER_ID, null);
+    renderDashboard(BOB, [payout("lightning", "20000")], sellerView);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Payouts" }));
+    await user.click(screen.getByRole("button", { name: "Match payment" }));
+    const modal = within(await screen.findByRole("dialog"));
+    const amount = modal.getByLabelText("Amount received (sats)");
+    expect(amount).toHaveValue("20000");
+    fireEvent.change(amount, { target: { value: "19500" } });
+    fireEvent.change(modal.getByLabelText("Date received"), {
+      target: { value: "2024-02-29" },
+    });
+    await user.click(modal.getByRole("button", { name: "Save match" }));
+
+    expect(
+      await screen.findByRole("cell", { name: "Matched by seller" })
+    ).toBeVisible();
+    expect(screen.getByText("19,500 sats matched by seller")).toBeVisible();
+    expect(screen.getByText("0 sats confirmed")).toBeVisible();
+    expect(readSellerWalletMatch(BOB, ORDER_ID)).toEqual({
+      amountSats: 19500,
+      paymentDate: "2024-02-29",
+    });
+    expect(readSellerWalletMatch(ALICE, ORDER_ID)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Back to orders" }));
+    await user.click(screen.getByRole("button", { name: "Payouts" }));
+    await user.click(await screen.findByRole("button", { name: "Edit match" }));
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Remove match",
+      })
+    );
+    expect(await screen.findByRole("cell", { name: "Reported" })).toBeVisible();
+    expect(readSellerWalletMatch(BOB, ORDER_ID)).toBeNull();
+  });
+
+  it("exports exactly the filtered payouts and flags known incomplete order data", async () => {
+    writeSellerWalletMatch(BOB, ORDER_ID, {
+      amountSats: 19500,
+      paymentDate: "2024-02-29",
+    });
+    try {
+      renderDashboard(
+        BOB,
+        [payout("lightning", "20000"), payout("ecash", "8000", "other-order")],
+        { ...sellerView, orderMessagesIncomplete: true }
+      );
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Payouts" }));
+      expect(screen.getByRole("alert")).toHaveTextContent("partially loaded");
+      expect(
+        await screen.findByRole("cell", { name: "8,000 sats" })
+      ).toBeVisible();
+
+      await user.selectOptions(
+        screen.getByLabelText("Date field"),
+        "payoutDate"
+      );
+      fireEvent.change(screen.getByLabelText("From"), {
+        target: { value: "2024-02-29" },
+      });
+      fireEvent.change(screen.getByLabelText("Through"), {
+        target: { value: "2024-02-29" },
+      });
+      expect(
+        screen.queryByRole("cell", { name: "8,000 sats" })
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("19,500 sats matched by seller")).toBeVisible();
+
+      await user.click(
+        screen.getByRole("button", { name: "Download partial CSV" })
+      );
+      expect(downloadSellerPayoutCsv).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            orderId: ORDER_ID,
+            status: "matched",
+            amountSats: 19500,
+            payoutDate: "2024-02-29",
+          }),
+        ],
+        true
+      );
+
+      await user.selectOptions(
+        screen.getByLabelText("Payout status"),
+        "reported"
+      );
+      expect(screen.getByText("No payouts match these filters.")).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "Download partial CSV" })
+      ).toBeDisabled();
+    } finally {
+      writeSellerWalletMatch(BOB, ORDER_ID, null);
+    }
+  });
+
+  it("writes actual sats and escapes spreadsheet text in the partial CSV", () => {
+    const csv = buildSellerPayoutCsv(
+      [
+        {
+          orderId: "order-1",
+          productTitle: '=1+1, "Coffee"',
+          orderDate: "2024-02-15",
+          method: "Cashu",
+          amountSats: 19500,
+          status: "matched",
+          payoutDate: "2024-02-29",
+        },
+      ],
+      true
+    );
+    expect(csv.split("\r\n")).toEqual([
+      '"Order ID","Product","Order date","Payment method","Payout sats","Payout status","Payout date","Data availability"',
+      `"order-1","'=1+1, ""Coffee""","2024-02-15","Cashu",19500,"Matched by seller","2024-02-29","Partial"`,
+      "",
+    ]);
   });
 
   it.each([false, true])(

@@ -109,7 +109,7 @@ export async function combineAndRedeem(params: {
   mints: string[];
   tokens: Proof[];
   history: any[];
-}): Promise<{ success: boolean; error?: string }> {
+}): Promise<{ success: boolean; error?: string; creditedProofs?: Proof[] }> {
   const {
     proofs,
     sig1,
@@ -166,7 +166,7 @@ export async function combineAndRedeem(params: {
       tokenAmount.toString()
     );
 
-    return { success: true };
+    return { success: true, creditedProofs: uniqueProofs };
   } catch (error) {
     return {
       success: false,
