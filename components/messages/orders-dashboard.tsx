@@ -619,8 +619,15 @@ const OrdersDashboard = ({
             const amount = isSellerPayment
               ? Number(amountTag)
               : parseFloat(amountTag);
+            // Lightning checkout also sends a claimable Cashu fee refund
+            // under the same order id. It is not a second seller payout.
+            const isFeeChange =
+              subject === "order-payment" &&
+              paymentType === "ecash" &&
+              messageEvent.content.startsWith("Overpaid fee change:");
             const hasSellerPayout =
               isSellerPayment &&
+              !isFeeChange &&
               /^[0-9]+$/.test(amountTag) &&
               Number.isSafeInteger(amount) &&
               amount > 0;
@@ -628,11 +635,15 @@ const OrdersDashboard = ({
               ? hasSellerPayout
               : Number.isFinite(amount) && amount > 0;
 
-            const paymentMethod = resolveExplicitPaymentMethod(paymentType);
+            const paymentMethod = resolveExplicitPaymentMethod(
+              isFeeChange ? undefined : paymentType
+            );
+            // Checkout uses a one-off sender. Match its buyer tag only for
+            // reported amounts, never for status changes or confirmation.
+            const reportedBuyer = tagsMap.get("b") ?? messageEvent.pubkey;
             const sellerPayout: SellerPayout | undefined =
               hasSellerPayout &&
-              (!participants ||
-                participants.buyerPubkey === messageEvent.pubkey)
+              (!participants || participants.buyerPubkey === reportedBuyer)
                 ? {
                     status: "reported",
                     amountSats: amount,
