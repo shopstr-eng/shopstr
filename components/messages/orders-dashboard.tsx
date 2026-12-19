@@ -70,6 +70,7 @@ import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import { getOwnReviewScore } from "@/utils/parsers/product-reviews";
 import ReviewStars from "@/components/utility-components/review-stars";
 import ReviewFormModal from "./review-form-modal";
+import SellerPayouts from "./seller-payouts";
 import { createNip98AuthorizationHeader } from "@/utils/nostr/nip98-auth";
 import {
   MAX_ORDER_ID_LENGTH,
@@ -84,6 +85,11 @@ import {
   getOrderStatusPriority,
   getTrustedOrderStatus,
 } from "@/utils/orders/order-status-rules";
+import {
+  getHodlSellerPayout,
+  mergeReportedPayouts,
+  type SellerPayout,
+} from "@/utils/orders/seller-payouts";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import {
   Chart as ChartJS,
@@ -119,6 +125,7 @@ interface OrderData {
   productAddress: string;
   amount: number;
   hasSellerPayout?: boolean;
+  sellerPayout?: SellerPayout;
   // Used to identify the latest message for status updates.
   timestamp: number;
   orderCreatedAt: number;
@@ -165,6 +172,7 @@ const OrdersDashboard = ({
   sellerOnly?: boolean;
   buyerOnly?: boolean;
 }) => {
+  const [showPayouts, setShowPayouts] = useState(false);
   const chatsContext = useContext(ChatsContext);
   const { productEvents } = useContext(ProductContext);
   const listingsByAddress = useMemo(() => {
@@ -245,10 +253,11 @@ const OrdersDashboard = ({
     npub: userNPub,
   } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
-  const { orders: savedHodlOrders, error: hodlOrdersError } = useHodlOrders(
-    signer,
-    userPubkey
-  );
+  const {
+    orders: savedHodlOrders,
+    error: hodlOrdersError,
+    isLoading: hodlOrdersLoading,
+  } = useHodlOrders(signer, userPubkey);
   const reviewsContext = useContext(ReviewsContext);
 
   const {
@@ -608,8 +617,15 @@ const OrdersDashboard = ({
             const amount = isSellerPayment
               ? Number(amountTag)
               : parseFloat(amountTag);
+            // Lightning checkout also sends a claimable Cashu fee refund
+            // under the same order id. It is not a second seller payout.
+            const isFeeChange =
+              subject === "order-payment" &&
+              paymentType === "ecash" &&
+              messageEvent.content.startsWith("Overpaid fee change:");
             const hasSellerPayout =
               isSellerPayment &&
+              !isFeeChange &&
               /^[0-9]+$/.test(amountTag) &&
               Number.isSafeInteger(amount) &&
               amount > 0;
@@ -617,7 +633,21 @@ const OrdersDashboard = ({
               ? hasSellerPayout
               : Number.isFinite(amount) && amount > 0;
 
-            const paymentMethod = resolveExplicitPaymentMethod(paymentType);
+            const paymentMethod = resolveExplicitPaymentMethod(
+              isFeeChange ? undefined : paymentType
+            );
+            // Checkout uses a one-off sender. Match its buyer tag only for
+            // reported amounts, never for status changes or confirmation.
+            const reportedBuyer = tagsMap.get("b") ?? messageEvent.pubkey;
+            const sellerPayout: SellerPayout | undefined =
+              hasSellerPayout &&
+              (!participants || participants.buyerPubkey === reportedBuyer)
+                ? {
+                    status: "reported",
+                    amountSats: amount,
+                    method: paymentType === "ecash" ? "Cashu" : "Lightning",
+                  }
+                : undefined;
 
             ordersList.push({
               orderId,
@@ -629,6 +659,7 @@ const OrdersDashboard = ({
               productAddress,
               amount: hasAmount ? amount : productPrice * (quantity ?? 1),
               hasSellerPayout,
+              sellerPayout,
               timestamp: messageEvent.created_at,
               status,
               statusTrusted: trustedStatus !== null,
@@ -756,6 +787,10 @@ const OrdersDashboard = ({
             amount: amountSource.amount,
             currency: amountSource.currency,
             hasSellerPayout: amountSource.hasSellerPayout,
+            sellerPayout: mergeReportedPayouts(
+              existing.sellerPayout,
+              order.sellerPayout
+            ),
             timestamp: Math.max(order.timestamp, existing.timestamp),
             subject:
               order.subject === "order-receipt"
@@ -811,6 +846,7 @@ const OrdersDashboard = ({
           productAddress: details?.productAddress ?? "",
           productTitle: details?.productTitle ?? "Lightning escrow order",
           amount: saved.amountSats,
+          sellerPayout: getHodlSellerPayout(saved),
           quantity: details?.quantity ?? 1,
           currency: "sats",
           timestamp: saved.createdAt,
@@ -1569,6 +1605,22 @@ const OrdersDashboard = ({
     );
   }
 
+  if (sellerOnly && showPayouts && userPubkey) {
+    return (
+      <SellerPayouts
+        key={userPubkey}
+        sellerPubkey={userPubkey}
+        orders={orders.filter(
+          (order) => order.isSale && order.sellerPubkey === userPubkey
+        )}
+        isLoading={hodlOrdersLoading || Boolean(chatsContext?.isLoading)}
+        loadError={hodlOrdersError}
+        orderMessagesIncomplete={Boolean(chatsContext?.orderMessagesIncomplete)}
+        onBack={() => setShowPayouts(false)}
+      />
+    );
+  }
+
   return (
     <div className="bg-light-bg dark:bg-dark-bg max-w-[98vw] min-w-0 px-4 py-4 sm:py-6">
       <div className="mx-auto w-full max-w-full min-w-0">
@@ -1586,6 +1638,11 @@ const OrdersDashboard = ({
                 : "Orders Dashboard"}
           </h1>
           <div className="flex items-center gap-3">
+            {sellerOnly && (
+              <Button variant="flat" onPress={() => setShowPayouts(true)}>
+                Payouts
+              </Button>
+            )}
             <span className="text-sm font-medium text-gray-600 dark:text-gray-400">
               Currency Displayed:
             </span>
