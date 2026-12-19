@@ -1093,8 +1093,19 @@ describe("OrdersDashboard seller payouts", () => {
   });
 
   it("enables automatic receipt recording for a linked seller payment", async () => {
-    renderDashboard(BOB, [payout("ecash", "20000")], sellerView);
+    renderDashboard(BOB, [await checkoutPayment("ecash")], sellerView);
+    await screen.findByRole("cell", { name: "20,000 sats" });
     expect(await screen.findByTestId("seller-cashu-claim")).toBeInTheDocument();
+  });
+
+  it("keeps a Lightning fee refund out of seller wallet claim receipts", async () => {
+    renderDashboard(
+      BOB,
+      [await checkoutPayment("lightning"), await checkoutPayment("fee-change")],
+      sellerView
+    );
+    await screen.findByRole("cell", { name: "20,000 sats" });
+    expect(screen.queryByTestId("seller-cashu-claim")).not.toBeInTheDocument();
   });
 
   it("saves a wallet match for this seller, reloads it, and can remove it", async () => {

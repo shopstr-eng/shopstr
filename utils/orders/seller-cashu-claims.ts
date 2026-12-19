@@ -2,6 +2,7 @@ import type { Proof } from "@cashu/cashu-ts";
 import { sumProofAmounts } from "@/utils/cashu/proof-amount";
 import { formatCurrentDateTimeLocalValue } from "@/utils/datetime-local";
 import type { NostrMessageEvent } from "@/utils/types/types";
+import { isCheckoutFeeChange } from "@/utils/orders/seller-payouts";
 import {
   createStorageKey,
   storage,
@@ -24,6 +25,7 @@ export function linkedSellerCashuToken(
   const payment = message.tags.find(([key]) => key === "payment");
   if (
     tag("subject") !== "order-payment" ||
+    isCheckoutFeeChange(message.content) ||
     tag("p") !== sellerPubkey ||
     !tag("order") ||
     !address?.startsWith("30402:" + sellerPubkey + ":") ||

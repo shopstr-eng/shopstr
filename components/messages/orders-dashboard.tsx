@@ -88,6 +88,7 @@ import {
 } from "@/utils/orders/order-status-rules";
 import {
   getHodlSellerPayout,
+  isCheckoutFeeChange,
   mergeReportedPayouts,
   type SellerPayout,
 } from "@/utils/orders/seller-payouts";
@@ -624,7 +625,7 @@ const OrdersDashboard = ({
             const isFeeChange =
               subject === "order-payment" &&
               paymentType === "ecash" &&
-              messageEvent.content.startsWith("Overpaid fee change:");
+              isCheckoutFeeChange(messageEvent.content);
             const hasSellerPayout =
               isSellerPayment &&
               !isFeeChange &&
@@ -638,12 +639,13 @@ const OrdersDashboard = ({
             const paymentMethod = resolveExplicitPaymentMethod(
               isFeeChange ? undefined : paymentType
             );
-            // Checkout uses a one-off sender. Match its buyer tag only for
-            // reported amounts, never for status changes or confirmation.
+            // Checkout uses a one-off sender. Match its buyer tag to link
+            // payment messages, never for status changes or confirmation.
             const reportedBuyer = tagsMap.get("b") ?? messageEvent.pubkey;
+            const matchesBuyer =
+              !participants || participants.buyerPubkey === reportedBuyer;
             const sellerPayout: SellerPayout | undefined =
-              hasSellerPayout &&
-              (!participants || participants.buyerPubkey === reportedBuyer)
+              hasSellerPayout && matchesBuyer
                 ? {
                     status: "reported",
                     amountSats: amount,
@@ -663,9 +665,7 @@ const OrdersDashboard = ({
               hasSellerPayout,
               sellerPayout,
               sellerCashuPaymentToken:
-                isSale &&
-                (!participants ||
-                  participants.buyerPubkey === messageEvent.pubkey)
+                isSale && matchesBuyer
                   ? linkedSellerCashuToken(
                       messageEvent,
                       userPubkey ?? undefined
