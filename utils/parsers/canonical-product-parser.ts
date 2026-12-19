@@ -338,7 +338,10 @@ export function parseProductEventWithLimits(
       typeof tag[1] === "string" &&
       tag[1].trim() !== ""
     ) {
-      const quantity = parseNonNegativeInteger(tag[2]);
+      const quantity =
+        tag[2] === undefined
+          ? undefined
+          : (parseNonNegativeInteger(tag[2]) ?? 0);
       if (limits.sizes === undefined || sizes.length < limits.sizes) {
         sizes.push({
           size: tag[1],

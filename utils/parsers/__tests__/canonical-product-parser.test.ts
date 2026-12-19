@@ -430,9 +430,9 @@ describe("canonical-product-parser", () => {
         { size: "S", quantity: 0 },
         { size: "M", quantity: 5 },
         { size: "L" },
-        { size: "XL" },
-        { size: "XXL" },
-        { size: "XXXL" },
+        { size: "XL", quantity: 0 },
+        { size: "XXL", quantity: 0 },
+        { size: "XXXL", quantity: 0 },
       ]);
       expect(result.volumes).toEqual([
         { volume: "250ml", price: 0 },
@@ -459,7 +459,16 @@ describe("canonical-product-parser", () => {
       expect(uiParsed.bulkPrices?.get(10)).toBe(150.5);
       expect(uiParsed.volumePrices?.get("2L")).toBeUndefined();
       expect(uiParsed.weightPrices?.get("2kg")).toBeUndefined();
-      expect(uiParsed.sizeQuantities?.get("XL")).toBeUndefined();
+      expect(uiParsed.sizeQuantities?.get("L")).toBeUndefined();
+      expect(uiParsed.sizeQuantities?.get("XL")).toBe(0);
+      expect(uiParsed.sizeQuantities?.get("XXL")).toBe(0);
+      expect(uiParsed.sizeQuantities?.get("XXXL")).toBe(0);
+
+      const untrackedSize = parseProductEvent(
+        createNip99Event({ tags: [["size", "M"]] })
+      );
+      expect(untrackedSize.sizes).toEqual([{ size: "M" }]);
+      expect(untrackedSize.sizes?.[0]?.quantity).toBeUndefined();
     });
 
     it("prefers Gamma stock over legacy quantity and rejects negative, fractional, or non-numeric stock", () => {
