@@ -933,7 +933,53 @@ describe("handleCreateOrder validation & pricing", () => {
     });
   });
 
-  describe("shipping cost", () => {
+  describe("shipping address and cost", () => {
+    const address = {
+      name: "Ada Lovelace",
+      address: "1 Infinite Loop",
+      city: "Cupertino",
+      postalCode: "95014",
+      stateProvince: "CA",
+      country: "US",
+    };
+
+    describe.each(["lightning", "cashu"])("%s", (paymentMethod) => {
+      it.each([
+        ["Added Cost", undefined],
+        ["Free", undefined],
+        ["Free", {}],
+        ["Added Cost", { ...address, address: "  " }],
+      ] as const)(
+        "rejects %s shipping with address %j before payment",
+        async (shippingType, shippingAddress) => {
+          listingRowsMock.mockResolvedValue([
+            makeProductEvent([
+              ["price", "1000", "sats"],
+              ["shipping", shippingType, "300", "sats"],
+            ]),
+          ]);
+
+          const res = await createOrder({
+            productId: "product-1",
+            paymentMethod,
+            cashuToken: "cashu-token",
+            shippingAddress,
+          });
+
+          expect(res.statusCode).toBe(400);
+          expect(res.jsonBody).toMatchObject({
+            error: "Shipping address is required",
+            field: "shippingAddress",
+          });
+          expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+          expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+          expect(getTokenMetadataMock).not.toHaveBeenCalled();
+          expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+          expect(createMcpOrderMock).not.toHaveBeenCalled();
+        }
+      );
+    });
+
     it.each(["Free", "Free/Pickup", "Pickup", "N/A"])(
       "zeroes shippingCost for shippingType %s even if the listing's tag carries a nonzero cost",
       async (shippingType) => {
@@ -944,7 +990,10 @@ describe("handleCreateOrder validation & pricing", () => {
           ]),
         ]);
 
-        const res = await createOrder({ productId: "product-1" });
+        const res = await createOrder({
+          productId: "product-1",
+          shippingAddress: shippingType === "Free" ? address : undefined,
+        });
 
         expect(res.statusCode).toBe(402);
         expect(pricingOf(res)).toMatchObject({
@@ -962,7 +1011,10 @@ describe("handleCreateOrder validation & pricing", () => {
         ]),
       ]);
 
-      const res = await createOrder({ productId: "product-1" });
+      const res = await createOrder({
+        productId: "product-1",
+        shippingAddress: address,
+      });
 
       expect(res.statusCode).toBe(402);
       expect(pricingOf(res)).toMatchObject({

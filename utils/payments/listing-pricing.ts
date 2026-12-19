@@ -58,15 +58,18 @@ function requireFiniteAmount(
   }
 }
 
+export function requiresShippingAddress(product: ProductData): boolean {
+  return (
+    product.shippingType === "Free" || product.shippingType === "Added Cost"
+  );
+}
+
 function getAllowedFormTypes(product: ProductData): ListingOrderFormType[] {
   if (product.shippingType === "Free/Pickup") {
     return ["shipping", "contact"];
   }
 
-  if (
-    product.shippingType === "Free" ||
-    product.shippingType === "Added Cost"
-  ) {
+  if (requiresShippingAddress(product)) {
     return ["shipping"];
   }
 
