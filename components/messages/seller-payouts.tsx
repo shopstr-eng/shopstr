@@ -36,7 +36,7 @@ export default function SellerPayouts({
   }, 0);
 
   return (
-    <div className="bg-light-bg dark:bg-dark-bg min-w-0 px-4 py-4 sm:py-6">
+    <div className="bg-light-bg dark:bg-dark-bg max-w-[98vw] min-w-0 px-4 py-4 sm:py-6">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-light-text dark:text-dark-text text-3xl font-bold">
           Seller Payouts

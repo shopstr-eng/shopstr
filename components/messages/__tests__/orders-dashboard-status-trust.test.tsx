@@ -17,6 +17,12 @@ import {
 import type { NostrEvent, NostrMessageEvent } from "@/utils/types/types";
 import type { StoredHodlOrder } from "@/utils/db/hodl-order-store";
 import { fetchGiftWrappedChatsAndMessages } from "@/utils/nostr/fetch-service";
+import { constructGiftWrappedEvent } from "@/utils/nostr/gift-wrap";
+import {
+  buildEcashPaymentMessage,
+  buildLightningPaymentMessage,
+  buildPaymentEventOptions,
+} from "@/utils/payments/checkout-messages";
 import { generateKeys } from "@/utils/nostr/key-utilities";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import type { NostrManager } from "@/utils/nostr/nostr-manager";
@@ -824,6 +830,77 @@ describe("OrdersDashboard seller payouts", () => {
 
   afterEach(() => {
     jest.mocked(getSatoshiValue).mockResolvedValue(0);
+  });
+
+  async function checkoutPayment(
+    kind: "ecash" | "lightning" | "fee-change",
+    buyerPubkey = ALICE
+  ): Promise<NostrMessageEvent> {
+    const details = {
+      buyerNpub: nip19.npubEncode(buyerPubkey),
+      title: "Coffee",
+      productDetails: "",
+    };
+    const token = kind === "fee-change" ? "cashuAchange" : "cashuApayment";
+    const lnurl = "seller@example.com";
+    const content =
+      kind === "lightning"
+        ? buildLightningPaymentMessage({ ...details, lnurl })
+        : kind === "fee-change"
+          ? `Overpaid fee change: ${token}`
+          : buildEcashPaymentMessage({ ...details, token });
+    const event = await constructGiftWrappedEvent(
+      getPublicKey(new Uint8Array(32).fill(3)),
+      BOB,
+      content,
+      "order-payment",
+      buildPaymentEventOptions({
+        orderId: ORDER_ID,
+        buyerPubkey,
+        productAddress: PRODUCT_ADDRESS,
+        quantity: 1,
+        paymentType: kind === "lightning" ? "lightning" : "ecash",
+        paymentReference: kind === "lightning" ? lnurl : token,
+        orderAmount: kind === "fee-change" ? 12 : 20000,
+      })
+    );
+    return { ...event, sig: "", read: true };
+  }
+
+  it.each([
+    ["Cashu", ["ecash"]],
+    ["Lightning", ["lightning", "fee-change"]],
+    ["Lightning", ["fee-change", "lightning"]],
+  ] as const)(
+    "reports the checkout payout for %s with messages %j",
+    async (method, kinds) => {
+      const messages = await Promise.all(
+        kinds.map((kind) => checkoutPayment(kind))
+      );
+      renderDashboard(BOB, messages, sellerView);
+      expect(
+        await screen.findByRole("cell", { name: "20,000 sats" })
+      ).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Payouts" }));
+      const table = within(
+        screen.getByRole("table", { name: "Seller payouts" })
+      );
+      expect(table.getByRole("cell", { name: "Reported" })).toBeVisible();
+      expect(table.getByRole("cell", { name: method })).toBeVisible();
+      expect(table.getByRole("cell", { name: "20,000 sats" })).toBeVisible();
+      expect(table.getAllByRole("row")).toHaveLength(2);
+      expect(screen.getByText("0 sats confirmed")).toBeVisible();
+    }
+  );
+
+  it("does not report an ephemeral payment with a different buyer tag", async () => {
+    renderDashboard(BOB, [await checkoutPayment("ecash", MALLORY)], sellerView);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Payouts" })
+    );
+    expect(
+      await screen.findByRole("cell", { name: "Needs review" })
+    ).toBeVisible();
   });
 
   it("uses the recorded Cashu payout for the seller row, totals, and chart", async () => {
