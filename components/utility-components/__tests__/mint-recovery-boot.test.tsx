@@ -354,4 +354,67 @@ describe("MintRecoveryBoot", () => {
     expect(mockMintProofsBolt11).not.toHaveBeenCalled();
     expect(getPendingMintQuotes()).toHaveLength(1);
   });
+
+  it("re-runs recovery on window focus when a pending quote is added later in the session", async () => {
+    renderWithContexts(<MintRecoveryBoot />);
+
+    await Promise.resolve();
+    expect(mockMintProofsBolt11).not.toHaveBeenCalled();
+
+    recordPendingMintQuote({
+      quoteId: "quote-late-focus",
+      mintUrl: "https://mint.example",
+      amount: 250,
+      invoice: "lnbc250n1...",
+      status: "paid_unclaimed",
+    });
+
+    const lateProofs: Proof[] = [makeProof(250, "secret-late-focus", "02lf")];
+    mockMintProofsBolt11.mockResolvedValueOnce(lateProofs);
+
+    window.dispatchEvent(new Event("focus"));
+
+    await waitFor(() => {
+      expect(getPendingMintQuotes()).toHaveLength(0);
+    });
+
+    expect(mockMintProofsBolt11).toHaveBeenCalledWith(250, "quote-late-focus");
+    expect(storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, [])).toEqual(
+      lateProofs
+    );
+  });
+
+  it("re-runs recovery on the periodic interval for quotes added after boot", async () => {
+    jest.useFakeTimers();
+    try {
+      renderWithContexts(<MintRecoveryBoot />);
+      await Promise.resolve();
+      expect(mockMintProofsBolt11).not.toHaveBeenCalled();
+
+      recordPendingMintQuote({
+        quoteId: "quote-late-interval",
+        mintUrl: "https://mint.example",
+        amount: 300,
+        invoice: "lnbc300n1...",
+        status: "paid_unclaimed",
+      });
+
+      const lateProofs: Proof[] = [
+        makeProof(300, "secret-late-interval", "02li"),
+      ];
+      mockMintProofsBolt11.mockResolvedValueOnce(lateProofs);
+
+      await jest.advanceTimersByTimeAsync(60_000);
+
+      await waitFor(() => {
+        expect(getPendingMintQuotes()).toHaveLength(0);
+      });
+      expect(mockMintProofsBolt11).toHaveBeenCalledWith(
+        300,
+        "quote-late-interval"
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
