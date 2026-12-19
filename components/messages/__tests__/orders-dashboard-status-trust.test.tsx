@@ -894,7 +894,7 @@ describe("OrdersDashboard seller payouts", () => {
     ["Lightning", ["lightning", "fee-change"]],
     ["Lightning", ["fee-change", "lightning"]],
   ] as const)(
-    "reports the checkout payout for %s with messages %j",
+    "reports and exports one checkout payout for %s with messages %j",
     async (method, kinds) => {
       const messages = await Promise.all(
         kinds.map((kind) => checkoutPayment(kind))
@@ -912,6 +912,25 @@ describe("OrdersDashboard seller payouts", () => {
       expect(table.getByRole("cell", { name: "20,000 sats" })).toBeVisible();
       expect(table.getAllByRole("row")).toHaveLength(2);
       expect(screen.getByText("0 sats confirmed")).toBeVisible();
+
+      await userEvent.selectOptions(
+        screen.getByLabelText("Payout status"),
+        "reported"
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Download CSV" })
+      );
+      expect(downloadSellerPayoutCsv).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            orderId: ORDER_ID,
+            method,
+            amountSats: 20000,
+            status: "reported",
+          }),
+        ],
+        false
+      );
     }
   );
 
