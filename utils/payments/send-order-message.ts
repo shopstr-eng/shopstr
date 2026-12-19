@@ -67,8 +67,7 @@ export type SendOrderMessageParams = {
    * When true (the default), the send throws unless the event is durably
    * cached AND at least one relay accepts it. Use for messages that must
    * never be silently lost (order payments, receipts sent from recovery).
-   * The checkout invoice cards pass false to preserve their fire-and-forget
-   * delivery semantics.
+   * Checkout may opt out for messages that do not need confirmation.
    */
   strictDelivery?: boolean;
   /** Runs after the wrap is built, before each attempt can cache or publish it. */

@@ -18,6 +18,7 @@ import {
   type CheckoutContextOverrides,
 } from "@/test-utils/checkout-test-helpers";
 import { getLocalStorageData } from "@/utils/nostr/nostr-helper-functions";
+import { storage, STORAGE_KEY_PREFIXES } from "@/utils/storage";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import {
   Mint as CashuMintCtor,
@@ -300,6 +301,15 @@ const mockNostrWebLNProvider = NostrWebLNProvider as unknown as jest.Mock;
 // ── Fixtures & render helper ─────────────────────────────────────────────────
 
 const BUYER_PUBKEY = "buyer_pubkey";
+const encryptToken = jest.fn().mockResolvedValue("encrypted-seller-token");
+
+function quarantinedPayments() {
+  return Object.keys(localStorage)
+    .filter((key) =>
+      key.startsWith(STORAGE_KEY_PREFIXES.QUARANTINED_CART_PAYMENT)
+    )
+    .map((key) => JSON.parse(localStorage.getItem(key)!));
+}
 
 const DEFAULT_LOCAL_STORAGE_DATA = {
   mints: ["https://mint.example.com"],
@@ -374,7 +384,11 @@ function renderCartInvoiceCard(
       setCashuPaymentFailed={setCashuPaymentFailed}
     />,
     {
-      signer: { pubkey: BUYER_PUBKEY, isLoggedIn: true, signer: {} },
+      signer: {
+        pubkey: BUYER_PUBKEY,
+        isLoggedIn: true,
+        signer: { encrypt: encryptToken },
+      },
       ...contextOverrides,
     }
   );
@@ -1712,6 +1726,105 @@ describe("sendTokens — per-product loop", () => {
     }
   );
 
+  it("keeps the seller token in quarantine across all failed sends and only returns the change", async () => {
+    jest.useFakeTimers();
+    try {
+      const { products } = renderDigitalReadyToPay();
+      stubPaidWallet();
+      mockFetchJsonOnce(makeCartQuoteResponse(products));
+      mockResolveSellerCheckoutProfile.mockResolvedValue({
+        content: { shopstr_donation: 0 },
+      });
+      const change = { id: "ks1", amount: 500, secret: "change" };
+      mockSafeSwap.mockResolvedValueOnce({
+        status: "swapped",
+        keep: [change],
+        send: [{ id: "ks1", amount: 1000, secret: "seller" }],
+      });
+      const atDelivery: unknown[] = [];
+      const failDelivery = async () => {
+        atDelivery.push(quarantinedPayments());
+        throw new Error("Delivery timed out");
+      };
+      mockSendGiftWrappedMessageEvent
+        .mockImplementationOnce(failDelivery)
+        .mockImplementationOnce(failDelivery)
+        .mockImplementationOnce(failDelivery);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /Pay with Lightning/ })
+      );
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3000);
+      });
+      await screen.findByText(/seller payment could not be confirmed/);
+      const saved = quarantinedPayments();
+      expect(encryptToken).toHaveBeenCalledWith(
+        BUYER_PUBKEY,
+        "cashuAmocktoken"
+      );
+      expect(saved).toEqual([
+        expect.objectContaining({
+          orderId: expect.any(String),
+          buyerPubkey: BUYER_PUBKEY,
+          sellerPubkey: "seller_a",
+          mintUrl: "https://mint.example.com",
+          amountSats: 1000,
+          encryptedToken: "encrypted-seller-token",
+        }),
+      ]);
+      expect(atDelivery).toEqual([saved, saved, saved]);
+      expect(mockRecoverProofsToBuyerWallet).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        "https://mint.example.com",
+        [change],
+        500
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("stops before sending and recovers the seller proofs if quarantine storage fails", async () => {
+    jest.useFakeTimers();
+    const write = jest.spyOn(storage, "setItem").mockImplementation(() => {
+      throw new Error("Storage full");
+    });
+    try {
+      const { products } = renderDigitalReadyToPay();
+      stubPaidWallet();
+      mockFetchJsonOnce(makeCartQuoteResponse(products));
+      mockResolveSellerCheckoutProfile.mockResolvedValue({
+        content: { shopstr_donation: 0 },
+      });
+      const seller = { id: "ks1", amount: 1000, secret: "seller" };
+      mockSafeSwap.mockResolvedValueOnce({
+        status: "swapped",
+        keep: [],
+        send: [seller],
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: /Pay with Lightning/ })
+      );
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3000);
+      });
+      await screen.findByText(/Checkout stopped/);
+      expect(mockSendGiftWrappedMessageEvent).not.toHaveBeenCalled();
+      expect(mockRecoverProofsToBuyerWallet).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        "https://mint.example.com",
+        [seller],
+        1000
+      );
+    } finally {
+      write.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
   it("does not credit the inputs of a swap with an unknown outcome", async () => {
     const { products } = renderDigitalReadyToPay();
     stubPaidWallet();
@@ -1913,7 +2026,10 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
         signer: {
           pubkey: BUYER_PUBKEY,
           isLoggedIn: true,
-          signer: { getPubKey: jest.fn().mockResolvedValue(BUYER_PUBKEY) },
+          signer: {
+            getPubKey: jest.fn().mockResolvedValue(BUYER_PUBKEY),
+            encrypt: encryptToken,
+          },
         },
       }
     );
@@ -2174,7 +2290,9 @@ describe("cart cleanup after payment", () => {
     });
     localStorage.setItem("cart", JSON.stringify([purchased, otherSellerItem]));
     sessionStorage.setItem("sf_seller_pubkey", purchased.pubkey);
-    renderWithCheckoutContext(<CartPage />);
+    renderWithCheckoutContext(<CartPage />, {
+      signer: { signer: { encrypt: encryptToken } },
+    });
     await screen.findByText(/Subtotal \(1 item\): 1000 sats/);
     fireEvent.click(
       screen.getByRole("button", { name: /Proceed To Checkout/i })
@@ -2217,6 +2335,7 @@ describe("cart cleanup after payment", () => {
         .mockResolvedValueOnce({ status: "unswapped", keep: [], send: [] });
       mockInvoice();
       renderWithCheckoutContext(<CartPage />, {
+        signer: { signer: { encrypt: encryptToken } },
         nwc: connectedNWCContextValue(),
       });
       await screen.findByText(/Subtotal \(2 items\): 1500 sats/);
@@ -2507,7 +2626,7 @@ describe("buyer receipt filing into chat history (checkout path)", () => {
     20000
   );
 
-  it("delivers checkout order messages non-strictly (no durable-cache or relay-delivery requirements)", async () => {
+  it("requires delivery for seller tokens and clears quarantine after success", async () => {
     const { products, setCashuPaymentSent } = renderCashuReadyToPay();
     mockFetchJsonOnce(makeCartQuoteResponse(products));
 
@@ -2517,10 +2636,18 @@ describe("buyer receipt filing into chat history (checkout path)", () => {
       () => expect(setCashuPaymentSent).toHaveBeenCalledWith(true),
       { timeout: 9000 }
     );
-    expect(mockSendGiftWrappedMessageEvent).toHaveBeenCalled();
-    for (const call of mockSendGiftWrappedMessageEvent.mock.calls) {
-      expect(call[3]).toBeUndefined();
-    }
+    expect(mockSendGiftWrappedMessageEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      { requireDurableCache: true, requireRelayDelivery: true }
+    );
+    expect(
+      mockSendGiftWrappedMessageEvent.mock.calls.some(
+        (call) => call[3] === undefined
+      )
+    ).toBe(true);
+    expect(quarantinedPayments()).toEqual([]);
   }, 20000);
 
   it("still completes the buyer receipt and payment bookkeeping when the inquiry DM fails after payout", async () => {

@@ -145,7 +145,12 @@ import {
   sumProductTotalsInSats,
 } from "@/utils/cart-totals";
 import { mapWithConcurrency } from "@/utils/concurrency";
-import { storage, STORAGE_KEYS } from "@/utils/storage";
+import {
+  createStorageKey,
+  storage,
+  STORAGE_KEYS,
+  STORAGE_KEY_PREFIXES,
+} from "@/utils/storage";
 import {
   CART_LISTINGS_CHANGED,
   type CartListingUpdate,
@@ -719,6 +724,7 @@ export default function CartInvoiceCard({
     donationAmountValue?: number;
     donationPercentageValue?: number;
     retryCount?: number;
+    strictDelivery?: boolean;
     onBeforeDelivery?: () => void;
   };
 
@@ -745,6 +751,7 @@ export default function CartInvoiceCard({
       donationAmountValue,
       donationPercentageValue,
       retryCount = 3,
+      strictDelivery = false,
       onBeforeDelivery,
     } = options;
     let rawKeys = keys;
@@ -787,7 +794,7 @@ export default function CartInvoiceCard({
       subject: messageSubject,
       messageOptions,
       keys: ephemeralKeys,
-      strictDelivery: false,
+      strictDelivery,
       maxAttempts: retryCount,
       failureLabel: "Order message",
       onBeforeDelivery,
@@ -1936,6 +1943,27 @@ export default function CartInvoiceCard({
       if (shouldSendEcashPayout) {
         if (sellerToken && sellerProofs) {
           signal?.throwIfAborted();
+          if (!userPubkey || !signer) {
+            throw new Error(
+              "Cannot save a seller payment without the buyer identity."
+            );
+          }
+          // Keep a buyer-encrypted copy separate from spendable wallet proofs.
+          // One key per order prevents retries or other tabs replacing it.
+          const quarantineKey = createStorageKey(
+            STORAGE_KEY_PREFIXES.QUARANTINED_CART_PAYMENT,
+            orderId
+          );
+          const quarantineRecord = JSON.stringify({
+            orderId,
+            buyerPubkey: userPubkey,
+            sellerPubkey: pubkey,
+            productId: product.id,
+            mintUrl: paymentMintUrl,
+            amountSats: ecashPayoutAmount,
+            encryptedToken: await signer.encrypt(userPubkey, sellerToken),
+            createdAt: Date.now(),
+          });
           const paymentMessage = buildEcashPaymentMessage({
             buyerNpub: userNPub,
             title,
@@ -1961,8 +1989,12 @@ export default function CartInvoiceCard({
             pickup: pickupLocation,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
+            strictDelivery: true,
             onBeforeDelivery: () => {
               signal?.throwIfAborted();
+              // setItem propagates storage failures. Never publish a token
+              // unless we have saved it for reconciliation first.
+              storage.setItem(quarantineKey, quarantineRecord);
               // Once the wrap can be cached, it may reach the seller even if
               // this or a later attempt throws.
               unsentSellerProofs = [];
@@ -1971,6 +2003,12 @@ export default function CartInvoiceCard({
           });
           needsMintCheck = false;
           completeCartItem(product.id);
+          try {
+            storage.removeItem(quarantineKey);
+          } catch {
+            // Cleanup failure must never cause a second payment.
+            console.warn("Could not clear the delivered cart payment record.");
+          }
         }
       }
 
