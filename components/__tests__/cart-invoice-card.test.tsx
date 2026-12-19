@@ -86,14 +86,21 @@ jest.mock("@heroui/react", () => {
     );
   };
 
-  const Select = ({ label, onChange, children, value, isRequired }: any) => {
+  const Select = ({
+    label,
+    onChange,
+    children,
+    value,
+    selectedKeys,
+    isRequired,
+  }: any) => {
     const id = React.useId();
     return (
       <div>
         <label htmlFor={id}>{label}</label>
         <select
           id={id}
-          value={value ?? ""}
+          value={value ?? selectedKeys?.[0] ?? ""}
           onChange={onChange}
           required={isRequired}
         >
@@ -158,6 +165,12 @@ jest.mock("@heroui/react", () => {
     Divider: () => React.createElement("hr"),
   };
 });
+
+jest.mock("@/utils/lightning/hodl-order-client", () => ({
+  ...jest.requireActual("@/utils/lightning/hodl-order-client"),
+  isHodlEscrowFeatureEnabled: jest.fn().mockReturnValue(false),
+  quoteHodlCheckout: jest.fn(),
+}));
 
 jest.mock("@heroicons/react/24/outline", () => ({
   BanknotesIcon: () => null,
@@ -509,6 +522,224 @@ describe("order-type button visibility (uniqueShippingTypes branching)", () => {
     expect(
       screen.queryByRole("button", { name: /^Mixed delivery/ })
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("cart pickup locations", () => {
+  it.each([
+    { shippingType: "Pickup", orderType: /^Online order/ },
+    { shippingType: "Free/Pickup", orderType: /^Pickup/ },
+  ])(
+    "requires a location for $shippingType in a pickup order",
+    ({ shippingType, orderType }) => {
+      renderCartInvoiceCard([
+        makeCartProduct({
+          title: "Coffee",
+          shippingType,
+          pickupLocations: ["Downtown", "Uptown"],
+        }),
+      ]);
+
+      fireEvent.click(screen.getByRole("button", { name: orderType }));
+
+      const location = screen.getByRole("combobox", {
+        name: /Coffee - Pickup Location/,
+      });
+      const pay = screen.getByRole("button", { name: /Pay with Lightning/ });
+      expect(pay).toBeDisabled();
+      fireEvent.change(location, { target: { value: "Uptown" } });
+      expect(pay).toBeEnabled();
+      fireEvent.change(location, { target: { value: "" } });
+      expect(pay).toBeDisabled();
+    }
+  );
+
+  it("preselects the only pickup location and enables payment", () => {
+    renderCartInvoiceCard([
+      makeCartProduct({
+        title: "Coffee",
+        shippingType: "Pickup",
+        pickupLocations: ["Market"],
+      }),
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Online order/ }));
+
+    expect(
+      screen.getByRole("combobox", { name: /Coffee - Pickup Location/ })
+    ).toHaveValue("Market");
+    expect(
+      screen.getByRole("button", { name: /Pay with Lightning/ })
+    ).toBeEnabled();
+  });
+
+  it("explains how to coordinate pickup when no locations are configured", () => {
+    renderCartInvoiceCard([makeCartProduct({ shippingType: "Pickup" })]);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Online order/ }));
+
+    expect(
+      screen.queryByRole("combobox", { name: /Pickup Location/ })
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        /coordinate pickup details with the seller after payment/i
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Pay with Lightning/ })
+    ).toBeEnabled();
+  });
+
+  it("requires pickup only for the pickup item when the flexible item ships", () => {
+    renderCartInvoiceCard([
+      makeCartProduct({
+        id: "pickup",
+        title: "Coffee",
+        shippingType: "Pickup",
+        pickupLocations: ["Downtown", "Uptown"],
+      }),
+      makeCartProduct({
+        id: "flexible",
+        title: "Tea",
+        shippingType: "Free/Pickup",
+        pickupLocations: ["Market"],
+      }),
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Mixed delivery/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Free shipping/ }));
+
+    const location = screen.getByRole("combobox", {
+      name: /Coffee - Pickup Location/,
+    });
+    expect(
+      screen.queryByRole("combobox", { name: /Tea - Pickup Location/ })
+    ).toBeNull();
+    const pay = screen.getByRole("button", { name: /Pay with Lightning/ });
+    fillShippingForm({
+      Name: "Grace Hopper",
+      Address: "456 Oak Ave",
+      City: "Arlington",
+      "Postal Code": "22201",
+      "State/Province": "VA",
+      Country: "USA",
+    });
+    expect(pay).toBeDisabled();
+    fireEvent.change(location, { target: { value: "Downtown" } });
+    expect(pay).toBeEnabled();
+  });
+
+  it("includes the chosen location in the pickup item's payment and order summary", async () => {
+    const pickup = makeCartProduct({
+      id: "pickup",
+      pubkey: "seller_pickup",
+      title: "Coffee",
+      shippingType: "Pickup",
+      pickupLocations: ["Downtown", "Uptown"],
+    });
+    const shipped = makeCartProduct({
+      id: "shipped",
+      pubkey: "seller_shipped",
+      title: "Tea",
+      shippingType: "Added Cost",
+    });
+    mockGetLocalStorageData.mockReturnValue({
+      ...DEFAULT_LOCAL_STORAGE_DATA,
+      tokens: [{ id: "ks1", amount: 4000, secret: "s1" }],
+    });
+    const { products, setCashuPaymentSent } = renderCartInvoiceCard([
+      pickup,
+      shipped,
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Mixed delivery/ }));
+    fillShippingForm({
+      Name: "Grace Hopper",
+      Address: "456 Oak Ave",
+      City: "Arlington",
+      "Postal Code": "22201",
+      "State/Province": "VA",
+      Country: "USA",
+    });
+    const pay = screen.getByRole("button", { name: /Pay with Cashu/ });
+    expect(pay).toBeDisabled();
+    fireEvent.change(
+      screen.getByRole("combobox", { name: /Coffee - Pickup Location/ }),
+      {
+        target: { value: "Uptown" },
+      }
+    );
+    mockFetchJsonOnce(makeCartQuoteResponse(products));
+    fireEvent.click(pay);
+
+    await waitFor(
+      () => expect(setCashuPaymentSent).toHaveBeenCalledWith(true),
+      { timeout: 9000 }
+    );
+    const paymentFor = (seller: string) =>
+      mockConstructGiftWrappedEvent.mock.calls.find(
+        ([, recipient, , subject]) =>
+          recipient === seller && subject === "order-payment"
+      )?.[4];
+    expect(paymentFor("seller_pickup")).toEqual(
+      expect.objectContaining({ pickup: "Uptown" })
+    );
+    expect(paymentFor("seller_shipped")).toBeDefined();
+    expect(paymentFor("seller_shipped")?.pickup).toBeUndefined();
+    expect(
+      JSON.parse(sessionStorage.getItem("orderSummary") ?? "{}").cartItems
+    ).toEqual([
+      expect.objectContaining({ title: "Coffee", pickupLocation: "Uptown" }),
+      expect.objectContaining({ title: "Tea" }),
+    ]);
+  }, 12000);
+
+  it("quotes escrow as pickup with the selected location", async () => {
+    jest.mocked(isHodlEscrowFeatureEnabled).mockReturnValue(true);
+    jest.mocked(quoteHodlCheckout).mockResolvedValue(1000);
+    try {
+      renderCartInvoiceCard([
+        makeCartProduct({
+          id: "flexible",
+          title: "Tea",
+          shippingType: "Free/Pickup",
+          pickupLocations: ["Market", "Warehouse"],
+        }),
+      ]);
+
+      fireEvent.click(screen.getByRole("button", { name: /^Pickup/ }));
+      const review = screen.getByRole("button", {
+        name: /Review Lightning Escrow/,
+      });
+      expect(review).toBeDisabled();
+      fireEvent.change(
+        screen.getByRole("combobox", { name: /Tea - Pickup Location/ }),
+        {
+          target: { value: "Market" },
+        }
+      );
+      fireEvent.click(review);
+      fireEvent.click(
+        await screen.findByRole("button", { name: /Review escrow prices/ })
+      );
+
+      await waitFor(() =>
+        expect(quoteHodlCheckout).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            productId: "flexible",
+            formType: "contact",
+            fulfillment: expect.objectContaining({
+              pickupLocation: "Market",
+              address: undefined,
+            }),
+          })
+        )
+      );
+    } finally {
+      jest.mocked(isHodlEscrowFeatureEnabled).mockReturnValue(false);
+    }
   });
 });
 
@@ -1453,9 +1684,9 @@ describe("sendTokens — per-product loop", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Mixed delivery/ }));
     fireEvent.click(screen.getByRole("button", { name: /^Pickup/ }));
-    fireEvent.change(screen.getByLabelText(/Coffee Beans - Pickup Location/i), {
-      target: { value: "Warehouse Counter" },
-    });
+    expect(
+      screen.getByLabelText(/Coffee Beans - Pickup Location/i)
+    ).toHaveValue("Warehouse Counter");
     fillShippingForm({
       Name: "Grace Hopper",
       Address: "456 Oak Ave",

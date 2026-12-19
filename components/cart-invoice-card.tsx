@@ -270,7 +270,7 @@ export default function CartInvoiceCard({
     paymentMethod: string;
     sellerPubkey: string;
     shippingAddress?: string;
-    pickupLocation?: string;
+    pickupLocations: Record<string, string>;
     selectedSize?: string;
     selectedVolume?: string;
     selectedWeight?: string;
@@ -278,7 +278,8 @@ export default function CartInvoiceCard({
   } | null>(null);
 
   useEffect(() => {
-    if (paymentConfirmed && pendingOrderRef.current) {
+    const pendingOrder = pendingOrderRef.current;
+    if (paymentConfirmed && pendingOrder) {
       try {
         const cartItems = products.map((p: any) => ({
           title: p.title || p.productName,
@@ -287,7 +288,7 @@ export default function CartInvoiceCard({
           currency: "sats",
           quantity: quantities[p.id] || 1,
           shipping: shippingTypes[p.id] || "",
-          pickupLocation: selectedPickupLocations[p.id] || undefined,
+          pickupLocation: pendingOrder.pickupLocations[p.id],
           selectedSize: p.selectedSize || undefined,
           selectedVolume: p.selectedVolume || undefined,
           selectedWeight: p.selectedWeight || undefined,
@@ -297,15 +298,15 @@ export default function CartInvoiceCard({
         }));
         const freeShippingApplied = waivedShippingInSats > 0;
         storage.setSessionJson(STORAGE_KEYS.ORDER_SUMMARY, {
-          productTitle: pendingOrderRef.current.productTitle,
+          productTitle: pendingOrder.productTitle,
           productImage: products[0]?.images?.[0] || "",
           amount: String(totalCost),
           subtotal: String(subtotalCost),
-          currency: pendingOrderRef.current.currency,
-          paymentMethod: pendingOrderRef.current.paymentMethod,
-          orderId: pendingOrderRef.current.orderId,
-          shippingAddress: pendingOrderRef.current.shippingAddress,
-          sellerPubkey: pendingOrderRef.current.sellerPubkey,
+          currency: pendingOrder.currency,
+          paymentMethod: pendingOrder.paymentMethod,
+          orderId: pendingOrder.orderId,
+          shippingAddress: pendingOrder.shippingAddress,
+          sellerPubkey: pendingOrder.sellerPubkey,
           isCart: true,
           cartItems,
           freeShippingApplied,
@@ -382,14 +383,10 @@ export default function CartInvoiceCard({
   const [isNwcLoading, setIsNwcLoading] = useState(false);
   const [failureText, setFailureText] = useState("");
 
-  const [isFormValid, setIsFormValid] = useState(false);
   const [shippingPickupPreference, setShippingPickupPreference] = useState<
     "shipping" | "contact"
   >("shipping");
   const [showFreePickupSelection, setShowFreePickupSelection] = useState(false);
-  const [selectedPickupLocations, setSelectedPickupLocations] = useState<{
-    [productId: string]: string;
-  }>({});
 
   const [currentProductTotalsInSats, setCurrentProductTotalsInSats] =
     useState<ProductTotalsInSats>(productTotalsInSats);
@@ -457,67 +454,64 @@ export default function CartInvoiceCard({
     };
   }, []);
 
-  // Check if any products have pickup locations
-  const productsWithPickupLocations = useMemo(() => {
-    return products.filter(
-      (product) =>
-        (product.shippingType === "Free/Pickup" ||
-          product.shippingType === "Pickup") &&
-        product.pickupLocations &&
-        product.pickupLocations.length > 0
-    );
-  }, [products]);
-
-  // Validate form completion
-  useEffect(() => {
-    if (!formType || !watchedValues) {
-      setIsFormValid(false);
-      return;
-    }
-
-    let isValid = false;
-
-    // Check pickup location requirements
-    const pickupLocationValid = productsWithPickupLocations.every((product) => {
-      const shouldCheckPickup =
-        formType === "contact" ||
-        (formType === "combined" && shippingPickupPreference === "contact");
-
-      if (shouldCheckPickup) {
-        return watchedValues[`pickupLocation_${product.id}`]?.trim();
-      }
-      return true;
+  const pickupProducts = useMemo(() => {
+    if (!formType) return [];
+    const ships = getCartShippingPredicate({
+      formType,
+      hasMixedShippingWithPickup,
+      shippingPickupPreference,
     });
-
-    if (formType === "shipping" || formType === "combined") {
-      isValid = !!(
-        watchedValues.Name?.trim() &&
-        watchedValues.Address?.trim() &&
-        watchedValues.City?.trim() &&
-        hasValidShippingPostcode(
-          watchedValues.Country,
-          watchedValues["Postal Code"]
-        ) &&
-        watchedValues["State/Province"]?.trim() &&
-        watchedValues.Country?.trim() &&
-        (!saveDetails || saveAddressLabel.trim()) &&
-        (!requiredInfo || watchedValues.Required?.trim()) &&
-        pickupLocationValid
+    return products.filter((product) => {
+      const shippingType = shippingTypes[product.id];
+      return (
+        (shippingType === "Pickup" || shippingType === "Free/Pickup") &&
+        !ships(shippingType)
       );
-    } else if (formType === "contact") {
-      isValid = true;
-    }
-
-    setIsFormValid(isValid);
+    });
   }, [
-    watchedValues,
     formType,
-    requiredInfo,
-    productsWithPickupLocations,
+    hasMixedShippingWithPickup,
+    products,
     shippingPickupPreference,
-    saveDetails,
-    saveAddressLabel,
+    shippingTypes,
   ]);
+
+  const productsWithPickupLocations = pickupProducts.filter(
+    (product) => product.pickupLocations?.length
+  );
+  const productsWithoutPickupLocations = pickupProducts.filter(
+    (product) => !product.pickupLocations?.length
+  );
+  const selectedPickupLocations: Record<string, string> = {};
+  for (const product of productsWithPickupLocations) {
+    const locations = product.pickupLocations;
+    const location =
+      locations?.length === 1
+        ? locations[0]
+        : watchedValues[`pickupLocation_${product.id}`];
+    if (locations?.includes(location)) {
+      selectedPickupLocations[product.id] = location;
+    }
+  }
+
+  const isFormValid =
+    Object.keys(selectedPickupLocations).length ===
+      productsWithPickupLocations.length &&
+    (formType === "contact" ||
+      ((formType === "shipping" || formType === "combined") &&
+        !!(
+          watchedValues.Name?.trim() &&
+          watchedValues.Address?.trim() &&
+          watchedValues.City?.trim() &&
+          hasValidShippingPostcode(
+            watchedValues.Country,
+            watchedValues["Postal Code"]
+          ) &&
+          watchedValues["State/Province"]?.trim() &&
+          watchedValues.Country?.trim() &&
+          (!saveDetails || saveAddressLabel.trim()) &&
+          (!requiredInfo || watchedValues.Required?.trim())
+        )));
 
   const generateNewKeys = async () => {
     try {
@@ -1033,11 +1027,6 @@ export default function CartInvoiceCard({
           return parts.join(" - ");
         })
         .join("; ");
-      const pickupSummary = products
-        .map((p: any) => selectedPickupLocations[p.id])
-        .filter(Boolean)
-        .join(", ");
-
       pendingOrderRef.current = {
         orderId: "",
         productTitle: productTitles,
@@ -1046,7 +1035,7 @@ export default function CartInvoiceCard({
         paymentMethod: paymentType || "lightning",
         sellerPubkey: products[0]?.pubkey || "",
         shippingAddress: addressTag,
-        pickupLocation: pickupSummary || undefined,
+        pickupLocations: selectedPickupLocations,
       };
 
       if (paymentType === "hodl") {
@@ -1157,7 +1146,7 @@ export default function CartInvoiceCard({
         return;
     } else if (selectedOrderType === "contact") {
       setFormType("contact");
-      setIsFormValid(true);
+      setShippingPickupPreference("contact");
       resetCurrentProductTotals();
     } else if (selectedOrderType === "combined") {
       setFormType("combined");
@@ -2231,10 +2220,6 @@ export default function CartInvoiceCard({
   const renderContactForm = () => {
     if (!formType) return null;
 
-    if (formType === "contact") {
-      return null;
-    }
-
     return (
       <div className="space-y-4">
         {(formType === "shipping" || formType === "combined") && (
@@ -2505,56 +2490,67 @@ export default function CartInvoiceCard({
           </>
         )}
 
-        {/* Pickup location selectors for products with pickup locations */}
-        {productsWithPickupLocations.length > 0 &&
-          formType === "combined" &&
-          shippingPickupPreference === "contact" && (
-            <div className="space-y-4">
-              <h4 className="font-medium text-gray-700 dark:text-gray-300">
-                Select Pickup Locations
-              </h4>
-              {productsWithPickupLocations.map((product) => (
-                <Controller
-                  key={product.id}
-                  name={`pickupLocation_${product.id}`}
-                  control={formControl}
-                  rules={{ required: "A pickup location is required." }}
-                  render={({
-                    field: { onChange, onBlur, value },
-                    fieldState: { error },
-                  }) => (
-                    <Select
-                      variant="bordered"
-                      label={
-                        <span>
-                          {product.title} - Pickup Location{" "}
-                          <span className="text-red-500">*</span>
-                        </span>
-                      }
-                      placeholder="Select pickup location"
-                      isInvalid={!!error}
-                      errorMessage={error?.message}
-                      onChange={(e) => {
-                        onChange(e);
-                        setSelectedPickupLocations((prev) => ({
-                          ...prev,
-                          [product.id]: e.target.value,
-                        }));
-                      }}
-                      onBlur={onBlur}
-                      value={value || ""}
-                    >
-                      {(product.pickupLocations || []).map((location) => (
-                        <SelectItem key={location}>{location}</SelectItem>
-                      ))}
-                    </Select>
-                  )}
-                />
-              ))}
-            </div>
-          )}
+        {productsWithPickupLocations.length > 0 && (
+          <div className="space-y-4">
+            <h4 className="font-medium text-gray-700 dark:text-gray-300">
+              Select Pickup Locations
+            </h4>
+            {productsWithPickupLocations.map((product) => (
+              <Controller
+                key={product.id}
+                name={`pickupLocation_${product.id}`}
+                control={formControl}
+                defaultValue={selectedPickupLocations[product.id] ?? ""}
+                rules={{
+                  validate: (value) =>
+                    product.pickupLocations?.includes(value) ||
+                    "Choose a pickup location.",
+                }}
+                render={({
+                  field: { onChange, onBlur, value },
+                  fieldState: { error },
+                }) => (
+                  <Select
+                    variant="bordered"
+                    label={`${product.title} - Pickup Location`}
+                    placeholder="Select pickup location"
+                    disallowEmptySelection={
+                      product.pickupLocations?.length === 1
+                    }
+                    isRequired
+                    isInvalid={!!error}
+                    errorMessage={error?.message}
+                    onChange={onChange}
+                    onBlur={onBlur}
+                    selectedKeys={value ? [value] : []}
+                  >
+                    {(product.pickupLocations || []).map((location) => (
+                      <SelectItem key={location}>{location}</SelectItem>
+                    ))}
+                  </Select>
+                )}
+              />
+            ))}
+          </div>
+        )}
 
-        {requiredInfo && requiredInfo !== "" && (
+        {productsWithoutPickupLocations.map((product) => (
+          <div
+            key={product.id}
+            className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm dark:border-gray-700 dark:bg-gray-800"
+          >
+            <h4 className="mb-2 text-base font-semibold">
+              {product.title} - Pickup Details
+            </h4>
+            <p className="text-gray-600 dark:text-gray-300">
+              This listing supports pickup, but no pickup locations were
+              provided. You can continue and coordinate pickup details with the
+              seller after payment.
+            </p>
+          </div>
+        ))}
+
+        {formType !== "contact" && requiredInfo && (
           <Controller
             name="Required"
             control={formControl}
@@ -3158,37 +3154,6 @@ export default function CartInvoiceCard({
                   </div>
                 </button>
               </div>
-
-              {/* Show pickup location selection for products with pickup locations */}
-              {productsWithPickupLocations.length > 0 &&
-                shippingPickupPreference === "contact" && (
-                  <div className="space-y-6">
-                    <h3 className="text-lg font-semibold">
-                      Select Pickup Locations
-                    </h3>
-                    {productsWithPickupLocations.map((product) => (
-                      <div key={product.id} className="space-y-2">
-                        <h4 className="font-medium">{product.title}</h4>
-                        <Select
-                          variant="bordered"
-                          label="Select pickup location"
-                          placeholder="Choose a pickup location"
-                          value={selectedPickupLocations[product.id] || ""}
-                          onChange={(e) => {
-                            setSelectedPickupLocations((prev) => ({
-                              ...prev,
-                              [product.id]: e.target.value,
-                            }));
-                          }}
-                        >
-                          {(product.pickupLocations || []).map((location) => (
-                            <SelectItem key={location}>{location}</SelectItem>
-                          ))}
-                        </Select>
-                      </div>
-                    ))}
-                  </div>
-                )}
             </>
           )}
 
