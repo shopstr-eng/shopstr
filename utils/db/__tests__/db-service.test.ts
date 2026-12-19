@@ -536,6 +536,13 @@ describe("db-service helpers", () => {
               )
             ).rows[0]?.status
           ).toBe("paid");
+          expect((await listHodlOrders(seller))[0]).toMatchObject({
+            payoutStatus: "paid",
+            payoutConfirmedAt: expect.any(Number),
+          });
+          expect(
+            (await listHodlOrders(buyer))[0]?.payoutConfirmedAt
+          ).toBeUndefined();
           expect(await listOwedHodlPayouts()).not.toContain(hash);
         });
       } finally {
