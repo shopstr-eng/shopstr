@@ -58,6 +58,7 @@ import {
 } from "@/utils/url-slugs";
 import { useDebounce } from "@/utils/hooks/useDebounce";
 import { isThumbUp, ratingLabel } from "@/utils/parsers/product-reviews";
+import { getCountedRatings } from "@/utils/parsers/review-parser-functions";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
 import {
   getProfileReportSignal,
@@ -392,23 +393,25 @@ function MarketplacePage({
                       </div>
                       <div className="flex flex-col">
                         <div className="mb-1 flex flex-wrap gap-2">
-                          {reviewData.map(([_, value, category], index) => {
-                            if (category === undefined) return null;
-                            return (
+                          {/* Same ratings as the product page: invalid
+                              values dropped, and the unrated 0s of an
+                              old-form review left out. */}
+                          {[...getCountedRatings(reviewData).entries()].map(
+                            ([category, value]) => (
                               <Chip
-                                key={index}
+                                key={category}
                                 className={`text-light-text dark:text-dark-text ${
-                                  isThumbUp(Number(value))
+                                  isThumbUp(value)
                                     ? "bg-green-500"
                                     : "bg-red-500"
                                 }`}
                               >
                                 {`${ratingLabel(category)}: ${
-                                  isThumbUp(Number(value)) ? "👍" : "👎"
+                                  isThumbUp(value) ? "👍" : "👎"
                                 }`}
                               </Chip>
-                            );
-                          })}
+                            )
+                          )}
                         </div>
                         {reviewData.map(([category, value], index) => {
                           if (category === "comment" && value !== "") {
