@@ -215,6 +215,7 @@ export async function createNostrShopEvent(
       console.error("Failed to cache shop profile event to database:", error)
     );
   }
+  return signedEvent;
 }
 
 export async function publishReviewEvent(
