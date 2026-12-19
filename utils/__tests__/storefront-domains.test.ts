@@ -1,5 +1,7 @@
 import {
+  DEFAULT_SHOPSTR_ORIGIN,
   getShopstrBaseDomain,
+  getShopstrOrigin,
   isLocalOrReplitHost,
   isSameOrSubdomain,
   normalizeCustomDomain,
@@ -107,5 +109,41 @@ describe("isLocalOrReplitHost", () => {
     "localhost.example.com",
   ])("does not treat %s as a dev host", (host) => {
     expect(isLocalOrReplitHost(host)).toBe(false);
+  });
+});
+
+describe("getShopstrOrigin", () => {
+  it("falls back to the main Shopstr domain when no base URL is set", () => {
+    expect(getShopstrOrigin(undefined)).toBe("https://shopstr.market");
+    expect(getShopstrOrigin("")).toBe(DEFAULT_SHOPSTR_ORIGIN);
+  });
+
+  it("uses the origin of a configured base URL", () => {
+    expect(getShopstrOrigin("https://shopstr.store/some/path?x=1")).toBe(
+      "https://shopstr.store"
+    );
+    expect(getShopstrOrigin("http://localhost:5000")).toBe(
+      "http://localhost:5000"
+    );
+  });
+
+  it.each(["not a url", "javascript:alert(1)", "ftp://shopstr.market"])(
+    "ignores the unusable base URL %j",
+    (baseUrl) => {
+      expect(getShopstrOrigin(baseUrl)).toBe(DEFAULT_SHOPSTR_ORIGIN);
+    }
+  );
+
+  it("reads NEXT_PUBLIC_BASE_URL by default", () => {
+    const original = process.env.NEXT_PUBLIC_BASE_URL;
+    try {
+      process.env.NEXT_PUBLIC_BASE_URL = "https://shopstr.store";
+      expect(getShopstrOrigin()).toBe("https://shopstr.store");
+      delete process.env.NEXT_PUBLIC_BASE_URL;
+      expect(getShopstrOrigin()).toBe(DEFAULT_SHOPSTR_ORIGIN);
+    } finally {
+      if (original === undefined) delete process.env.NEXT_PUBLIC_BASE_URL;
+      else process.env.NEXT_PUBLIC_BASE_URL = original;
+    }
   });
 });

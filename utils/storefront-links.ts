@@ -113,6 +113,88 @@ export function isExternalStorefrontHref(href: string): boolean {
   return EXTERNAL_HREF_RE.test(href);
 }
 
+/** Query parameter that tells the Shopstr cart and listing pages which shop the shopper came from. */
+export const STOREFRONT_SELLER_PARAM = "storefront";
+
+const PUBKEY_RE = /^[0-9a-f]{64}$/;
+
+/** App routes that only the Shopstr domain serves. */
+const SHOPSTR_APP_ROUTES = new Set([
+  "listing",
+  "cart",
+  "order-summary",
+  "orders",
+  "my-listings",
+  "wallet",
+  "communities",
+  "marketplace",
+  "settings",
+]);
+
+/** Built-in /shop/<slug>/<page> pages that only render on the Shopstr domain. */
+const SHOPSTR_SHOP_PAGES = new Set([
+  "orders",
+  "order-confirmation",
+  "my-listings",
+  "wallet",
+  "community",
+]);
+
+/** Pages that read the storefront seller from storage when they load. */
+const SELLER_SCOPED_ROUTES = new Set(["listing", "cart"]);
+
+export function isStorefrontSellerPubkey(value: unknown): value is string {
+  return typeof value === "string" && PUBKEY_RE.test(value);
+}
+
+export type ShopstrHandoff = {
+  origin: string;
+  shopSlug: string;
+  sellerPubkey: string;
+};
+
+/**
+ * On a custom domain, returns the Shopstr URL for a storefront link into the
+ * buying flow (product, cart, checkout, orders), or null when the link should
+ * stay on the custom domain.
+ */
+export function getShopstrHandoffHref(
+  href: string,
+  handoff: ShopstrHandoff | null | undefined
+): string | null {
+  if (!handoff || !href.startsWith("/") || href.startsWith("//")) return null;
+
+  let url: URL;
+  try {
+    url = new URL(href, handoff.origin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== handoff.origin) return null;
+
+  const [first, second, third, ...rest] = url.pathname
+    .split("/")
+    .filter(Boolean);
+  const isAppRoute = !!first && SHOPSTR_APP_ROUTES.has(first);
+  const isShopPage =
+    first === "shop" &&
+    !!handoff.shopSlug &&
+    second === handoff.shopSlug &&
+    !!third &&
+    rest.length === 0 &&
+    SHOPSTR_SHOP_PAGES.has(third);
+  if (!isAppRoute && !isShopPage) return null;
+
+  if (
+    isAppRoute &&
+    SELLER_SCOPED_ROUTES.has(first) &&
+    isStorefrontSellerPubkey(handoff.sellerPubkey)
+  ) {
+    url.searchParams.set(STOREFRONT_SELLER_PARAM, handoff.sellerPubkey);
+  }
+  return url.toString();
+}
+
 function sanitizeSection(section: StorefrontSection): StorefrontSection {
   if (!section.ctaLink) return section;
 
