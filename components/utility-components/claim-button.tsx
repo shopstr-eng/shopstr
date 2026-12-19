@@ -519,6 +519,9 @@ export default function ClaimButton({
         const freshProofs = await wallet!.receive(proofs, {
           privkey: cashuPrivkey,
         });
+        // Store the fresh proofs before anything that can wait on the user
+        // (the signer prompt): the old proofs are already spent at the mint.
+        storage.setJson(STORAGE_KEYS.TOKENS, [...tokens, ...freshProofs]);
         await publishProofEvent(
           nostr!,
           signer!,
@@ -527,7 +530,6 @@ export default function ClaimButton({
           "in",
           tokenAmount.toString()
         );
-        storage.setJson(STORAGE_KEYS.TOKENS, [...tokens, ...freshProofs]);
         if (!mints.includes(tokenMint)) {
           const updatedMints = [...mints, tokenMint];
           storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
@@ -559,7 +561,8 @@ export default function ClaimButton({
         return;
       }
 
-      // Non-P2PK path: plain proofs are immediately spendable; store directly.
+      // Non-P2PK path: the sender still knows these proofs' secrets and could
+      // spend them again, so they are swapped at the mint before storage.
       const proofsStates = await wallet?.checkProofsStates(proofs);
       const spentYs = proofsStates
         ? new Set(
@@ -577,16 +580,18 @@ export default function ClaimButton({
           setIsRedeeming(false);
           return;
         }
+        const freshProofs = await wallet!.receive(proofs);
+        // Store before publishing, as above: the swap already spent the old
+        // proofs, so the fresh ones must not depend on the signer prompt.
+        storage.setJson(STORAGE_KEYS.TOKENS, [...tokens, ...freshProofs]);
         await publishProofEvent(
           nostr!,
           signer!,
           tokenMint,
-          uniqueProofs,
+          freshProofs,
           "in",
           tokenAmount.toString()
         );
-        const tokenArray = [...tokens, ...uniqueProofs];
-        storage.setJson(STORAGE_KEYS.TOKENS, tokenArray);
         if (!mints.includes(tokenMint)) {
           const updatedMints = [...mints, tokenMint];
           storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
