@@ -42,13 +42,13 @@ function normalizeRelativeShopPath(value: string, shopSlug: string): string {
     .map(safeSegment)
     .filter((segment) => segment && segment !== "." && segment !== "..");
 
-  // Page links already saved in a shop profile can include this path more than once.
+  // Saved page links can include repeated prefixes with earlier shop names.
   let pageStart = 0;
   while (
     shopSlug &&
     pathPart.startsWith("/") &&
     segments[pageStart] === "shop" &&
-    segments[pageStart + 1] === shopSlug
+    pageStart + 1 < segments.length
   ) {
     pageStart += 2;
   }

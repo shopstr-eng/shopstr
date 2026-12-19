@@ -46,6 +46,41 @@ describe("storefront link sanitization", () => {
     expect(sanitizeStorefrontConfigLinks(saved)).toEqual(saved);
   });
 
+  it("updates saved page links across shop renames without changing custom links", () => {
+    const page = {
+      label: "About",
+      href: "about?from=menu#story",
+      isPage: true,
+    };
+    const custom = { label: "Other shop", href: "/shop/coffee/about" };
+    const saved = sanitizeStorefrontConfigLinks({
+      shopSlug: "coffee",
+      navLinks: [page, custom],
+      footer: { navLinks: [page] },
+    });
+    const renamed = sanitizeStorefrontConfigLinks({
+      ...saved,
+      shopSlug: "beans",
+    });
+    const updated = { ...page, href: "/shop/beans/about?from=menu#story" };
+    expect(renamed.navLinks).toEqual([updated, custom]);
+    expect(renamed.footer?.navLinks).toEqual([updated]);
+    expect(sanitizeStorefrontConfigLinks(renamed)).toEqual(renamed);
+  });
+
+  it("repairs already repeated paths from earlier shop names on rename", () => {
+    expect(
+      sanitizeStorefrontNavHref(
+        {
+          label: "About",
+          href: "/shop/beans/shop/coffee/shop/coffee/about",
+          isPage: true,
+        },
+        "roastery"
+      )
+    ).toBe("/shop/roastery/about");
+  });
+
   it("repairs page links with repeated shop paths from earlier saves", () => {
     expect(
       sanitizeStorefrontNavHref(
