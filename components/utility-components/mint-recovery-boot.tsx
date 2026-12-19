@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef } from "react";
+import { useContext, useEffect } from "react";
 import {
   Mint as CashuMint,
   Wallet as CashuWallet,
@@ -17,37 +17,36 @@ import {
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
 
+const RECOVERY_POLL_INTERVAL_MS = 60_000;
+
 /**
- * Mounted once near the root of the app. On first signer/nostr availability,
- * walks any durable pending mint quotes (left behind by a tab close, network
- * blip, or mint outage during the claim step) and finishes the claim,
- * publishing the recovered proofs back to the user's nostr wallet event.
+ * Mounted once near the root of the app. On signer/nostr availability,
+ * window focus/visibility, and a periodic interval, walks any durable pending
+ * mint quotes (left behind by a tab close, network blip, or abandoned
+ * checkout) and finishes the claim, publishing the recovered proofs back to
+ * the user's nostr wallet event.
  *
- * Idempotent: a single in-flight guard prevents concurrent recovery passes,
- * and the recovery driver itself is safe to invoke when there is nothing
- * pending.
+ * Idempotent: `recoverPendingMintQuotes` shares a single in-flight pass so
+ * concurrent triggers never claim a quote twice.
  */
 export function MintRecoveryBoot(): null {
   const { signer, isAuthStateResolved, isLoggedIn } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
-  const ranOnceRef = useRef(false);
 
   useEffect(() => {
-    if (ranOnceRef.current) return;
     if (!isAuthStateResolved || !isLoggedIn) return;
     if (!signer || !nostr) return;
     if (typeof window === "undefined") return;
 
-    // Cheap pre-check before doing any wallet construction work.
-    const pending = getPendingMintQuotes();
-    if (pending.length === 0) {
-      ranOnceRef.current = true;
-      return;
-    }
+    const runRecovery = async () => {
+      // Cheap pre-check before doing any wallet construction work.
+      const pending = getPendingMintQuotes().filter(
+        (q) => q.status === "awaiting_payment" || q.status === "paid_unclaimed"
+      );
+      if (pending.length === 0) {
+        return;
+      }
 
-    ranOnceRef.current = true;
-
-    (async () => {
       try {
         const result = await recoverPendingMintQuotes({
           buildWallet: async (mintUrl: string) => {
@@ -117,7 +116,30 @@ export function MintRecoveryBoot(): null {
       } catch (err) {
         console.warn("[mint-recovery] boot pass failed:", err);
       }
-    })();
+    };
+
+    void runRecovery();
+
+    const handleFocus = () => {
+      void runRecovery();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void runRecovery();
+      }
+    };
+
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    const intervalId = setInterval(() => {
+      void runRecovery();
+    }, RECOVERY_POLL_INTERVAL_MS);
+
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      clearInterval(intervalId);
+    };
   }, [signer, nostr, isAuthStateResolved, isLoggedIn]);
 
   return null;
