@@ -548,7 +548,26 @@ describe("cart pickup locations", () => {
     }
   );
 
-  it("allows payment for pickup listings without configured locations", () => {
+  it("preselects the only pickup location and enables payment", () => {
+    renderCartInvoiceCard([
+      makeCartProduct({
+        title: "Coffee",
+        shippingType: "Pickup",
+        pickupLocations: ["Market"],
+      }),
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Online order/ }));
+
+    expect(
+      screen.getByRole("combobox", { name: /Coffee - Pickup Location/ })
+    ).toHaveValue("Market");
+    expect(
+      screen.getByRole("button", { name: /Pay with Lightning/ })
+    ).toBeEnabled();
+  });
+
+  it("explains how to coordinate pickup when no locations are configured", () => {
     renderCartInvoiceCard([makeCartProduct({ shippingType: "Pickup" })]);
 
     fireEvent.click(screen.getByRole("button", { name: /^Online order/ }));
@@ -556,6 +575,11 @@ describe("cart pickup locations", () => {
     expect(
       screen.queryByRole("combobox", { name: /Pickup Location/ })
     ).toBeNull();
+    expect(
+      screen.getByText(
+        /coordinate pickup details with the seller after payment/i
+      )
+    ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /Pay with Lightning/ })
     ).toBeEnabled();
@@ -674,7 +698,7 @@ describe("cart pickup locations", () => {
           id: "flexible",
           title: "Tea",
           shippingType: "Free/Pickup",
-          pickupLocations: ["Market"],
+          pickupLocations: ["Market", "Warehouse"],
         }),
       ]);
 
@@ -1617,9 +1641,9 @@ describe("sendTokens — per-product loop", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Mixed delivery/ }));
     fireEvent.click(screen.getByRole("button", { name: /^Pickup/ }));
-    fireEvent.change(screen.getByLabelText(/Coffee Beans - Pickup Location/i), {
-      target: { value: "Warehouse Counter" },
-    });
+    expect(
+      screen.getByLabelText(/Coffee Beans - Pickup Location/i)
+    ).toHaveValue("Warehouse Counter");
     fillShippingForm({
       Name: "Grace Hopper",
       Address: "456 Oak Ave",

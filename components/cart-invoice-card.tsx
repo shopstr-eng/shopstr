@@ -454,7 +454,7 @@ export default function CartInvoiceCard({
     };
   }, []);
 
-  const productsWithPickupLocations = useMemo(() => {
+  const pickupProducts = useMemo(() => {
     if (!formType) return [];
     const ships = getCartShippingPredicate({
       formType,
@@ -465,8 +465,7 @@ export default function CartInvoiceCard({
       const shippingType = shippingTypes[product.id];
       return (
         (shippingType === "Pickup" || shippingType === "Free/Pickup") &&
-        !ships(shippingType) &&
-        product.pickupLocations?.length
+        !ships(shippingType)
       );
     });
   }, [
@@ -477,10 +476,20 @@ export default function CartInvoiceCard({
     shippingTypes,
   ]);
 
+  const productsWithPickupLocations = pickupProducts.filter(
+    (product) => product.pickupLocations?.length
+  );
+  const productsWithoutPickupLocations = pickupProducts.filter(
+    (product) => !product.pickupLocations?.length
+  );
   const selectedPickupLocations: Record<string, string> = {};
   for (const product of productsWithPickupLocations) {
-    const location = watchedValues[`pickupLocation_${product.id}`];
-    if (product.pickupLocations?.includes(location)) {
+    const locations = product.pickupLocations;
+    const location =
+      locations?.length === 1
+        ? locations[0]
+        : watchedValues[`pickupLocation_${product.id}`];
+    if (locations?.includes(location)) {
       selectedPickupLocations[product.id] = location;
     }
   }
@@ -2544,6 +2553,7 @@ export default function CartInvoiceCard({
                 key={product.id}
                 name={`pickupLocation_${product.id}`}
                 control={formControl}
+                defaultValue={selectedPickupLocations[product.id] ?? ""}
                 rules={{
                   validate: (value) =>
                     product.pickupLocations?.includes(value) ||
@@ -2557,6 +2567,9 @@ export default function CartInvoiceCard({
                     variant="bordered"
                     label={`${product.title} - Pickup Location`}
                     placeholder="Select pickup location"
+                    disallowEmptySelection={
+                      product.pickupLocations?.length === 1
+                    }
                     isRequired
                     isInvalid={!!error}
                     errorMessage={error?.message}
@@ -2573,6 +2586,22 @@ export default function CartInvoiceCard({
             ))}
           </div>
         )}
+
+        {productsWithoutPickupLocations.map((product) => (
+          <div
+            key={product.id}
+            className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm dark:border-gray-700 dark:bg-gray-800"
+          >
+            <h4 className="mb-2 text-base font-semibold">
+              {product.title} - Pickup Details
+            </h4>
+            <p className="text-gray-600 dark:text-gray-300">
+              This listing supports pickup, but no pickup locations were
+              provided. You can continue and coordinate pickup details with the
+              seller after payment.
+            </p>
+          </div>
+        ))}
 
         {formType !== "contact" && requiredInfo && (
           <Controller
