@@ -102,6 +102,32 @@ export function requireAvailableListing(product: ProductData) {
 }
 
 /**
+ * Stock left for an order: the selected size's stock when a size is chosen,
+ * otherwise the listing quantity. Undefined means unlimited.
+ */
+export function getAvailableStock(
+  product: Pick<ProductData, "quantity" | "sizeQuantities">,
+  selectedSize?: string
+): number | undefined {
+  return selectedSize
+    ? product.sizeQuantities?.get(selectedSize)
+    : product.quantity;
+}
+
+/**
+ * Units of stock an order line takes. With a bulk tier the quantity counts
+ * bundles, and each bundle holds that tier's number of units.
+ */
+export function getStockUnits(
+  quantity: number,
+  selectedBulkOption?: number
+): number {
+  return selectedBulkOption && selectedBulkOption > 1
+    ? quantity * selectedBulkOption
+    : quantity;
+}
+
+/**
  * Normalizes a raw selectedBulkOption value coming from an API request body.
  * Returns undefined for "no bulk tier" sentinels (empty, 1). Throws
  * PricingValidationError for malformed values.
@@ -225,6 +251,15 @@ export function computeListingPricing(
   }
 
   const { unitPrice, currency } = unitPricing;
+
+  // A Buy Now order is one bundle, which needs its units in stock.
+  const availableStock = getAvailableStock(product, unitPricing.selectedSize);
+  if (
+    availableStock !== undefined &&
+    getStockUnits(1, unitPricing.selectedBulkOption) > availableStock
+  ) {
+    throw new PricingValidationError("Insufficient stock for this bundle");
+  }
 
   const discountPercentage = input.discountPercentage ?? 0;
   if (
