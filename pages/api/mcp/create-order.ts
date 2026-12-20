@@ -41,10 +41,13 @@ import {
   resolveLatestListing,
 } from "@/utils/payments/listing-resolution";
 import {
+  getMissingListingSelection,
   getStockUnits,
   PricingValidationError,
   requireAvailableListing,
+  requiresShippingAddress,
 } from "@/utils/payments/listing-pricing";
+import { hasValidShippingPostcode } from "@/utils/payments/shipping-postcode";
 import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
@@ -79,6 +82,25 @@ function generateOrderId(): string {
 }
 
 type PaymentMethod = "lightning" | "cashu";
+
+function hasShippingAddress(address: CreateOrderInput["shippingAddress"]) {
+  if (!address) return false;
+  const {
+    name,
+    address: street,
+    city,
+    stateProvince,
+    country,
+    postalCode,
+  } = address;
+  return (
+    [name, street, city, stateProvince, country].every(
+      (value) => typeof value === "string" && value.trim() !== ""
+    ) &&
+    (postalCode === undefined || typeof postalCode === "string") &&
+    hasValidShippingPostcode(country, postalCode)
+  );
+}
 
 // A seller's settings are split across two events: the user profile (kind 0)
 // holds `p2pk`, the shop profile (kind 30019) holds `paymentMethodDiscounts`.
@@ -379,6 +401,29 @@ async function handleCreateOrder(
         return res.status(400).json({ error: error.message });
       }
       throw error;
+    }
+
+    const missingSelection = getMissingListingSelection(product, {
+      selectedSize,
+      selectedVolume,
+      selectedWeight,
+    });
+    if (missingSelection) {
+      return res.status(400).json({
+        error: missingSelection.message,
+        field: missingSelection.field,
+        availableOptions: missingSelection.availableOptions,
+      });
+    }
+
+    if (
+      requiresShippingAddress(product) &&
+      !hasShippingAddress(shippingAddress)
+    ) {
+      return res.status(400).json({
+        error: "Shipping address is required",
+        field: "shippingAddress",
+      });
     }
 
     const selectedSpecs: Record<string, any> = {};
