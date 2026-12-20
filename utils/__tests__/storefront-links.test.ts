@@ -27,6 +27,86 @@ describe("storefront link sanitization", () => {
     ).toBe("/shop/securityshop/orders");
   });
 
+  it("keeps page nav links usable after saving and resaving", () => {
+    const link = {
+      label: "About",
+      href: "about?from=menu#story",
+      isPage: true,
+    };
+    const saved = sanitizeStorefrontConfigLinks({
+      shopSlug: "securityshop",
+      navLinks: [link],
+      footer: { navLinks: [link] },
+    });
+    const expectedHref = "/shop/securityshop/about?from=menu#story";
+    const expectedLink = { ...link, href: expectedHref };
+
+    expect(saved.navLinks).toEqual([expectedLink]);
+    expect(saved.footer?.navLinks).toEqual([expectedLink]);
+    expect(sanitizeStorefrontConfigLinks(saved)).toEqual(saved);
+  });
+
+  it("updates saved page links across shop renames without changing custom links", () => {
+    const page = {
+      label: "About",
+      href: "about?from=menu#story",
+      isPage: true,
+    };
+    const custom = { label: "Other shop", href: "/shop/coffee/about" };
+    const saved = sanitizeStorefrontConfigLinks({
+      shopSlug: "coffee",
+      navLinks: [page, custom],
+      footer: { navLinks: [page] },
+    });
+    const renamed = sanitizeStorefrontConfigLinks({
+      ...saved,
+      shopSlug: "beans",
+    });
+    const updated = { ...page, href: "/shop/beans/about?from=menu#story" };
+    expect(renamed.navLinks).toEqual([updated, custom]);
+    expect(renamed.footer?.navLinks).toEqual([updated]);
+    expect(sanitizeStorefrontConfigLinks(renamed)).toEqual(renamed);
+  });
+
+  it("repairs already repeated paths from earlier shop names on rename", () => {
+    expect(
+      sanitizeStorefrontNavHref(
+        {
+          label: "About",
+          href: "/shop/beans/shop/coffee/shop/coffee/about",
+          isPage: true,
+        },
+        "roastery"
+      )
+    ).toBe("/shop/roastery/about");
+  });
+
+  it("repairs page links with repeated shop paths from earlier saves", () => {
+    expect(
+      sanitizeStorefrontNavHref(
+        {
+          label: "About",
+          href: "/shop/securityshop/shop/securityshop/shop/securityshop/about?from=menu#story",
+          isPage: true,
+        },
+        "securityshop"
+      )
+    ).toBe("/shop/securityshop/about?from=menu#story");
+  });
+
+  it("keeps the query and fragment on a saved link to the shop homepage", () => {
+    expect(
+      sanitizeStorefrontNavHref(
+        {
+          label: "Shop",
+          href: "/shop/securityshop?from=menu#products",
+          isPage: true,
+        },
+        "securityshop"
+      )
+    ).toBe("/shop/securityshop?from=menu#products");
+  });
+
   it("falls back when custom nav links use blocked schemes", () => {
     expect(
       sanitizeStorefrontNavHref(
