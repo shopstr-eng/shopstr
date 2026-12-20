@@ -44,6 +44,8 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 
+import { invalidShippingEstimate, shippingEta } from "@/utils/shipping-eta";
+
 const ChatPanel = ({
   handleGoBack,
   handleSendMessage,
@@ -233,9 +235,8 @@ const ChatPanel = ({
       );
 
       // Convert delivery days to future unix timestamp
-      const daysToAdd = parseInt(data["Delivery Time"]!);
-      const currentTimestamp = Math.floor(Date.now() / 1000); // Current unix timestamp in seconds
-      const futureTimestamp = currentTimestamp + daysToAdd * 24 * 60 * 60; // Add days in seconds
+      const futureTimestamp = shippingEta(data["Delivery Time"], "days");
+      if (futureTimestamp === null) throw new Error(invalidShippingEstimate);
 
       // Create a human-readable date format
       const humanReadableDate = new Date(
@@ -425,6 +426,9 @@ const ChatPanel = ({
                     control={shippingControl}
                     rules={{
                       required: "Expected delivery time is required.",
+                      validate: (value) =>
+                        shippingEta(value, "days") !== null ||
+                        invalidShippingEstimate,
                     }}
                     render={({
                       field: { onChange, onBlur, value },

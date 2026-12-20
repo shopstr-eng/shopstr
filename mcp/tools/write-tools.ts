@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { invalidShippingEstimate, shippingEta } from "@/utils/shipping-eta";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   McpNostrSigner,
@@ -15,6 +16,9 @@ import {
   cacheEvent,
   fetchProductByIdFromDb,
   getDbPool,
+  fetchProductByDTagAndPubkey,
+  fetchCachedEvents,
+  fetchShopProfileByPubkeyFromDb,
 } from "@/utils/db/db-service";
 import { v4 as uuidv4 } from "uuid";
 import { registerTool } from "./register-tool";
@@ -243,6 +247,20 @@ async function publishOrQueue(
   return { relayDelivered, queuedForRetry };
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A profile event's content, or an empty object when there is none to read. */
+function parseProfileContent(event?: NostrEvent | null): Record<string, any> {
+  try {
+    const content = JSON.parse(event?.content || "{}");
+    return isPlainObject(content) ? content : {};
+  } catch {
+    return {};
+  }
+}
+
 export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
   const baseUrl = `http://localhost:${process.env.PORT || 5000}`;
   const context = { apiKeyId: apiKey.id, pubkey: apiKey.pubkey };
@@ -255,7 +273,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "set_user_profile",
-    "Create or update your Nostr user profile (kind 0). Sets metadata like name, about, picture, lightning address, etc.",
+    "Create or update your Nostr user profile (kind 0). Sets metadata like name, about, picture, lightning address, etc. Fields you leave out keep their current value.",
     {
       name: z.string().optional().describe("Display name"),
       display_name: z.string().optional().describe("Full display name"),
@@ -289,24 +307,32 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
-        const content: Record<string, any> = {};
-        if (params.name) content.name = params.name;
-        if (params.display_name) content.display_name = params.display_name;
-        if (params.about) content.about = params.about;
-        if (params.picture) content.picture = params.picture;
-        if (params.banner) content.banner = params.banner;
-        if (params.lud16) content.lud16 = params.lud16;
-        if (params.nip05) content.nip05 = params.nip05;
-        if (params.website) content.website = params.website;
-        if (params.fiat_options) content.fiat_options = params.fiat_options;
-        if (params.payment_preference)
+        // The new event replaces the old one, so start from the current profile.
+        const [existing] = await fetchCachedEvents(
+          0,
+          { pubkey: signer.getPubKey(), limit: 1 },
+          { rethrow: true }
+        );
+        const content = parseProfileContent(existing);
+        if (params.name !== undefined) content.name = params.name;
+        if (params.display_name !== undefined)
+          content.display_name = params.display_name;
+        if (params.about !== undefined) content.about = params.about;
+        if (params.picture !== undefined) content.picture = params.picture;
+        if (params.banner !== undefined) content.banner = params.banner;
+        if (params.lud16 !== undefined) content.lud16 = params.lud16;
+        if (params.nip05 !== undefined) content.nip05 = params.nip05;
+        if (params.website !== undefined) content.website = params.website;
+        if (params.fiat_options !== undefined)
+          content.fiat_options = params.fiat_options;
+        if (params.payment_preference !== undefined)
           content.payment_preference = params.payment_preference;
 
         const eventTemplate: EventTemplate = {
           created_at: Math.floor(Date.now() / 1000),
           content: JSON.stringify(content),
           kind: 0,
-          tags: [],
+          tags: existing?.tags ?? [],
         };
 
         const { event: signedEvent, delivery } =
@@ -332,7 +358,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "set_shop_profile",
-    "Create or update your shop profile (kind 30019). Sets shop metadata like name, about, picture, banner, settings, and storefront configuration.",
+    "Create or update your shop profile (kind 30019). Sets shop metadata like name, about, picture, banner, settings, and storefront configuration. Fields you leave out keep their current value.",
     {
       name: z.string().optional().describe("Shop name"),
       about: z.string().optional().describe("Shop description"),
@@ -596,47 +622,64 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
       try {
         const pubkey = signer.getPubKey();
-        const content: Record<string, any> = {};
-        if (params.name) content.name = params.name;
-        if (params.about) content.about = params.about;
-        if (params.merchants) content.merchants = params.merchants;
-        if (params.paymentMethodDiscounts)
+        // The new event replaces the old one, so start from the current profile.
+        const existing = parseProfileContent(
+          await fetchShopProfileByPubkeyFromDb(pubkey, { rethrow: true })
+        );
+        const content: Record<string, any> = { ...existing };
+        if (params.name !== undefined) content.name = params.name;
+        if (params.about !== undefined) content.about = params.about;
+        if (params.merchants !== undefined)
+          content.merchants = params.merchants;
+        if (params.paymentMethodDiscounts !== undefined)
           content.paymentMethodDiscounts = params.paymentMethodDiscounts;
         const ui: Record<string, any> = {};
-        if (params.picture) ui.picture = params.picture;
-        if (params.banner) ui.banner = params.banner;
-        if (params.theme) ui.theme = params.theme;
+        if (params.picture !== undefined) ui.picture = params.picture;
+        if (params.banner !== undefined) ui.banner = params.banner;
+        if (params.theme !== undefined) ui.theme = params.theme;
         if (params.darkMode !== undefined) ui.darkMode = params.darkMode;
-        if (Object.keys(ui).length > 0) content.ui = ui;
-        if (params.freeShippingThreshold)
+        if (Object.keys(ui).length > 0) {
+          content.ui = {
+            ...(isPlainObject(existing.ui) ? existing.ui : {}),
+            ...ui,
+          };
+        }
+        if (params.freeShippingThreshold !== undefined)
           content.freeShippingThreshold = params.freeShippingThreshold;
-        if (params.freeShippingCurrency)
+        if (params.freeShippingCurrency !== undefined)
           content.freeShippingCurrency = params.freeShippingCurrency;
 
         const storefront: Record<string, any> = {};
-        if (params.storefrontColorScheme)
+        if (params.storefrontColorScheme !== undefined)
           storefront.colorScheme = params.storefrontColorScheme;
-        if (params.storefrontProductLayout)
+        if (params.storefrontProductLayout !== undefined)
           storefront.productLayout = params.storefrontProductLayout;
-        if (params.storefrontLandingPageStyle)
+        if (params.storefrontLandingPageStyle !== undefined)
           storefront.landingPageStyle = params.storefrontLandingPageStyle;
-        if (params.shopSlug) storefront.shopSlug = params.shopSlug;
-        if (params.storefrontFontHeading)
+        if (params.shopSlug !== undefined)
+          storefront.shopSlug = params.shopSlug;
+        if (params.storefrontFontHeading !== undefined)
           storefront.fontHeading = params.storefrontFontHeading;
-        if (params.storefrontFontBody)
+        if (params.storefrontFontBody !== undefined)
           storefront.fontBody = params.storefrontFontBody;
-        if (params.storefrontSections)
+        if (params.storefrontSections !== undefined)
           storefront.sections = params.storefrontSections;
-        if (params.storefrontPages) storefront.pages = params.storefrontPages;
-        if (params.storefrontFooter)
+        if (params.storefrontPages !== undefined)
+          storefront.pages = params.storefrontPages;
+        if (params.storefrontFooter !== undefined)
           storefront.footer = params.storefrontFooter;
-        if (params.storefrontNavLinks)
+        if (params.storefrontNavLinks !== undefined)
           storefront.navLinks = params.storefrontNavLinks;
         if (params.showCommunityPage !== undefined)
           storefront.showCommunityPage = params.showCommunityPage;
         if (params.showWalletPage !== undefined)
           storefront.showWalletPage = params.showWalletPage;
-        if (Object.keys(storefront).length > 0) content.storefront = storefront;
+        if (Object.keys(storefront).length > 0) {
+          content.storefront = {
+            ...(isPlainObject(existing.storefront) ? existing.storefront : {}),
+            ...storefront,
+          };
+        }
 
         const eventTemplate: EventTemplate = {
           created_at: Math.floor(Date.now() / 1000),
@@ -1080,7 +1123,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
   reg(
     "update_product_listing",
-    "Update an existing product listing by publishing a new event with the same d-tag. All fields are optional — only provided fields will be included.",
+    "Update an existing product listing by publishing a new event with the same d-tag. All fields are optional — fields you leave out keep their current value.",
     {
       dTag: z.string().describe("The d-tag of the listing to update"),
       title: z.string().optional().describe("Updated product title"),
@@ -1155,6 +1198,23 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (badExpiration) return badExpiration;
 
       try {
+        // The new event replaces the old one, so anything not carried over
+        // from the current listing is lost.
+        const existing = await fetchProductByDTagAndPubkey(
+          params.dTag,
+          signer.getPubKey(),
+          { rethrow: true }
+        );
+        if (!existing) {
+          return errorResponse(
+            "Listing not found",
+            `No listing with d-tag "${params.dTag}" for this account`,
+            startTime
+          );
+        }
+        const oldPrice = existing.tags.find((tag) => tag[0] === "price");
+        const oldShipping = existing.tags.find((tag) => tag[0] === "shipping");
+
         const tags: string[][] = [["d", params.dTag]];
 
         if (params.title) {
@@ -1164,18 +1224,24 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.description) {
           tags.push(["summary", params.description]);
         }
-        if (params.price && params.currency) {
-          tags.push(["price", params.price, params.currency]);
+        const price = params.price || oldPrice?.[1];
+        const currency = params.currency || oldPrice?.[2];
+        if ((params.price || params.currency) && price && currency) {
+          tags.push(["price", price, currency]);
         }
         if (params.location) {
           tags.push(["location", params.location]);
         }
-        if (params.shippingOption) {
+        const shippingOption = params.shippingOption || oldShipping?.[1];
+        if ((params.shippingOption || params.shippingCost) && shippingOption) {
+          // an old cost only carries over while the shipping type is the same
+          const oldCost =
+            shippingOption === oldShipping?.[1] ? oldShipping?.[2] : undefined;
           tags.push([
             "shipping",
-            params.shippingOption,
-            params.shippingCost || "0",
-            params.currency || "",
+            shippingOption,
+            params.shippingCost || oldCost || "0",
+            params.currency || oldShipping?.[3] || "",
           ]);
         }
         if (params.images) {
@@ -1264,11 +1330,29 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         const created_at = Math.floor(Date.now() / 1000);
         tags.push(["published_at", String(created_at)]);
 
+        const replaced = new Set(tags.map((tag) => tag[0]));
+        // an empty list clears the field, so it replaces the old tags too
+        const lists: [unknown, string][] = [
+          [params.images, "image"],
+          [params.categories, "t"],
+          [params.sizes, "size"],
+          [params.volumes, "volume"],
+          [params.bulk, "bulk"],
+          [params.pickupLocations, "pickup_location"],
+          [params.weights, "weight"],
+          [params.requiredCustomerInfo, "required_customer_info"],
+          [params.subscriptionFrequencies, "subscription_frequency"],
+        ];
+        for (const [value, name] of lists) {
+          if (value) replaced.add(name);
+        }
+        tags.push(...existing.tags.filter((tag) => !replaced.has(tag[0]!)));
+
         const eventTemplate: EventTemplate = {
           created_at,
           kind: 30402,
           tags,
-          content: params.description || "",
+          content: params.description || existing.content,
         };
 
         const { event: signedEvent, delivery } =
@@ -1802,6 +1886,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .describe("Shipping carrier name (e.g. 'USPS', 'FedEx', 'UPS', 'DHL')"),
       deliveryDays: z
         .number()
+        .nonnegative()
         .describe("Estimated number of days until delivery"),
       productAddress: z
         .string()
@@ -1821,6 +1906,18 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       try {
         const { getMcpOrder, updateMcpOrderStatus } =
           await import("@/mcp/tools/purchase-tools");
+        const etaTimestamp = shippingEta(
+          params.deliveryDays,
+          "days",
+          startTime
+        );
+        if (etaTimestamp === null) {
+          return errorResponse(
+            "Invalid delivery estimate",
+            invalidShippingEstimate,
+            startTime
+          );
+        }
         const order = await getMcpOrder(params.orderId);
 
         if (!order) {
@@ -1847,8 +1944,6 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           defaultRelays.length > 0 ? defaultRelays[0]! : "wss://relay.damus.io";
 
         const currentTimestamp = Math.floor(Date.now() / 1000);
-        const etaTimestamp =
-          currentTimestamp + params.deliveryDays * 24 * 60 * 60;
         const humanReadableDate = new Date(
           etaTimestamp * 1000
         ).toLocaleDateString("en-US", {
@@ -2308,22 +2403,36 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (apiKey.permissions !== "full_access") return permissionError();
 
       try {
-        const { getDbPool } = await import("@/utils/db/db-service");
-        const pool = getDbPool();
-        let client;
-        try {
-          client = await pool.connect();
-          await client.query(
-            `UPDATE message_events SET is_read = TRUE WHERE id = ANY($1)`,
-            [params.messageIds]
-          );
-        } finally {
-          if (client) client.release();
+        let updatedCount = 0;
+        if (params.messageIds.length > 0) {
+          const { getDbPool } = await import("@/utils/db/db-service");
+          const pool = getDbPool();
+          let client;
+          try {
+            client = await pool.connect();
+            const result = await client.query(
+              `UPDATE message_events
+               SET is_read = TRUE
+               WHERE id = ANY($1)
+                 AND (
+                   pubkey = $2
+                   OR EXISTS (
+                     SELECT 1
+                     FROM jsonb_array_elements(tags) elem
+                     WHERE elem->>0 = 'p' AND elem->>1 = $2
+                   )
+                 )`,
+              [params.messageIds, apiKey.pubkey]
+            );
+            updatedCount = result?.rowCount ?? 0;
+          } finally {
+            if (client) client.release();
+          }
         }
 
         return successResponse(
           {
-            markedRead: params.messageIds.length,
+            markedRead: updatedCount,
             messageIds: params.messageIds,
           },
           startTime

@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import type { Proof, Wallet as CashuWallet } from "@cashu/cashu-ts";
 import {
   getPendingMintQuotes,
   markMintQuoteClaimed,
@@ -245,5 +246,47 @@ describe("recoverPendingMintQuotes", () => {
       stillPending: 0,
       abandoned: 0,
     });
+  });
+
+  it("deduplicates concurrent recovery passes so quotes are not claimed twice", async () => {
+    recordPendingMintQuote({
+      quoteId: "q-concurrent",
+      mintUrl: "https://m",
+      amount: 100,
+      invoice: "i",
+      status: "paid_unclaimed",
+    });
+
+    let resolveMint!: (proofs: Proof[]) => void;
+    const mintPromise = new Promise<Proof[]>((resolve) => {
+      resolveMint = resolve;
+    });
+
+    const wallet = {
+      checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state: "PAID" }),
+      mintProofsBolt11: jest.fn().mockReturnValue(mintPromise),
+    } as unknown as CashuWallet;
+    const buildWallet = jest.fn().mockResolvedValue(wallet);
+    const onProofsClaimed = jest.fn().mockResolvedValue(undefined);
+
+    const first = recoverPendingMintQuotes({ buildWallet, onProofsClaimed });
+    const second = recoverPendingMintQuotes({ buildWallet, onProofsClaimed });
+
+    resolveMint([
+      {
+        id: "k",
+        amount: 100,
+        secret: "s-conc",
+        C: "c-conc",
+      } as unknown as Proof,
+    ]);
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult).toEqual(secondResult);
+    expect(firstResult.recovered).toBe(1);
+    expect(buildWallet).toHaveBeenCalledTimes(1);
+    expect(wallet.mintProofsBolt11).toHaveBeenCalledTimes(1);
+    expect(onProofsClaimed).toHaveBeenCalledTimes(1);
+    expect(getPendingMintQuotes()).toHaveLength(0);
   });
 });

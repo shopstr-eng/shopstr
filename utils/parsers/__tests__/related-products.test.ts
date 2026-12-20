@@ -149,6 +149,20 @@ describe("getRelatedProducts", () => {
     ).toEqual(["v2"]);
   });
 
+  it("does not recommend an older public revision of a hidden listing", () => {
+    const publicRevision = makeProduct({ id: "z", d: "ring" });
+    const hiddenRevision = makeProduct({
+      id: "a",
+      d: "ring",
+      visibility: "hidden",
+    });
+    expect(
+      getRelatedProducts(current, [publicRevision, hiddenRevision], {
+        nowSeconds: NOW,
+      })
+    ).toEqual([]);
+  });
+
   it("respects the limit and breaks ties by recency", () => {
     const candidates = [1, 2, 3, 4].map((n) =>
       makeProduct({

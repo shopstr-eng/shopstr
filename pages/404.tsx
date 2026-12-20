@@ -7,6 +7,14 @@ import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 export default function Custom404() {
   const router = useRouter();
 
+  const handleGoBack = () => {
+    if (typeof window !== "undefined" && window.history.length > 1) {
+      router.back();
+    } else {
+      router.push("/marketplace");
+    }
+  };
+
   return (
     <div className="bg-light-bg dark:bg-dark-bg flex min-h-screen flex-col items-center justify-center px-4">
       <div className="mb-8 text-center">
@@ -22,7 +30,7 @@ export default function Custom404() {
         <div className="flex flex-col items-center justify-center space-y-4 sm:flex-row sm:space-y-0 sm:space-x-4">
           <Button
             className={SHOPSTRBUTTONCLASSNAMES}
-            onClick={() => router.back()}
+            onClick={handleGoBack}
             startContent={<ArrowLongLeftIcon className="h-5 w-5" />}
           >
             Go back

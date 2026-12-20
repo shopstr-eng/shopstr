@@ -993,6 +993,41 @@ test("get_company_details excludes hidden products and keeps mixed-currency pric
   );
 });
 
+test("get_company_details puts 'USD' and 'usd' prices in one range", async () => {
+  const response = await handleGetCompanyDetails(
+    { sellerPubkey },
+    context((filters) =>
+      filters.some((filter) => filter.kinds?.includes(30402))
+        ? [
+            productEvent({
+              id: hex("a"),
+              tags: [
+                ["d", "upper"],
+                ["title", "Upper"],
+                ["price", "10", "USD"],
+              ],
+            }),
+            productEvent({
+              id: hex("b"),
+              tags: [
+                ["d", "lower"],
+                ["title", "Lower"],
+                ["price", "25", "usd"],
+              ],
+            }),
+          ]
+        : []
+    )
+  );
+  const { paymentInfo } = JSON.parse(response.content[0].text);
+
+  assert.equal(paymentInfo.priceRanges.length, 1);
+  const { currency, ...range } = paymentInfo.priceRanges[0];
+  assert.equal(currency.toLowerCase(), "usd");
+  assert.deepEqual(range, { min: 10, max: 25, count: 2 });
+  assert.deepEqual(paymentInfo.priceRange, { min: 10, max: 25, currency });
+});
+
 test("get_company_details can return cached profiles when product and review relay fetches degrade", async () => {
   const cache = new MemoryCache(60_000);
   const warmContext = context(sellerFetch, cache);

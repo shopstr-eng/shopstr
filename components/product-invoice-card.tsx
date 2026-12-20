@@ -1,5 +1,12 @@
 import HodlOrderDetails from "@/components/hodl/hodl-order-details";
-import { useCallback, useContext, useState, useEffect, useRef } from "react";
+import {
+  useCallback,
+  useContext,
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 import {
   hasValidShippingPostcode,
@@ -142,6 +149,14 @@ type ListingPriceOnlyResponse = Omit<
   ListingMintQuoteResponse,
   "request" | "quote"
 >;
+
+function normalizeOptionalSelection(value?: string) {
+  return value?.trim() || undefined;
+}
+
+function normalizeBulkSelection(value?: number) {
+  return value && value !== 1 ? value : undefined;
+}
 
 export default function ProductInvoiceCard({
   productData,
@@ -355,7 +370,7 @@ export default function ProductInvoiceCard({
 
   // Extract discount and current price from props
   const appliedDiscount = discountPercentage || 0;
-  const currentPrice =
+  const listingPrice =
     originalPrice !== undefined ? originalPrice : (productData.price ?? 0);
 
   useEffect(() => {
@@ -640,58 +655,83 @@ export default function ProductInvoiceCard({
     }
   };
 
-  const createListingMintQuote =
-    async (): Promise<ListingMintQuoteResponse> => {
-      const response = await fetch("/api/listing/mint-quote", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          productId: productData.id,
-          formType,
-          selectedSize,
-          selectedVolume,
-          selectedWeight,
-          selectedBulkOption,
-          discountCode,
-        }),
-      });
-
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
+  const validateQuoteMatchesSelectedListingOptions = useCallback(
+    (quote: Pick<ListingMintQuoteResponse, "pricing">) => {
+      if (!quote.pricing) {
         throw new Error(
-          typeof payload.error === "string"
-            ? payload.error
-            : "Failed to create listing invoice"
+          "Listing quote did not include validated pricing details"
         );
       }
 
-      const quote = payload as ListingMintQuoteResponse;
-      validateQuoteMatchesSelectedListingOptions(quote);
-      return quote;
-    };
+      const expected = {
+        selectedSize: normalizeOptionalSelection(selectedSize),
+        selectedVolume: normalizeOptionalSelection(selectedVolume),
+        selectedWeight: normalizeOptionalSelection(selectedWeight),
+        selectedBulkOption: normalizeBulkSelection(selectedBulkOption),
+      };
+      const received = {
+        selectedSize: normalizeOptionalSelection(quote.pricing.selectedSize),
+        selectedVolume: normalizeOptionalSelection(
+          quote.pricing.selectedVolume
+        ),
+        selectedWeight: normalizeOptionalSelection(
+          quote.pricing.selectedWeight
+        ),
+        selectedBulkOption: normalizeBulkSelection(
+          quote.pricing.selectedBulkOption
+        ),
+      };
 
-  /**
-   * Server-side repricing without creating a mint quote. Used by the Cashu
-   * path, which spends from the buyer's wallet directly and therefore needs
-   * the validated amount but no bolt11 invoice.
-   */
-  const requestListingPriceQuote =
-    async (): Promise<ListingPriceOnlyResponse> => {
+      const matches =
+        expected.selectedSize === received.selectedSize &&
+        expected.selectedVolume === received.selectedVolume &&
+        expected.selectedWeight === received.selectedWeight &&
+        expected.selectedBulkOption === received.selectedBulkOption;
+
+      if (!matches) {
+        throw new Error(
+          "Listing quote did not match the selected listing options. Please try again."
+        );
+      }
+    },
+    [selectedSize, selectedVolume, selectedWeight, selectedBulkOption]
+  );
+
+  const quoteInputs = useMemo(
+    () => ({
+      productId: productData.id,
+      formType,
+      selectedSize,
+      selectedVolume,
+      selectedWeight,
+      selectedBulkOption,
+      discountCode,
+    }),
+    [
+      productData.id,
+      formType,
+      selectedSize,
+      selectedVolume,
+      selectedWeight,
+      selectedBulkOption,
+      discountCode,
+    ]
+  );
+
+  const fetchListingQuote = useCallback(
+    async <T extends ListingPriceOnlyResponse>(
+      priceOnly: boolean,
+      signal?: AbortSignal
+    ): Promise<T> => {
       const response = await fetch("/api/listing/mint-quote", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          productId: productData.id,
-          formType,
-          selectedSize,
-          selectedVolume,
-          selectedWeight,
-          selectedBulkOption,
-          discountCode,
-          priceOnly: true,
+          ...quoteInputs,
+          priceOnly: priceOnly || undefined,
         }),
+        signal,
       });
-
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(
@@ -700,11 +740,73 @@ export default function ProductInvoiceCard({
             : "Failed to verify the listing price"
         );
       }
-
-      const quote = payload as ListingPriceOnlyResponse;
+      const quote = payload as T;
       validateQuoteMatchesSelectedListingOptions(quote);
       return quote;
-    };
+    },
+    [quoteInputs, validateQuoteMatchesSelectedListingOptions]
+  );
+
+  const requiresShippingQuote =
+    formType === "shipping" && (productData.shippingCost ?? 0) > 0;
+  const [shippingPreview, setShippingPreview] = useState<{
+    inputs: typeof quoteInputs;
+    pricing?: ListingPricingResult;
+    error?: string;
+    changed?: boolean;
+  }>();
+  const [shippingQuoteAttempt, setShippingQuoteAttempt] = useState(0);
+  const currentShippingPreview =
+    requiresShippingQuote && shippingPreview?.inputs === quoteInputs
+      ? shippingPreview
+      : undefined;
+  const confirmedShippingPricing = currentShippingPreview?.pricing;
+  const submittingPayment = useRef(false);
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+  const canPay =
+    isFormValid &&
+    !isSubmittingPayment &&
+    (!requiresShippingQuote || !!confirmedShippingPricing);
+
+  useEffect(() => {
+    if (!requiresShippingQuote) return;
+    const controller = new AbortController();
+    void fetchListingQuote(true, controller.signal)
+      .then((quote) => {
+        if (!controller.signal.aborted) {
+          setShippingPreview({ inputs: quoteInputs, pricing: quote.pricing });
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setShippingPreview({
+            inputs: quoteInputs,
+            error:
+              error instanceof Error
+                ? error.message
+                : "Could not check shipping.",
+          });
+        }
+      });
+    return () => controller.abort();
+  }, [
+    requiresShippingQuote,
+    fetchListingQuote,
+    quoteInputs,
+    shippingQuoteAttempt,
+  ]);
+
+  const reviewShippingQuote = (quote: ListingPriceOnlyResponse) => {
+    if (!confirmedShippingPricing) return true;
+    const shown = confirmedShippingPricing;
+    const { pricing } = quote;
+    const changed =
+      shown.shippingCost !== pricing.shippingCost ||
+      shown.currency !== pricing.currency ||
+      shown.total !== pricing.total;
+    setShippingPreview({ inputs: quoteInputs, pricing, changed });
+    return !changed;
+  };
 
   /**
    * Guards automatic payment paths (NWC / Cashu) against paying more than
@@ -731,88 +833,42 @@ export default function ProductInvoiceCard({
     }
   };
 
-  const normalizeOptionalSelection = (value?: string) => {
-    const trimmed = value?.trim();
-    return trimmed ? trimmed : undefined;
-  };
-
-  const normalizeBulkSelection = (value?: number) => {
-    return value && value !== 1 ? value : undefined;
-  };
-
-  const validateQuoteMatchesSelectedListingOptions = (
-    quote: Pick<ListingMintQuoteResponse, "pricing">
-  ) => {
-    if (!quote.pricing) {
-      throw new Error(
-        "Listing quote did not include validated pricing details"
-      );
-    }
-
-    const expected = {
-      selectedSize: normalizeOptionalSelection(selectedSize),
-      selectedVolume: normalizeOptionalSelection(selectedVolume),
-      selectedWeight: normalizeOptionalSelection(selectedWeight),
-      selectedBulkOption: normalizeBulkSelection(selectedBulkOption),
-    };
-    const received = {
-      selectedSize: normalizeOptionalSelection(quote.pricing.selectedSize),
-      selectedVolume: normalizeOptionalSelection(quote.pricing.selectedVolume),
-      selectedWeight: normalizeOptionalSelection(quote.pricing.selectedWeight),
-      selectedBulkOption: normalizeBulkSelection(
-        quote.pricing.selectedBulkOption
-      ),
-    };
-
-    const matches =
-      expected.selectedSize === received.selectedSize &&
-      expected.selectedVolume === received.selectedVolume &&
-      expected.selectedWeight === received.selectedWeight &&
-      expected.selectedBulkOption === received.selectedBulkOption;
-
-    if (!matches) {
-      throw new Error(
-        "Listing quote did not match the selected listing options. Please try again."
-      );
-    }
-  };
-
   const onFormSubmit = async (
     data: { [x: string]: string },
     paymentType?: "lightning" | "cashu" | "nwc" | "hodl"
   ) => {
+    if (
+      submittingPayment.current ||
+      (requiresShippingQuote && !confirmedShippingPricing)
+    )
+      return;
+    submittingPayment.current = true;
+    setIsSubmittingPayment(true);
     try {
-      // Use discounted total instead of original price
-      let price = discountedTotal;
-
+      const currency = displayCurrency;
+      const normalizedCurrency = currency.toLowerCase();
       if (
-        !currencySelection.hasOwnProperty(productData.currency.toUpperCase())
+        !Object.prototype.hasOwnProperty.call(
+          currencySelection,
+          currency.toUpperCase()
+        )
       ) {
-        throw new Error(`${productData.currency} is not a supported currency.`);
-      } else if (
-        currencySelection.hasOwnProperty(productData.currency.toUpperCase()) &&
-        productData.currency.toLowerCase() !== "sats" &&
-        productData.currency.toLowerCase() !== "sat"
-      ) {
+        throw new Error(`${currency} is not a supported currency.`);
+      }
+
+      // The shipping preview confirms the total in the listing currency.
+      // Convert it at payment time so an older exchange rate cannot block checkout.
+      let price = discountedTotal;
+      if (normalizedCurrency !== "sats" && normalizedCurrency !== "sat") {
         try {
-          const currencyData = {
-            amount: price,
-            currency: productData.currency,
-          };
-          const numSats = await getSatoshiValue(currencyData);
+          const numSats = await getSatoshiValue({ amount: price, currency });
           price = Math.round(numSats);
         } catch (err) {
-          // Use console.warn so the Next.js dev overlay doesn't escalate
-          // this. Re-throw so the outer onFormSubmit catch surfaces a
-          // real failure modal — silently proceeding with the original
-          // fiat number would charge the buyer the wrong amount.
           console.warn("Failed to convert price to sats:", err);
           throw new Error(
-            `Could not look up the current ${productData.currency} → sats exchange rate. Please try again in a moment.`
+            `Could not look up the current ${currency} → sats exchange rate. Please try again in a moment.`
           );
         }
-      } else if (productData.currency.toLowerCase() === "btc") {
-        price = price * 100000000;
       }
 
       const invoiceAmount = toCashuMintAmountSats(price);
@@ -876,6 +932,9 @@ export default function ProductInvoiceCard({
           : "Something went wrong while preparing your order. Please try again.";
       setFailureText(message);
       setShowFailureModal(true);
+    } finally {
+      submittingPayment.current = false;
+      setIsSubmittingPayment(false);
     }
   };
 
@@ -960,12 +1019,10 @@ export default function ProductInvoiceCard({
         validatePaymentData(invoiceAmount);
       }
 
-      const {
-        request: pr,
-        quote: hash,
-        amount,
-        mintUrl,
-      } = await createListingMintQuote();
+      const mintQuote =
+        await fetchListingQuote<ListingMintQuoteResponse>(false);
+      if (!reviewShippingQuote(mintQuote)) return;
+      const { request: pr, quote: hash, amount, mintUrl } = mintQuote;
       const serverInvoiceAmount = toCashuMintAmountSats(amount);
       // NWC pays automatically without showing the buyer an invoice, so a
       // silent server-side repricing above the displayed price must abort
@@ -1044,14 +1101,15 @@ export default function ProductInvoiceCard({
         validatePaymentData(invoiceAmount);
       }
 
-      setShowInvoiceCard(true);
-      const {
-        request: pr,
-        quote: hash,
-        amount,
-        mintUrl,
-      } = await createListingMintQuote();
+      const mintQuote =
+        await fetchListingQuote<ListingMintQuoteResponse>(false);
+      if (!reviewShippingQuote(mintQuote)) return;
+      const { request: pr, quote: hash, amount, mintUrl } = mintQuote;
       const serverInvoiceAmount = toCashuMintAmountSats(amount);
+      if (confirmedShippingPricing) {
+        assertServerAmountWithinTolerance(serverInvoiceAmount, invoiceAmount);
+      }
+      setShowInvoiceCard(true);
       updatePendingOrderAmount(serverInvoiceAmount);
       const wallet = new CashuWallet(new CashuMint(mintUrl));
       await wallet.loadMint();
@@ -1162,17 +1220,17 @@ export default function ProductInvoiceCard({
         );
       }
 
-      setShowInvoiceCard(true);
-      setIsHodlCheckout(true);
-      hodlPollRef.current = { cancelled: false };
-
       // register-hodl-order treats amountSats as an untrusted claim: it
       // re-prices the listing from the same selection inputs the mint-quote
       // call uses and rejects a mismatch. Repricing here as well keeps the
       // displayed-price tolerance check that guards against a stale listing.
-      const priceQuote = await requestListingPriceQuote();
+      const priceQuote = await fetchListingQuote(true);
+      if (!reviewShippingQuote(priceQuote)) return;
       const serverAmount = toCashuMintAmountSats(priceQuote.amount);
       assertServerAmountWithinTolerance(serverAmount, displayedAmount);
+      setShowInvoiceCard(true);
+      setIsHodlCheckout(true);
+      hodlPollRef.current = { cancelled: false };
       updatePendingOrderAmount(serverAmount);
 
       hodlCheckoutParams.current = {
@@ -2150,16 +2208,6 @@ export default function ProductInvoiceCard({
     void copyToClipboard(invoice);
   };
 
-  const formattedTotalCost = formatWithCommas(
-    toDisplayAmount(
-      formType === "shipping"
-        ? productData.totalCost
-        : (productData.price ?? 0),
-      productData.currency
-    ),
-    productData.currency
-  );
-
   const handleCashuPayment = async (price: number, data: any) => {
     let cashuPaymentContext:
       | {
@@ -2208,7 +2256,8 @@ export default function ProductInvoiceCard({
       // Cashu spends from the buyer's wallet without a confirmation step, so
       // reprice the listing server-side first and refuse to spend materially
       // more than the buyer was shown.
-      const priceQuote = await requestListingPriceQuote();
+      const priceQuote = await fetchListingQuote(true);
+      if (!reviewShippingQuote(priceQuote)) return;
       const serverAmount = toCashuMintAmountSats(priceQuote.amount);
       assertServerAmountWithinTolerance(serverAmount, price);
       updatePendingOrderAmount(serverAmount);
@@ -2313,17 +2362,28 @@ export default function ProductInvoiceCard({
     }
   };
 
-  // Same discount as the server charges (utils/payments/listing-pricing.ts).
-  const discountAmount = computeDiscountAmount(currentPrice, appliedDiscount);
-
-  const discountedPrice =
-    appliedDiscount > 0 ? currentPrice - discountAmount : currentPrice;
-
-  // Calculate shipping cost based on form type
+  const displayCurrency =
+    confirmedShippingPricing?.currency ?? productData.currency;
+  const currentPrice = confirmedShippingPricing?.unitPrice ?? listingPrice;
+  const discountAmount = confirmedShippingPricing
+    ? confirmedShippingPricing.unitPrice - confirmedShippingPricing.subtotal
+    : computeDiscountAmount(currentPrice, appliedDiscount);
+  const discountedPrice = currentPrice - discountAmount;
   const shippingCostToAdd =
-    formType === "shipping" ? (productData.shippingCost ?? 0) : 0;
-
-  const discountedTotal = discountedPrice + shippingCostToAdd;
+    confirmedShippingPricing?.shippingCost ??
+    (formType === "shipping" ? (productData.shippingCost ?? 0) : 0);
+  const discountedTotal =
+    confirmedShippingPricing?.total ?? discountedPrice + shippingCostToAdd;
+  const showShippingCost =
+    !!confirmedShippingPricing ||
+    (!requiresShippingQuote && shippingCostToAdd > 0);
+  const formattedTotalCost =
+    requiresShippingQuote && !confirmedShippingPricing
+      ? "—"
+      : formatWithCommas(
+          toDisplayAmount(discountedTotal, displayCurrency),
+          displayCurrency
+        );
 
   const renderContactForm = () => {
     if (!formType) return null;
@@ -2701,10 +2761,7 @@ export default function ProductInvoiceCard({
                         <div className="flex justify-between text-sm">
                           <span className="ml-2">Product cost:</span>
                           <span className="text-gray-500 line-through">
-                            {formatWithCommas(
-                              currentPrice,
-                              productData.currency
-                            )}
+                            {formatWithCommas(currentPrice, displayCurrency)}
                           </span>
                         </div>
                         <div className="flex justify-between text-sm text-green-600 dark:text-green-400">
@@ -2717,9 +2774,9 @@ export default function ProductInvoiceCard({
                               toDisplaySavings(
                                 currentPrice,
                                 discountAmount,
-                                productData.currency
+                                displayCurrency
                               ),
-                              productData.currency
+                              displayCurrency
                             )}
                           </span>
                         </div>
@@ -2727,11 +2784,8 @@ export default function ProductInvoiceCard({
                           <span className="ml-2">Discounted price:</span>
                           <span>
                             {formatWithCommas(
-                              toDisplayAmount(
-                                discountedPrice,
-                                productData.currency
-                              ),
-                              productData.currency
+                              toDisplayAmount(discountedPrice, displayCurrency),
+                              displayCurrency
                             )}
                           </span>
                         </div>
@@ -2740,31 +2794,27 @@ export default function ProductInvoiceCard({
                       <div className="flex justify-between text-sm">
                         <span className="ml-2">Product cost:</span>
                         <span>
-                          {formatWithCommas(currentPrice, productData.currency)}
+                          {formatWithCommas(currentPrice, displayCurrency)}
                         </span>
                       </div>
                     )}
-                    {formType === "shipping" &&
-                      productData.shippingCost! > 0 && (
-                        <div className="flex justify-between text-sm">
-                          <span className="ml-2">Shipping cost:</span>
-                          <span>
-                            {formatWithCommas(
-                              productData.shippingCost!,
-                              productData.currency
-                            )}
-                          </span>
-                        </div>
-                      )}
+                    {showShippingCost && (
+                      <div className="flex justify-between text-sm">
+                        <span className="ml-2">Shipping cost:</span>
+                        <span>
+                          {shippingCostToAdd === 0
+                            ? "Free"
+                            : formatWithCommas(
+                                shippingCostToAdd,
+                                displayCurrency
+                              )}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="flex justify-between border-t pt-2 font-semibold">
                     <span>Total:</span>
-                    <span>
-                      {formatWithCommas(
-                        toDisplayAmount(discountedTotal, productData.currency),
-                        productData.currency
-                      )}
-                    </span>
+                    <span>{formattedTotalCost}</span>
                   </div>
                 </div>
               </div>
@@ -2933,7 +2983,7 @@ export default function ProductInvoiceCard({
                       <div className="flex justify-between text-sm">
                         <span className="ml-2">Product cost:</span>
                         <span className="text-gray-500 line-through">
-                          {formatWithCommas(currentPrice, productData.currency)}
+                          {formatWithCommas(currentPrice, displayCurrency)}
                         </span>
                       </div>
                       <div className="flex justify-between text-sm text-green-600 dark:text-green-400">
@@ -2946,9 +2996,9 @@ export default function ProductInvoiceCard({
                             toDisplaySavings(
                               currentPrice,
                               discountAmount,
-                              productData.currency
+                              displayCurrency
                             ),
-                            productData.currency
+                            displayCurrency
                           )}
                         </span>
                       </div>
@@ -2956,11 +3006,8 @@ export default function ProductInvoiceCard({
                         <span className="ml-2">Discounted price:</span>
                         <span>
                           {formatWithCommas(
-                            toDisplayAmount(
-                              discountedPrice,
-                              productData.currency
-                            ),
-                            productData.currency
+                            toDisplayAmount(discountedPrice, displayCurrency),
+                            displayCurrency
                           )}
                         </span>
                       </div>
@@ -2969,30 +3016,27 @@ export default function ProductInvoiceCard({
                     <div className="flex justify-between text-sm">
                       <span className="ml-2">Product cost:</span>
                       <span>
-                        {formatWithCommas(currentPrice, productData.currency)}
+                        {formatWithCommas(currentPrice, displayCurrency)}
                       </span>
                     </div>
                   )}
-                  {formType === "shipping" && productData.shippingCost! > 0 && (
+                  {showShippingCost && (
                     <div className="flex justify-between text-sm">
                       <span className="ml-2">Shipping cost:</span>
                       <span>
-                        {formatWithCommas(
-                          productData.shippingCost!,
-                          productData.currency
-                        )}
+                        {shippingCostToAdd === 0
+                          ? "Free"
+                          : formatWithCommas(
+                              shippingCostToAdd,
+                              displayCurrency
+                            )}
                       </span>
                     </div>
                   )}
                 </div>
                 <div className="flex justify-between border-t pt-2 font-semibold">
                   <span>Total:</span>
-                  <span>
-                    {formatWithCommas(
-                      toDisplayAmount(discountedTotal, productData.currency),
-                      productData.currency
-                    )}
-                  </span>
+                  <span>{formattedTotalCost}</span>
                 </div>
               </div>
             </div>
@@ -3100,11 +3144,34 @@ export default function ProductInvoiceCard({
                     </h3>
                   )}
 
+                  {requiresShippingQuote &&
+                    !confirmedShippingPricing &&
+                    (currentShippingPreview?.error ? (
+                      <div>
+                        <p role="alert">{currentShippingPreview.error}</p>
+                        <Button
+                          onClick={() => {
+                            setShippingPreview(undefined);
+                            setShippingQuoteAttempt((attempt) => attempt + 1);
+                          }}
+                        >
+                          Retry shipping quote
+                        </Button>
+                      </div>
+                    ) : (
+                      <p role="status">Checking shipping…</p>
+                    ))}
+                  {currentShippingPreview?.changed && (
+                    <p role="status">
+                      The price changed. Review the new total before paying.
+                    </p>
+                  )}
+
                   <Button
                     className={`${SHOPSTRBUTTONCLASSNAMES} w-full ${
-                      !isFormValid ? "cursor-not-allowed opacity-50" : ""
+                      !canPay ? "cursor-not-allowed opacity-50" : ""
                     }`}
-                    disabled={!isFormValid}
+                    disabled={!canPay}
                     onClick={() => {
                       if (!isLoggedIn) {
                         onOpen();
@@ -3162,9 +3229,9 @@ export default function ProductInvoiceCard({
                         "true") && (
                       <Button
                         className={`${SHOPSTRBUTTONCLASSNAMES} w-full ${
-                          !isFormValid ? "cursor-not-allowed opacity-50" : ""
+                          !canPay ? "cursor-not-allowed opacity-50" : ""
                         }`}
-                        disabled={!isFormValid}
+                        disabled={!canPay}
                         onClick={() => {
                           if (!isLoggedIn) {
                             onOpen();
@@ -3183,9 +3250,9 @@ export default function ProductInvoiceCard({
                   {hasTokensAvailable && (
                     <Button
                       className={`${SHOPSTRBUTTONCLASSNAMES} w-full ${
-                        !isFormValid ? "cursor-not-allowed opacity-50" : ""
+                        !canPay ? "cursor-not-allowed opacity-50" : ""
                       }`}
-                      disabled={!isFormValid}
+                      disabled={!canPay}
                       onClick={() => {
                         if (!isLoggedIn) {
                           onOpen();
@@ -3204,9 +3271,9 @@ export default function ProductInvoiceCard({
                   {nwcInfo && hasStoredConnection && (
                     <Button
                       className={`${SHOPSTRBUTTONCLASSNAMES} w-full ${
-                        !isFormValid ? "cursor-not-allowed opacity-50" : ""
+                        !canPay ? "cursor-not-allowed opacity-50" : ""
                       }`}
-                      disabled={!isFormValid || isNwcLoading}
+                      disabled={!canPay || isNwcLoading}
                       isLoading={isNwcLoading}
                       onClick={() => {
                         if (!isLoggedIn) {

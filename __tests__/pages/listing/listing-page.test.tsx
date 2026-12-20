@@ -661,4 +661,63 @@ describe("Listing page direct-load reconciliation", () => {
       bodyScrollTopSetter.mockRestore();
     }
   });
+  test("keeps an explicit event id link instead of rewriting it to the title slug", async () => {
+    // Only one of the seller's two "T-Shirt" listings is loaded, so the title
+    // slug looks unique here but would open the other one once both load.
+    const sizeSEvent = createEvent({
+      id: "tshirt-s-event-id",
+      title: "T-Shirt",
+      summary: "Size S",
+      dTag: "tshirt-s",
+    });
+
+    routerState = {
+      ...routerState,
+      query: { productId: [sizeSEvent.id] },
+    };
+
+    renderListingPage({
+      initialProductEvent: null,
+      productEvents: [sizeSEvent],
+      isLoading: false,
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("checkout-card")).toHaveTextContent("Size S")
+    );
+    expect(routerState.replace).not.toHaveBeenCalled();
+  });
+
+  test("opens the listing whose event id matches before one whose title or d-tag does", async () => {
+    const targetEvent = createEvent({
+      id: "target-event-id",
+      title: "Target Listing",
+      dTag: "target",
+    });
+    // Listed first, with a title slug and d-tag equal to the target's id.
+    const decoyEvent = createEvent({
+      id: "decoy-event-id",
+      title: "target-event-id",
+      summary: "Decoy",
+      dTag: "target-event-id",
+    });
+
+    routerState = {
+      ...routerState,
+      query: { productId: [targetEvent.id] },
+    };
+
+    renderListingPage({
+      initialProductEvent: null,
+      productEvents: [decoyEvent, targetEvent],
+      isLoading: false,
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("checkout-card")).toHaveTextContent(
+        "Target Listing"
+      )
+    );
+    expect(screen.getByTestId("checkout-card")).not.toHaveTextContent("Decoy");
+  });
 });

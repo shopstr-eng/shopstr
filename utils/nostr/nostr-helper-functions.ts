@@ -247,17 +247,20 @@ export async function publishReportEvent(
     reportType,
     reportedPubkey,
     reportedEventId,
+    reportedAddress,
   }: {
     content: string;
     reportType: ReportType;
     reportedPubkey: string;
     reportedEventId?: string;
+    reportedAddress?: string;
   }
 ) {
   try {
     const reportTags = reportedEventId
       ? [
           ["e", reportedEventId, reportType],
+          ...(reportedAddress ? [["a", reportedAddress]] : []),
           ["p", reportedPubkey],
         ]
       : [["p", reportedPubkey, reportType]];

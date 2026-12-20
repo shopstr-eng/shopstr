@@ -6,6 +6,8 @@ import { NostrEvent } from "../types/types";
 import { selectPreferredReplaceableEvent } from "../nostr/replaceable-events";
 import { getConfiguredArbiterNostrPubkey } from "../nostr/arbiter-pubkey";
 import { findListingBySlug } from "../url-slugs";
+import { normalizeDiscountCode } from "../discount-code";
+import { getOrderStatusPriority } from "../orders/order-status-rules";
 import {
   PRODUCT_KIND,
   buildProductAddress,
@@ -194,6 +196,35 @@ export async function incrementFailedRelayPublishRetryForOwner(
   }
 }
 
+// Neon's pooled host is the direct one with "-pooler" after the endpoint id.
+// Only the host in the URL's authority (before the path, query and fragment) is
+// looked at, with or without credentials and a port. A URL that is already
+// pooled, another provider's host, or a Neon-looking string elsewhere in the
+// URL is returned exactly as given.
+const NEON_DIRECT_HOST = /^([^./:@]+)(\.us-east-2\.aws\.neon\.tech)$/i;
+
+function toPooledDatabaseUrl(databaseUrl: string): string {
+  const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([\s\S]*)$/i.exec(
+    databaseUrl
+  );
+  if (!parts) return databaseUrl;
+  const scheme = parts[1]!;
+  const authority = parts[2]!;
+  const rest = parts[3]!;
+
+  // The credentials end at the last "@", as in a standard URL.
+  const userInfoEnd = authority.lastIndexOf("@") + 1;
+  const hostAndPort = authority.slice(userInfoEnd);
+  const portStart = hostAndPort.search(/:\d*$/);
+  const host = portStart === -1 ? hostAndPort : hostAndPort.slice(0, portStart);
+  const port = portStart === -1 ? "" : hostAndPort.slice(portStart);
+
+  const neon = NEON_DIRECT_HOST.exec(host);
+  if (!neon || neon[1]!.toLowerCase().endsWith("-pooler")) return databaseUrl;
+
+  return `${scheme}${authority.slice(0, userInfoEnd)}${neon[1]}-pooler${neon[2]}${port}${rest}`;
+}
+
 // Initialize the database connection pool
 export function getDbPool(): Pool {
   if (!pool) {
@@ -203,7 +234,7 @@ export function getDbPool(): Pool {
     }
 
     // Use pooled connection for better performance
-    const poolUrl = databaseUrl.replace(".us-east-2", "-pooler.us-east-2");
+    const poolUrl = toPooledDatabaseUrl(databaseUrl);
     pool = new Pool({
       connectionString: poolUrl,
       max: 10, // Increased pool size
@@ -1335,7 +1366,8 @@ export async function fetchCachedEvents(
     offset?: number;
     since?: number;
     until?: number;
-  }
+  },
+  opts?: DbFetchOptions
 ): Promise<NostrEvent[]> {
   const table = getTableForKind(kind);
   if (!table) return [];
@@ -1381,6 +1413,9 @@ export async function fetchCachedEvents(
     return result.rows.map(mapCachedEventRow);
   } catch (error) {
     console.error("Failed to fetch cached events:", error);
+    if (opts?.rethrow) {
+      throw new DatabaseUnavailableError("Failed to fetch cached events");
+    }
     return [];
   } finally {
     if (client) {
@@ -1620,12 +1655,13 @@ export async function fetchAllProductsFromDb(
     // Inner query: DISTINCT ON (pubkey, d_tag) with ORDER BY created_at DESC
     // selects the single newest event per listing address.
     // Outer query re-sorts by created_at DESC so callers get recent products
-    // first, then applies LIMIT/OFFSET for batched pagination.
+    // first, then applies LIMIT/OFFSET for batched pagination. The id
+    // tie-break keeps equal-time listings in the same order on every page.
     const result = await client.query(
       `SELECT pe.id, pe.pubkey, pe.created_at, pe.kind,
               pe.tags, pe.content, pe.sig
        FROM (${LATEST_PRODUCT_PER_LISTING_SQL}) pe
-       ORDER BY pe.created_at DESC
+       ORDER BY pe.created_at DESC, pe.id ASC
        LIMIT $1 OFFSET $2`,
       [limit, offset]
     );
@@ -1633,16 +1669,15 @@ export async function fetchAllProductsFromDb(
     return result.rows.map((row) => ({
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
       sig: row.sig,
     }));
-  } catch (error) {
-    console.error("Failed to fetch products from database:", error);
-    return [];
   } finally {
+    // Errors reach the caller: an empty page would tell the browser the
+    // catalogue has ended. The API route logs them and answers 500.
     if (client) {
       client.release();
     }
@@ -1786,7 +1821,7 @@ export async function fetchRelevantReportsFromDb(
     return result.rows.map((row) => ({
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3068,6 +3103,43 @@ export async function getOrderStatuses(
   }
 }
 
+// The furthest status on any message of the order. Each side's status write
+// only reaches the messages it sent or received, so the newest message can
+// still show a status the other side has already moved past (e.g. a seller's
+// "confirmed" after the buyer canceled on their own message). Errors are
+// thrown so callers guarding a status change fail closed.
+export async function getHighestOrderStatus(
+  orderId: string
+): Promise<string | undefined> {
+  const dbPool = getDbPool();
+  let client;
+
+  try {
+    client = await dbPool.connect();
+    const result = await client.query(
+      `SELECT DISTINCT order_status
+       FROM message_events
+       WHERE order_id = $1 AND order_status IS NOT NULL`,
+      [orderId]
+    );
+
+    let highest: string | undefined;
+    for (const row of result.rows) {
+      if (
+        getOrderStatusPriority(row.order_status) >
+        getOrderStatusPriority(highest)
+      ) {
+        highest = row.order_status;
+      }
+    }
+    return highest;
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+}
+
 // Reviewers of the listing `30402:<merchantPubkey>:<d>` whose purchase of it
 // rests only on records the reviewer cannot write:
 // - the reviewer has a cached review of this listing (so nobody can ask about
@@ -3205,7 +3277,7 @@ export async function fetchAllProfilesFromDb(
     return result.rows.map((row) => ({
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3240,7 +3312,7 @@ export async function fetchAllWalletEventsFromDb(
     return result.rows.map((row) => ({
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3292,18 +3364,40 @@ export async function addDiscountCode(
   const dbPool = getDbPool();
   let client;
 
+  const normalizedCode = normalizeDiscountCode(code);
+
   try {
     client = await dbPool.connect();
+    await client.query("BEGIN");
+    // Codes saved before normalization may be in another case; replace them
+    // so the seller does not end up with two spellings of the same code.
+    await client.query(
+      `DELETE FROM discount_codes WHERE UPPER(code) = $1 AND pubkey = $2 AND code <> $1`,
+      [normalizedCode, pubkey]
+    );
     const query = {
       text: `INSERT INTO discount_codes (code, pubkey, discount_percentage, expiration)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (code, pubkey) DO UPDATE SET
                discount_percentage = EXCLUDED.discount_percentage,
                expiration = EXCLUDED.expiration`,
-      values: [code, pubkey, discountPercentage, expiration ?? null] as any[],
+      values: [
+        normalizedCode,
+        pubkey,
+        discountPercentage,
+        expiration ?? null,
+      ] as any[],
     };
     await client.query(query);
+    await client.query("COMMIT");
   } catch (error) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Failed to rollback transaction:", rollbackError);
+      }
+    }
     console.error("Failed to add discount code:", error);
     throw error;
   } finally {
@@ -3357,8 +3451,11 @@ export async function validateDiscountCode(
   try {
     client = await dbPool.connect();
     const result = await client.query(
-      `SELECT discount_percentage, expiration FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code.trim(), pubkey]
+      // UPPER(code) also matches codes saved in lower case before normalization.
+      `SELECT discount_percentage, expiration FROM discount_codes
+       WHERE UPPER(code) = $1 AND pubkey = $2
+       ORDER BY (code = $1) DESC LIMIT 1`,
+      [normalizeDiscountCode(code), pubkey]
     );
 
     if (result.rows.length === 0) {
@@ -3397,8 +3494,8 @@ export async function deleteDiscountCode(
   try {
     client = await dbPool.connect();
     await client.query(
-      `DELETE FROM discount_codes WHERE code = $1 AND pubkey = $2`,
-      [code, pubkey]
+      `DELETE FROM discount_codes WHERE UPPER(code) = $1 AND pubkey = $2`,
+      [normalizeDiscountCode(code), pubkey]
     );
   } catch (error) {
     console.error("Failed to delete discount code:", error);
@@ -3492,7 +3589,7 @@ export async function fetchProductByIdFromDb(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3534,7 +3631,7 @@ export async function fetchProductByDTagAndPubkey(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3605,7 +3702,7 @@ export async function fetchProductByListingSlug(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3639,7 +3736,7 @@ export async function fetchShopProfileByPubkeyFromDb(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,
@@ -3766,7 +3863,7 @@ export async function fetchCommunityByPubkeyAndIdentifier(
     return {
       id: row.id,
       pubkey: row.pubkey,
-      created_at: row.created_at,
+      created_at: Number(row.created_at),
       kind: row.kind,
       tags: row.tags,
       content: row.content,

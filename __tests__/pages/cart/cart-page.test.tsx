@@ -5,6 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import CartInvoiceCard from "@/components/cart-invoice-card";
 import CartPage from "@/pages/cart";
@@ -122,6 +123,7 @@ it("caps a storefront cart quantity at the selected size's stock", async () => {
   const quantity = await screen.findByRole("spinbutton");
   expect(quantity).toHaveAttribute("max", "2");
   fireEvent.change(quantity, { target: { value: "3" } });
+  fireEvent.blur(quantity);
   expect(quantity).toHaveValue(2);
   expect((await openCheckout()).quantities.shirt).toBe(2);
 });
@@ -143,6 +145,94 @@ it.each([
   expect(await screen.findByText("Out of stock")).toBeInTheDocument();
   expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
 });
+
+it("lets a buyer clear the quantity and type a new one", async () => {
+  storeListing([["quantity", "20"]]);
+  render(<CartPage />);
+
+  const quantity = await screen.findByRole("spinbutton");
+  await userEvent.clear(quantity);
+  expect(quantity).toHaveValue(null);
+  await userEvent.type(quantity, "3");
+  expect(quantity).toHaveValue(3);
+
+  // Clicking checkout leaves the field first, so the typed number is used.
+  const checkout = screen.getByRole("button", { name: "Proceed To Checkout" });
+  await waitFor(() => expect(checkout).toBeEnabled());
+  await userEvent.click(checkout);
+  expect(mockInvoiceCard.mock.lastCall![0].quantities.shirt).toBe(3);
+});
+
+it("keeps a typed 05 as 5 without a note", async () => {
+  storeListing([["quantity", "20"]]);
+  render(<CartPage />);
+
+  const quantity = await screen.findByRole("spinbutton");
+  await userEvent.clear(quantity);
+  await userEvent.type(quantity, "05");
+  await userEvent.tab();
+  expect(quantity).toHaveValue(5);
+  expect(quantity).toHaveDisplayValue("5");
+  expect(screen.queryByText(/quantity set to/i)).not.toBeInTheDocument();
+});
+
+it.each([
+  ["0", "0"],
+  ["empty", ""],
+])("sets a quantity of %s to 1 and tells the buyer", async (_, typed) => {
+  storeListing([["quantity", "20"]]);
+  render(<CartPage />);
+
+  const quantity = await screen.findByRole("spinbutton");
+  await userEvent.clear(quantity);
+  if (typed) await userEvent.type(quantity, typed);
+  await userEvent.tab();
+  expect(quantity).toHaveValue(1);
+  expect(screen.getByText("Quantity set to 1")).toBeInTheDocument();
+
+  await userEvent.type(quantity, "2");
+  expect(screen.queryByText("Quantity set to 1")).not.toBeInTheDocument();
+});
+
+it("sets a quantity above the stock to the stock and tells the buyer", async () => {
+  storeListing([["quantity", "20"]]);
+  render(<CartPage />);
+
+  const quantity = await screen.findByRole("spinbutton");
+  await userEvent.clear(quantity);
+  await userEvent.type(quantity, "25");
+  await userEvent.tab();
+  expect(quantity).toHaveValue(20);
+  expect(
+    screen.getByText("Only 20 in stock, quantity set to 20")
+  ).toBeInTheDocument();
+  expect((await openCheckout()).quantities.shirt).toBe(20);
+});
+
+it.each([
+  ["1e1", 10, null],
+  ["1e2", 20, "Only 20 in stock, quantity set to 20"],
+  ["2.5", 2, "Quantity set to 2"],
+])(
+  "reads a pasted %s as the whole number when the buyer leaves the field",
+  async (pasted, expected, note) => {
+    storeListing([["quantity", "20"]]);
+    render(<CartPage />);
+
+    const quantity = await screen.findByRole("spinbutton");
+    // userEvent.paste turns 1e1 into 10 itself, but a browser keeps the
+    // pasted text as the value, so set it directly.
+    fireEvent.change(quantity, { target: { value: pasted } });
+    fireEvent.blur(quantity);
+    expect(quantity).toHaveDisplayValue(String(expected));
+    if (note) {
+      expect(screen.getByText(note)).toBeInTheDocument();
+    } else {
+      expect(screen.queryByText(/quantity set to/i)).not.toBeInTheDocument();
+    }
+    expect((await openCheckout()).quantities.shirt).toBe(expected);
+  }
+);
 
 it("uses the listing quantity for items without a selected size", async () => {
   storeListing([["quantity", "4"]]);

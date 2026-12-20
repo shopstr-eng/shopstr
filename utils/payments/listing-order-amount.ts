@@ -1,4 +1,14 @@
 import { getSatoshiValue } from "@getalby/lightning-tools";
+import {
+  computeProductPricing,
+  computeSellerFreeShippingStatus,
+  getFreeShippingThresholdsToConvert,
+} from "@/utils/cart-totals";
+import {
+  convertCartAmountToSats,
+  convertFreeShippingThresholdsToSats,
+  fetchShopFreeShippingContent,
+} from "@/utils/payments/server-shipping";
 import { validateDiscountCode } from "@/utils/db/db-service";
 import { toCashuMintAmountSats } from "@/utils/cashu/payment-amount";
 import {
@@ -58,6 +68,52 @@ async function convertListingTotalToSats(total: number, currency: string) {
   return toCashuMintAmountSats(sats);
 }
 
+async function qualifiesForFreeShipping(
+  product: ProductData,
+  pricing: ListingPricingResult,
+  discountPercentage: number
+): Promise<boolean> {
+  const { id, pubkey } = product;
+  const { currency, unitPrice } = pricing;
+  const shop = await fetchShopFreeShippingContent(pubkey);
+  if (!shop?.freeShippingThreshold || shop.freeShippingThreshold <= 0) {
+    return false;
+  }
+
+  const products = [{ id, pubkey, price: unitPrice, currency }];
+  const getShopProfileContent = () => shop;
+  const thresholds = getFreeShippingThresholdsToConvert({
+    products,
+    getShopProfileContent,
+  });
+  const freeShippingThresholdsInSats =
+    await convertFreeShippingThresholdsToSats(thresholds);
+  const productTotalsInSats: Record<string, number> = {};
+
+  if ((freeShippingThresholdsInSats[pubkey] ?? 0) > 0) {
+    const converted = computeProductPricing({
+      id,
+      priceSats: await convertCartAmountToSats(unitPrice, currency),
+      shippingSats: 0,
+      discountPercent: discountPercentage,
+      quantity: 1,
+    });
+    if (converted.status === "priced")
+      productTotalsInSats[id] = converted.price;
+  }
+
+  return (
+    computeSellerFreeShippingStatus({
+      products,
+      quantities: { [id]: 1 },
+      appliedDiscounts: { [pubkey]: discountPercentage },
+      getShopProfileContent,
+      productTotalsInSats,
+      freeShippingThresholdsInSats,
+    })[pubkey]?.qualifies ?? false
+  );
+}
+
 export async function resolveListingOrderAmount(
   productId: string,
   inputs: ListingOrderPricingInputs
@@ -87,6 +143,14 @@ export async function resolveListingOrderAmount(
     selectedBulkOption: parseSelectedBulkOption(inputs.selectedBulkOption),
     discountPercentage,
   });
+
+  if (
+    pricing.shippingCost > 0 &&
+    (await qualifiesForFreeShipping(product, pricing, discountPercentage))
+  ) {
+    pricing.shippingCost = 0;
+    pricing.total = pricing.subtotal;
+  }
 
   const amountSats = await convertListingTotalToSats(
     pricing.total,

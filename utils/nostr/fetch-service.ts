@@ -1,3 +1,4 @@
+import { dedupeProductEvents, getProductEventKey } from "./product-events";
 import { type Filter, verifyEvent } from "nostr-tools";
 import {
   NostrEvent,
@@ -56,7 +57,7 @@ import {
 import {
   applyWalletConfigContent,
   generateCashuWalletKeypair,
-  LatestWalletKeypair,
+  type WalletConfigState,
 } from "@/utils/cashu/wallet-config";
 import {
   BUYER_P2PK_ESCROW_EVENT_KIND,
@@ -385,40 +386,7 @@ async function getSelectedNip50SearchRelays(
   return selectedSearchRelays;
 }
 
-export function getProductEventKey(event: NostrEvent): string {
-  if (event.kind === 30402) {
-    const dTag = event.tags?.find((tag: string[]) => tag[0] === "d")?.[1];
-    if (dTag) return `${event.kind}:${event.pubkey}:${dTag}`;
-  }
-
-  return `${event.kind}:${event.id}`;
-}
-
-export function dedupeProductEvents(events: NostrEvent[]): NostrEvent[] {
-  const eventMap = new Map<string, NostrEvent>();
-  const orderedKeys: string[] = [];
-
-  for (const event of events) {
-    if (!event?.id) continue;
-
-    const key = getProductEventKey(event);
-    const existing = eventMap.get(key);
-
-    if (!existing) {
-      orderedKeys.push(key);
-      eventMap.set(key, event);
-      continue;
-    }
-
-    if ((event.created_at ?? 0) >= (existing.created_at ?? 0)) {
-      eventMap.set(key, event);
-    }
-  }
-
-  return orderedKeys
-    .map((key) => eventMap.get(key))
-    .filter((event): event is NostrEvent => !!event);
-}
+export { dedupeProductEvents, getProductEventKey } from "./product-events";
 
 export function buildNip50ProductSearchFilters(
   searchQuery: string,
@@ -522,17 +490,13 @@ export async function fetchNip50ProductSearch(
     selectedSearchEventsPromise,
     fallbackSearchEventsPromise,
   ]);
-  let searchProductEvents = filterSearchProductEvents([
+  const searchProductEvents = filterSearchProductEvents([
     ...selectedSearchEvents,
     ...fallbackSearchEvents,
   ]);
-  let relevantSearchProductEvents = searchProductEvents.filter((event) =>
-    eventMatchesProductSearch(event, searchQuery)
-  );
-
   const dedupedSearchProductEvents = dedupeProductEvents(
-    relevantSearchProductEvents
-  );
+    searchProductEvents
+  ).filter((event) => eventMatchesProductSearch(event, searchQuery));
 
   const cacheableProductEvents = dedupedSearchProductEvents.filter(
     (event) => event.kind === 30402
@@ -624,9 +588,12 @@ export const fetchAllPosts = async (
             if (event && event.id) {
               const key = getEventKey(event);
               const existing = dbProductsMap.get(key);
-              if (!existing || event.created_at > existing.created_at) {
-                dbProductsMap.set(key, event);
-              }
+              dbProductsMap.set(
+                key,
+                existing
+                  ? selectPreferredReplaceableEvent(event, existing)
+                  : event
+              );
               if (event.pubkey) profileSetFromProducts.add(event.pubkey);
             }
           }
@@ -715,9 +682,10 @@ export const fetchAllPosts = async (
         if (!isValidProductRelayEvent(event)) continue;
         const key = getEventKey(event);
         const existing = dbProductsMap.get(key);
-        if (!existing || event.created_at >= existing.created_at) {
-          dbProductsMap.set(key, event);
-        }
+        dbProductsMap.set(
+          key,
+          existing ? selectPreferredReplaceableEvent(event, existing) : event
+        );
         profileSetFromProducts.add(event.pubkey);
       }
 
@@ -748,6 +716,10 @@ export function getReportTargetIdentifiers(event: NostrEvent): {
 
   return { referencedPubkeys, referencedEventIds };
 }
+
+// Matches MAX_TARGETS_PER_PARAM in pages/api/db/fetch-reports.ts.
+const REPORT_QUERY_TARGET_LIMIT = 100;
+const REPORT_QUERY_CONCURRENCY = 4;
 
 export const fetchReports = async (
   nostr: NostrManager,
@@ -790,28 +762,49 @@ export const fetchReports = async (
       };
 
       try {
-        const params = new URLSearchParams();
-        Array.from(sellerPubkeys).forEach((pubkey) =>
-          params.append("p", pubkey)
+        // /api/db/fetch-reports rejects more than 100 values per param, so a
+        // marketplace past 100 listings or sellers is queried in batches.
+        const pubkeyList = Array.from(sellerPubkeys);
+        const productIdList = Array.from(productIds);
+        const batchCount = Math.ceil(
+          Math.max(pubkeyList.length, productIdList.length) /
+            REPORT_QUERY_TARGET_LIMIT
         );
-        Array.from(productIds).forEach((productId) =>
-          params.append("e", productId)
-        );
-        const response = await fetch(
-          `/api/db/fetch-reports?${params.toString()}`
-        );
-        if (response.ok) {
-          const reportsFromDb: NostrEvent[] = await response.json();
-          reportsFromDb.forEach(upsertReportEvent);
-
-          if (reportEventsMap.size > 0) {
-            editReportsContext(
-              Array.from(reportEventsMap.values()).sort(
-                (a, b) => b.created_at - a.created_at
-              ),
-              false
-            );
+        const queries = Array.from({ length: batchCount }, (_, batch) => {
+          const params = new URLSearchParams();
+          const from = batch * REPORT_QUERY_TARGET_LIMIT;
+          const to = from + REPORT_QUERY_TARGET_LIMIT;
+          pubkeyList.slice(from, to).forEach((p) => params.append("p", p));
+          productIdList.slice(from, to).forEach((e) => params.append("e", e));
+          return params;
+        });
+        // Each batch handles its own failure so one bad request does not
+        // discard the reports the other batches returned.
+        const batches = await mapWithConcurrency(
+          queries,
+          REPORT_QUERY_CONCURRENCY,
+          async (params): Promise<NostrEvent[]> => {
+            try {
+              const response = await fetch(
+                `/api/db/fetch-reports?${params.toString()}`
+              );
+              if (!response.ok) return [];
+              return await response.json();
+            } catch (error) {
+              console.error("Failed to fetch reports from database: ", error);
+              return [];
+            }
           }
+        );
+        batches.flat().forEach(upsertReportEvent);
+
+        if (reportEventsMap.size > 0) {
+          editReportsContext(
+            Array.from(reportEventsMap.values()).sort(
+              (a, b) => b.created_at - a.created_at
+            ),
+            false
+          );
         }
       } catch (error) {
         console.error("Failed to fetch reports from database: ", error);
@@ -2178,9 +2171,12 @@ export const fetchCashuWallet = async (
       let mostRecentWalletEvent: NostrEvent | null = null;
       const proofEvents: any[] = [];
       const cashuRelays: string[] = [];
-      const cashuMints: string[] = [];
+      let cashuMints: string[] = [];
       const cashuMintSet: Set<string> = new Set();
-      let latestKeypair: LatestWalletKeypair | null = null;
+      let walletConfig: WalletConfigState = {
+        latestKeypair: null,
+        preferredMintConfig: null,
+      };
       let cashuProofs: Proof[] = [...tokens]; // Start with existing tokens
       const incomingSpendingHistory: [][] = [];
 
@@ -2199,12 +2195,12 @@ export const fetchCashuWallet = async (
                 userPubkey,
                 event.content
               );
-              latestKeypair = applyWalletConfigContent(
+              walletConfig = applyWalletConfigContent(
                 decrypted,
-                event.created_at,
+                event,
                 cashuMintSet,
                 cashuMints,
-                latestKeypair
+                walletConfig
               );
             } catch (error) {
               console.error(
@@ -2326,12 +2322,12 @@ export const fetchCashuWallet = async (
                 userPubkey,
                 event.content
               );
-              latestKeypair = applyWalletConfigContent(
+              walletConfig = applyWalletConfigContent(
                 decrypted,
-                event.created_at,
+                event,
                 cashuMintSet,
                 cashuMints,
-                latestKeypair
+                walletConfig
               );
             } catch (decryptError) {
               console.error(
@@ -2382,6 +2378,18 @@ export const fetchCashuWallet = async (
         }
       }
 
+      // Shopstr uses the first mint for wallet actions. Keep the config's
+      // order ahead of mints discovered from proofs or legacy events.
+      if (walletConfig.preferredMintConfig) {
+        cashuMints = [
+          ...new Set([
+            ...walletConfig.preferredMintConfig.mints,
+            ...cashuMints,
+          ]),
+        ];
+      }
+
+      let { latestKeypair } = walletConfig;
       // Generate a new wallet identity only when the relay fetch definitively
       // returned (even if empty). A failed relay fetch means we cannot confirm
       // that no identity exists — generating one would silently replace a real

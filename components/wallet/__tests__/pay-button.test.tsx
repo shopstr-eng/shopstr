@@ -1,4 +1,5 @@
 import {
+  act,
   render,
   screen,
   fireEvent,
@@ -212,6 +213,103 @@ describe("PayButton Component", () => {
 
     expect(await screen.findByText("Fee Reserve: 5 sats")).toBeVisible();
     expect(mockCreateMeltQuote).toHaveBeenCalledWith(mockInvoice);
+  });
+
+  test("clears the fee reserve when the modal is closed and reopened", async () => {
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(100),
+      fee_reserve: cashuAmount(5),
+      quote: "fee-quote",
+    });
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+    fireEvent.change(await screen.findByLabelText("Lightning invoice"), {
+      target: { value: "lnbc100n1firstinvoice" },
+    });
+    expect(await screen.findByText("Fee Reserve: 5 sats")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Pay Lightning Invoice")
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+    expect(await screen.findByLabelText("Lightning invoice")).toHaveValue("");
+    expect(screen.queryByText(/Fee Reserve/)).not.toBeInTheDocument();
+  });
+
+  test("ignores a fee quote that arrives after the invoice changed", async () => {
+    let resolveFirstQuote: (quote: unknown) => void = () => {};
+    mockCreateMeltQuote
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstQuote = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        amount: cashuAmount(200),
+        fee_reserve: cashuAmount(3),
+        quote: "second-quote",
+      });
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+
+    fireEvent.change(invoiceInput, {
+      target: { value: "lnbc100n1firstinvoice" },
+    });
+    await waitFor(() => expect(mockCreateMeltQuote).toHaveBeenCalledTimes(1));
+    fireEvent.change(invoiceInput, {
+      target: { value: "lnbc200n1secondinvoice" },
+    });
+    expect(await screen.findByText("Fee Reserve: 3 sats")).toBeVisible();
+
+    // The quote for the first invoice comes back last.
+    await act(async () => {
+      resolveFirstQuote({
+        amount: cashuAmount(100),
+        fee_reserve: cashuAmount(9),
+        quote: "first-quote",
+      });
+    });
+
+    expect(screen.getByText("Fee Reserve: 3 sats")).toBeVisible();
+    expect(screen.queryByText("Fee Reserve: 9 sats")).not.toBeInTheDocument();
+  });
+
+  test("hides the fee reserve when the invoice is cleared before its quote returns", async () => {
+    let resolveQuote: (quote: unknown) => void = () => {};
+    mockCreateMeltQuote.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveQuote = resolve;
+        })
+    );
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+
+    fireEvent.change(invoiceInput, {
+      target: { value: "lnbc100n1firstinvoice" },
+    });
+    await waitFor(() => expect(mockCreateMeltQuote).toHaveBeenCalledTimes(1));
+    fireEvent.change(invoiceInput, { target: { value: "" } });
+
+    await act(async () => {
+      resolveQuote({
+        amount: cashuAmount(100),
+        fee_reserve: cashuAmount(9),
+        quote: "first-quote",
+      });
+    });
+
+    expect(screen.queryByText(/Fee Reserve/)).not.toBeInTheDocument();
   });
 
   test("accepts an uppercase invoice and quotes it in lowercase", async () => {

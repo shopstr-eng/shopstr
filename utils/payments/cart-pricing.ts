@@ -1,5 +1,3 @@
-import { getSatoshiValue } from "@getalby/lightning-tools";
-import currencySelection from "@/public/currencySelection.json";
 import {
   buildShippingAdjustedProductTotals,
   cartHasMixedShippingWithPickup,
@@ -23,10 +21,12 @@ import {
   PricingValidationError,
 } from "@/utils/payments/listing-pricing";
 import { resolveLatestListing } from "@/utils/payments/listing-resolution";
+import { validateDiscountCode } from "@/utils/db/db-service";
 import {
-  fetchShopProfileByPubkeyFromDb,
-  validateDiscountCode,
-} from "@/utils/db/db-service";
+  convertCartAmountToSats,
+  fetchShopFreeShippingContent,
+  convertFreeShippingThresholdsToSats,
+} from "@/utils/payments/server-shipping";
 import { toCashuMintAmountSats } from "@/utils/cashu/payment-amount";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
 import type { CartListingUpdate } from "@/utils/payments/cart-listing-updates";
@@ -65,41 +65,6 @@ export type CartPricingResult = {
   /** Validated per-seller discount percentages, keyed by seller pubkey. */
   appliedDiscounts: Record<string, number>;
 };
-
-/**
- * Mirrors the client cart's price conversion exactly (`convertPriceToSats` /
- * `convertShippingToSats` in pages/cart): sats pass through, supported fiat
- * converts via getSatoshiValue with Math.round, BTC multiplies by 1e8.
- * Unlike the client (which falls back to 0 and hides the product), a failed
- * conversion here is a hard error — a payment amount must never be silently
- * wrong.
- */
-async function convertCartAmountToSats(
-  amount: number,
-  currency: string
-): Promise<number> {
-  const lower = currency.toLowerCase();
-  if (lower === "sats" || lower === "sat") {
-    return amount;
-  }
-
-  if (
-    !Object.prototype.hasOwnProperty.call(
-      currencySelection,
-      currency.toUpperCase()
-    )
-  ) {
-    throw new PricingValidationError(
-      `${currency} is not a supported currency.`
-    );
-  }
-
-  const sats = await getSatoshiValue({ amount, currency });
-  if (!Number.isFinite(sats)) {
-    throw new Error(`Currency conversion failed for ${currency}`);
-  }
-  return Math.round(sats);
-}
 
 type NormalizedCartItem = {
   productId: string;
@@ -147,21 +112,6 @@ function normalizeCartItems(items: unknown): NormalizedCartItem[] {
       selectedBulkOption: parseSelectedBulkOption(item.selectedBulkOption),
     };
   });
-}
-
-function parseShopProfileContent(
-  content: string
-): ShopProfileFreeShippingContent | undefined {
-  try {
-    const parsed = JSON.parse(content);
-    if (parsed && typeof parsed === "object") {
-      return parsed as ShopProfileFreeShippingContent;
-    }
-  } catch {
-    // A malformed shop profile simply means no free-shipping threshold,
-    // matching the client (which would not have the profile in its map).
-  }
-  return undefined;
 }
 
 /**
@@ -250,13 +200,7 @@ export async function computeCartPricing(
     ShopProfileFreeShippingContent | undefined
   >();
   for (const pubkey of sellerPubkeys) {
-    const profileEvent = await fetchShopProfileByPubkeyFromDb(pubkey, {
-      rethrow: true,
-    });
-    shopProfileContents.set(
-      pubkey,
-      profileEvent ? parseShopProfileContent(profileEvent.content) : undefined
-    );
+    shopProfileContents.set(pubkey, await fetchShopFreeShippingContent(pubkey));
   }
 
   const quantities: ProductQuantities = {};
@@ -300,29 +244,13 @@ export async function computeCartPricing(
   const getShopProfileContent = (pubkey: string) =>
     shopProfileContents.get(pubkey);
 
-  const freeShippingThresholdsInSats: Record<string, number> = {};
-  for (const {
-    pubkey,
-    threshold,
-    currency,
-  } of getFreeShippingThresholdsToConvert({
-    products: freeShippingProducts,
-    getShopProfileContent,
-  })) {
-    try {
-      freeShippingThresholdsInSats[pubkey] = await convertCartAmountToSats(
-        threshold,
-        currency
-      );
-    } catch (error) {
-      // An unconvertible threshold (e.g. an unsupported currency in the
-      // seller's profile) means no free shipping, never a failed checkout.
-      console.warn(
-        `Could not convert free-shipping threshold for ${pubkey}:`,
-        error
-      );
-    }
-  }
+  const freeShippingThresholdsInSats =
+    await convertFreeShippingThresholdsToSats(
+      getFreeShippingThresholdsToConvert({
+        products: freeShippingProducts,
+        getShopProfileContent,
+      })
+    );
 
   const sellerFreeShippingStatus = computeSellerFreeShippingStatus({
     products: freeShippingProducts,

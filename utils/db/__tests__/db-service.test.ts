@@ -1344,10 +1344,103 @@ describe("db-service helpers", () => {
       });
     });
 
+    test.each([
+      [
+        "a direct Neon host",
+        "postgres://test@ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "a direct Neon host without credentials",
+        "postgres://ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "a direct Neon host with a port, password and query",
+        "postgresql://u:secret@ep-test-1234.us-east-2.aws.neon.tech:5432/testdb?sslmode=require",
+        "postgresql://u:secret@ep-test-1234-pooler.us-east-2.aws.neon.tech:5432/testdb?sslmode=require",
+      ],
+      [
+        "a direct Neon host with an unencoded @ in the password",
+        "postgres://u:p@ss@ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://u:p@ss@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "an already pooled Neon host",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "an AWS RDS host in us-east-2",
+        "postgres://test@db.abc123.us-east-2.rds.amazonaws.com:5432/testdb",
+        "postgres://test@db.abc123.us-east-2.rds.amazonaws.com:5432/testdb",
+      ],
+      [
+        "a local host with a Neon host in a query value",
+        "postgres://u@localhost/db?application_name=worker@ep-demo.us-east-2.aws.neon.tech",
+        "postgres://u@localhost/db?application_name=worker@ep-demo.us-east-2.aws.neon.tech",
+      ],
+      [
+        "a local host with a Neon host in the path",
+        "postgres://u@localhost/ep-demo.us-east-2.aws.neon.tech",
+        "postgres://u@localhost/ep-demo.us-east-2.aws.neon.tech",
+      ],
+      [
+        "a local host with a Neon host as the password",
+        "postgres://u:ep-demo.us-east-2.aws.neon.tech@localhost/db",
+        "postgres://u:ep-demo.us-east-2.aws.neon.tech@localhost/db",
+      ],
+      [
+        "a Neon host in another region",
+        "postgres://u@ep-demo.eu-west-2.aws.neon.tech/db",
+        "postgres://u@ep-demo.eu-west-2.aws.neon.tech/db",
+      ],
+      [
+        "a host that only ends in the Neon domain",
+        "postgres://u@ep-demo.us-east-2.aws.neon.tech.example.com/db",
+        "postgres://u@ep-demo.us-east-2.aws.neon.tech.example.com/db",
+      ],
+    ])(
+      "getDbPool uses the right host for %s",
+      async (_, databaseUrl, expected) => {
+        await jest.isolateModulesAsync(async () => {
+          const prev = process.env.DATABASE_URL;
+          process.env.DATABASE_URL = databaseUrl;
+          const connectionStrings: string[] = [];
+
+          try {
+            jest.doMock("pg", () => ({
+              Pool: class {
+                on = jest.fn();
+                end = jest.fn(async () => undefined);
+                connect = jest.fn(async () => ({
+                  query: jest.fn(async () => ({ rows: [], rowCount: 1 })),
+                  release: jest.fn(),
+                }));
+                constructor(options: FakePoolOptions) {
+                  connectionStrings.push(options.connectionString);
+                }
+              },
+            }));
+
+            const mod = await import("../db-service");
+            mod.getDbPool();
+
+            expect(connectionStrings).toEqual([expected]);
+
+            await mod.closeDbPool();
+          } finally {
+            process.env.DATABASE_URL = prev;
+          }
+        });
+      }
+    );
+
     test("getDbPool registers and logs idle pool errors", async () => {
       await jest.isolateModulesAsync(async () => {
         const prev = process.env.DATABASE_URL;
-        process.env.DATABASE_URL = "postgres://test@db.us-east-2/testdb";
+        process.env.DATABASE_URL =
+          "postgres://test@ep-test-1234.us-east-2.aws.neon.tech/testdb";
         const errorSpy = jest
           .spyOn(console, "error")
           .mockImplementation(() => undefined);
@@ -1372,7 +1465,7 @@ describe("db-service helpers", () => {
             Pool: class {
               constructor(options: FakePoolOptions) {
                 expect(options.connectionString).toBe(
-                  "postgres://test@db-pooler.us-east-2/testdb"
+                  "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb"
                 );
                 return pool;
               }
@@ -2320,6 +2413,60 @@ describe("db-service helpers", () => {
       }
     });
 
+    test("getHighestOrderStatus returns the furthest status on any message of the order", async () => {
+      // The buyer canceled on their message; the seller's newer message still
+      // says confirmed because each side's write only reaches its own rows.
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({
+          rows: [{ order_status: "confirmed" }, { order_status: "canceled" }],
+          rowCount: 2,
+        })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(mod.getHighestOrderStatus("order-1")).resolves.toBe(
+          "canceled"
+        );
+      });
+
+      expect(client.query).toHaveBeenCalledWith(
+        expect.not.stringContaining("DISTINCT ON"),
+        ["order-1"]
+      );
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("getHighestOrderStatus returns undefined for an order with no status", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({ rows: [], rowCount: 0 })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.getHighestOrderStatus("order-1")
+        ).resolves.toBeUndefined();
+      });
+    });
+
+    test("getHighestOrderStatus rethrows query errors and releases client", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => {
+          throw new Error("highest order status failed");
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(mod.getHighestOrderStatus("order-1")).rejects.toThrow(
+          "highest order status failed"
+        );
+      });
+
+      expect(client.release).toHaveBeenCalled();
+    });
+
     test("getOrderStatuses returns empty object on query error and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
@@ -2502,6 +2649,85 @@ describe("db-service helpers", () => {
         ]);
       });
 
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("discount codes are stored, matched and deleted in upper case", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          if (text.includes("SELECT discount_percentage, expiration")) {
+            return {
+              rows: [{ discount_percentage: "20", expiration: null }],
+              rowCount: 1,
+            };
+          }
+          return { rows: [], rowCount: 1 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await mod.addDiscountCode("summer20", "merchant-1", 20);
+        await expect(
+          mod.validateDiscountCode("Summer20", "merchant-1")
+        ).resolves.toEqual({ valid: true, discount_percentage: 20 });
+        await mod.deleteDiscountCode("summer20", "merchant-1");
+      });
+
+      const calls = client.query.mock.calls.map(
+        ([q, params]: [QueryInput, unknown[] | undefined]) => ({
+          text: typeof q === "string" ? q : q.text || "",
+          code: (typeof q === "object" && "values" in q
+            ? (q as { values: unknown[] }).values
+            : params)?.[0],
+        })
+      );
+      const codeQueries = calls.filter((c) =>
+        c.text.includes("discount_codes")
+      );
+      expect(codeQueries.map((c) => c.code)).toEqual([
+        "SUMMER20",
+        "SUMMER20",
+        "SUMMER20",
+        "SUMMER20",
+      ]);
+      // Codes saved in lower case before normalization still match, and
+      // adding a code replaces an older spelling inside one transaction.
+      expect(calls.map((c) => c.text.split(/\s+/)[0])).toEqual([
+        "BEGIN",
+        "DELETE",
+        "INSERT",
+        "COMMIT",
+        "SELECT",
+        "DELETE",
+      ]);
+      expect(codeQueries[0]!.text).toContain(
+        "UPPER(code) = $1 AND pubkey = $2 AND code <> $1"
+      );
+      expect(codeQueries[2]!.text).toContain("WHERE UPPER(code) = $1");
+      expect(codeQueries[3]!.text).toContain("WHERE UPPER(code) = $1");
+    });
+
+    test("addDiscountCode rolls back when the insert fails", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          if (text.includes("INSERT INTO discount_codes")) {
+            throw new Error("insert failed");
+          }
+          return { rows: [], rowCount: 0 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.addDiscountCode("summer20", "merchant-1", 20)
+        ).rejects.toThrow("insert failed");
+      });
+
+      expect(client.query).toHaveBeenLastCalledWith("ROLLBACK");
       expect(client.release).toHaveBeenCalled();
     });
 
@@ -2726,7 +2952,9 @@ describe("db-service helpers", () => {
       }
     });
 
-    test("fetchAllProductsFromDb returns empty array on query error and releases client", async () => {
+    // An empty page tells the browser the catalogue has ended, so an error
+    // must not look like one.
+    test("fetchAllProductsFromDb rejects on query error and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
         .mockImplementation(() => undefined);
@@ -2743,14 +2971,12 @@ describe("db-service helpers", () => {
         };
 
         await withMockedDbService(client, async (mod) => {
-          await expect(mod.fetchAllProductsFromDb()).resolves.toEqual([]);
+          await expect(mod.fetchAllProductsFromDb()).rejects.toThrow(
+            "fetch products failed"
+          );
         });
 
         expect(client.release).toHaveBeenCalled();
-        expect(errorSpy).toHaveBeenCalledWith(
-          "Failed to fetch products from database:",
-          expect.any(Error)
-        );
       } finally {
         errorSpy.mockRestore();
       }
@@ -3401,6 +3627,69 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
+    // pg returns BIGINT columns as strings; Nostr events need a number, or
+    // verifyEvent and time comparisons fail for whoever reads them.
+    test.each<[string, (db: DbServiceModule) => Promise<unknown>]>([
+      ["fetchAllProductsFromDb", (db) => db.fetchAllProductsFromDb()],
+      ["fetchProductByIdFromDb", (db) => db.fetchProductByIdFromDb("event-1")],
+      [
+        "fetchProductByDTagAndPubkey",
+        (db) => db.fetchProductByDTagAndPubkey("listing-1", "seller-1"),
+      ],
+      [
+        "fetchProductByListingSlug",
+        (db) => db.fetchProductByListingSlug("listing-1"),
+      ],
+      ["fetchAllProfilesFromDb", (db) => db.fetchAllProfilesFromDb()],
+      [
+        "fetchShopProfileByPubkeyFromDb",
+        (db) => db.fetchShopProfileByPubkeyFromDb("seller-1"),
+      ],
+      [
+        "fetchAllWalletEventsFromDb",
+        (db) => db.fetchAllWalletEventsFromDb("seller-1"),
+      ],
+      [
+        "fetchRelevantReportsFromDb",
+        (db) => db.fetchRelevantReportsFromDb(["event-1"], []),
+      ],
+      [
+        "fetchCommunityByPubkeyAndIdentifier",
+        (db) => db.fetchCommunityByPubkeyAndIdentifier("seller-1", "c-1"),
+      ],
+    ])("%s returns created_at as a number", async (_, read) => {
+      const row = {
+        id: "event-1",
+        pubkey: "seller-1",
+        created_at: "1796880619",
+        kind: 30402,
+        tags: [
+          ["d", "listing-1"],
+          ["title", "listing-1"],
+        ],
+        content: "",
+        sig: "sig",
+      };
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          return /^\s*SELECT/i.test(text) && text.includes("created_at")
+            ? { rows: [row], rowCount: 1 }
+            : { rows: [], rowCount: 0 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (db) => {
+        const result = await read(db);
+        const events = (Array.isArray(result) ? result : [result]) as {
+          created_at: unknown;
+        }[];
+        expect(events.length).toBeGreaterThan(0);
+        for (const event of events) expect(event.created_at).toBe(1796880619);
+      });
+    });
+
     test("fetchAllProductsFromDb maps rows from the latest-product query", async () => {
       const client: MockDbClient = {
         query: jest.fn(async (q: QueryInput) => {
@@ -3411,7 +3700,8 @@ describe("db-service helpers", () => {
                 {
                   id: "product-1",
                   pubkey: "seller-1",
-                  created_at: 20,
+                  // pg returns BIGINT columns as strings.
+                  created_at: "20",
                   kind: 30402,
                   tags: [["d", "listing-1"]],
                   content: "product content",
@@ -5124,6 +5414,34 @@ describe("db-service helpers", () => {
             reviews: 3,
             latestReviewCreatedAt: 3,
           });
+        });
+      }
+    );
+
+    maybeItTc(
+      "fetchAllProductsFromDb pages equal-time listings in id order with numeric times",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          // Inserted out of id order, all at the same time.
+          await db.getDbPool().query(
+            `INSERT INTO product_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             VALUES
+               ('p-c', 'seller-1', 100, 30402, '[["d","c"]]', '', 'sig'),
+               ('p-a', 'seller-2', 100, 30402, '[["d","a"]]', '', 'sig'),
+               ('p-b', 'seller-3', 100, 30402, '[["d","b"]]', '', 'sig')`
+          );
+
+          const pages = [];
+          for (const offset of [0, 1, 2]) {
+            pages.push(...(await db.fetchAllProductsFromDb(1, offset)));
+          }
+          expect(pages.map((event) => event.id)).toEqual(["p-a", "p-b", "p-c"]);
+          expect(pages.map((event) => event.created_at)).toEqual([
+            100, 100, 100,
+          ]);
         });
       }
     );

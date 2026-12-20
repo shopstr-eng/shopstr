@@ -426,13 +426,13 @@ describe("ChatPanel Component", () => {
       });
     });
 
-    const submitShippingForm = async () => {
+    const submitShippingForm = async (deliveryTime = "5") => {
       await userEvent.click(
         await screen.findByRole("button", { name: /Send Shipping Info/i })
       );
       await userEvent.type(
         await screen.findByLabelText(/Expected Delivery Time/i),
-        "5"
+        deliveryTime
       );
       await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
       await userEvent.type(
@@ -469,6 +469,52 @@ describe("ChatPanel Component", () => {
           screen.queryByRole("button", { name: /Confirm Shipping/i })
         ).not.toBeInTheDocument();
       });
+    });
+
+    it.each(["-2", "1e9"])(
+      "refuses delivery time %s and sends nothing to the buyer",
+      async (value) => {
+        await renderComponent({ isPayment: true });
+        await submitShippingForm(value);
+
+        expect(
+          await screen.findByText(
+            "Enter a delivery estimate that gives a valid arrival date."
+          )
+        ).toBeInTheDocument();
+        expect(
+          giftWrapHelpers.constructGiftWrappedEvent
+        ).not.toHaveBeenCalled();
+        expect(
+          giftWrapHelpers.sendGiftWrappedMessageEvent
+        ).not.toHaveBeenCalled();
+        expect(
+          screen.getByRole("button", { name: /Confirm Shipping/i })
+        ).toBeInTheDocument();
+      }
+    );
+
+    it("keeps a fractional delivery time in the ETA instead of truncating it", async () => {
+      const now = Date.UTC(2026, 11, 12, 12, 0, 0);
+      const nowSpy = jest.spyOn(Date, "now").mockReturnValue(now);
+      try {
+        await renderComponent({ isPayment: true });
+        await submitShippingForm("1.5");
+
+        await waitFor(() => {
+          expect(
+            giftWrapHelpers.constructGiftWrappedEvent
+          ).toHaveBeenCalledWith(
+            "decoded-pubkey",
+            "mock-buyer-pubkey",
+            expect.stringContaining("expected to arrive on"),
+            "shipping-info",
+            expect.objectContaining({ eta: now / 1000 + 36 * 60 * 60 })
+          );
+        });
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
 
     it("keeps the shipping form open when sending the update fails", async () => {
