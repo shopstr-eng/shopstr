@@ -1758,4 +1758,69 @@ describe("fetchHodlDisputeEvents", () => {
       expect.any(Number)
     );
   });
+
+  it("continues paging older disputes when a relay cap above 500 still returns new wraps before hitting limit", async () => {
+    const relayCap = 700;
+    const saturatedWraps = Array.from({ length: 1000 }, (_, index) => ({
+      ...mkWrap({
+        author: "spam-author",
+        createdAt: 200,
+        tags: [["p", ARBITER]],
+      }),
+      id: `spam-cap-${index}`,
+      created_at: 200,
+    }));
+    const olderDispute = {
+      ...mkWrap({
+        author: "buyer-author",
+        createdAt: 150,
+        content: "missing delivery",
+        tags: [
+          ["d", PAYMENT_HASH],
+          ["p", ARBITER],
+        ],
+      }),
+      id: "older-dispute-700-cap",
+      created_at: 150,
+    };
+    const allEvents = [...saturatedWraps, olderDispute];
+
+    const nostr = {
+      fetchWithStatus: jest.fn(
+        async ([filter]: [{ until?: number; limit: number }]) => {
+          const matching = allEvents.filter(
+            (event) =>
+              filter.until === undefined || event.created_at <= filter.until
+          );
+          return {
+            events: matching.slice(0, Math.min(filter.limit, relayCap)),
+            complete: true,
+          };
+        }
+      ),
+    };
+
+    const results = await fetchHodlDisputeEvents({
+      nostr: nostr as any,
+      arbiterPubkey: ARBITER,
+      decryptor,
+    });
+
+    expect(
+      results.some(
+        (r) => r.orderId === PAYMENT_HASH && r.authorPubkey === "buyer-author"
+      )
+    ).toBe(true);
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          until: 199,
+          limit: 500,
+        }),
+      ],
+      undefined,
+      undefined,
+      expect.any(Number)
+    );
+  });
 });

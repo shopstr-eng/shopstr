@@ -638,11 +638,7 @@ export async function fetchHodlDisputeEvents(params: {
       }))
     );
     if (events.length < limit) {
-      if (
-        limit > MAX_GIFT_WRAP_CANDIDATES &&
-        events.length > 0 &&
-        fresh.length === 0
-      ) {
+      if (limit > MAX_GIFT_WRAP_CANDIDATES && events.length > 0) {
         const cappedOldest = Math.min(
           ...events.map((event) => event.created_at)
         );
