@@ -1754,8 +1754,20 @@ describe("ClaimButton — redeem melt failure recovery", () => {
       await screen.findByText("Token redemption failed!")
     ).toBeInTheDocument();
     expect(
-      JSON.parse(memoryStorage[STORAGE_KEYS.PENDING_WALLET_MELTS] ?? "[]")
-    ).toHaveLength(1);
+      screen.getByText(
+        "Lightning payout succeeded, but overpaid fee change could not be saved to your Shopstr wallet."
+      )
+    ).toBeInTheDocument();
+    const pendingRecords = JSON.parse(
+      memoryStorage[STORAGE_KEYS.PENDING_WALLET_MELTS] ?? "[]"
+    );
+    expect(pendingRecords).toHaveLength(1);
+    expect(pendingRecords[0]).toMatchObject({
+      meltQuoteId: "melt-quote-1",
+      status: "unknown",
+      recoverableProofs: [keepProof, meltChangeProof],
+      quarantinedProofs: [],
+    });
   });
 
   test("persists pending melt record and saves keep immediately even if melt never returns", async () => {
@@ -1864,5 +1876,235 @@ describe("ClaimButton — redeem melt failure recovery", () => {
       keepProof,
       sendProof,
     ]);
+  });
+
+  test("unpaid melt keeps pending record with send and does not claim sats saved when third tokens write throws QuotaExceededError", async () => {
+    mockSafeMeltProofs.mockResolvedValue({
+      status: "unpaid",
+      meltQuote: { quote: "melt-quote-1" },
+      changeProofs: [],
+      errorMessage: "No route found",
+    });
+    let tokenWrites = 0;
+    (Storage.prototype.setItem as jest.Mock).mockImplementation(
+      (key: string, value: string) => {
+        if (key === STORAGE_KEYS.TOKENS && ++tokenWrites === 3) {
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        }
+        memoryStorage[key] = value;
+      }
+    );
+
+    renderClaimButton("cashuAtoken", { profileLud16: "seller@getalby.com" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/your sats were saved to your Shopstr wallet/i)
+    ).not.toBeInTheDocument();
+    expect(JSON.parse(memoryStorage[STORAGE_KEYS.TOKENS]!)).toEqual([
+      existingProof,
+      keepProof,
+    ]);
+    expect(JSON.parse(memoryStorage[STORAGE_KEYS.HISTORY]!)).toEqual([
+      expect.objectContaining({
+        type: TRANSACTION_TYPES.RECEIVE,
+        amount: 2,
+      }),
+    ]);
+    expect(mockPublishProofEvent).not.toHaveBeenCalledWith(
+      mockNostr,
+      mockSigner,
+      "https://testmint.com",
+      [sendProof],
+      "in",
+      "98"
+    );
+
+    const pendingRecords = JSON.parse(
+      memoryStorage[STORAGE_KEYS.PENDING_WALLET_MELTS] ?? "[]"
+    );
+    expect(pendingRecords).toHaveLength(1);
+    expect(pendingRecords[0]).toMatchObject({
+      meltQuoteId: "melt-quote-1",
+      status: "unknown",
+      recoverableProofs: [keepProof],
+      quarantinedProofs: [sendProof],
+    });
+  });
+
+  test("paid melt keeps actual changeProofs recoverable and does not clear record when third tokens write throws QuotaExceededError", async () => {
+    mockSafeMeltProofs.mockResolvedValue({
+      status: "paid",
+      meltQuote: { quote: "melt-quote-1" },
+      changeProofs: [meltChangeProof],
+    });
+    let tokenWrites = 0;
+    (Storage.prototype.setItem as jest.Mock).mockImplementation(
+      (key: string, value: string) => {
+        if (key === STORAGE_KEYS.TOKENS && ++tokenWrites === 3) {
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        }
+        memoryStorage[key] = value;
+      }
+    );
+
+    renderClaimButton("cashuAtoken", { profileLud16: "seller@getalby.com" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Lightning payout succeeded, but overpaid fee change could not be saved to your Shopstr wallet."
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Token successfully redeemed!")
+    ).not.toBeInTheDocument();
+    expect(JSON.parse(memoryStorage[STORAGE_KEYS.TOKENS]!)).toEqual([
+      existingProof,
+      keepProof,
+    ]);
+    expect(JSON.parse(memoryStorage[STORAGE_KEYS.HISTORY]!)).toEqual([
+      expect.objectContaining({
+        type: TRANSACTION_TYPES.RECEIVE,
+        amount: 2,
+      }),
+    ]);
+    expect(mockPublishProofEvent).not.toHaveBeenCalledWith(
+      mockNostr,
+      mockSigner,
+      "https://testmint.com",
+      [meltChangeProof],
+      "in",
+      "3"
+    );
+
+    const pendingRecords = JSON.parse(
+      memoryStorage[STORAGE_KEYS.PENDING_WALLET_MELTS] ?? "[]"
+    );
+    expect(pendingRecords).toHaveLength(1);
+    expect(pendingRecords[0]).toMatchObject({
+      meltQuoteId: "melt-quote-1",
+      status: "unknown",
+      recoverableProofs: [keepProof, meltChangeProof],
+      quarantinedProofs: [],
+    });
+  });
+
+  test("aborts before melting and keeps pending record when narrowing tokens write throws QuotaExceededError", async () => {
+    let tokenWrites = 0;
+    (Storage.prototype.setItem as jest.Mock).mockImplementation(
+      (key: string, value: string) => {
+        if (key === STORAGE_KEYS.TOKENS && ++tokenWrites === 2) {
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        }
+        memoryStorage[key] = value;
+      }
+    );
+
+    renderClaimButton("cashuAtoken", { profileLud16: "seller@getalby.com" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+    expect(mockSafeMeltProofs).not.toHaveBeenCalled();
+
+    const pendingRecords = JSON.parse(
+      memoryStorage[STORAGE_KEYS.PENDING_WALLET_MELTS] ?? "[]"
+    );
+    expect(pendingRecords).toHaveLength(1);
+    expect(pendingRecords[0]).toMatchObject({
+      meltQuoteId: "melt-quote-1",
+      status: "pending",
+      recoverableProofs: [keepProof],
+      quarantinedProofs: [sendProof],
+    });
+  });
+
+  test("paid melt never clears pre-melt record when both third tokens write and pending-record update throw QuotaExceededError", async () => {
+    mockSafeMeltProofs.mockResolvedValue({
+      status: "paid",
+      meltQuote: { quote: "melt-quote-1" },
+      changeProofs: [meltChangeProof],
+    });
+    let tokenWrites = 0;
+    let pendingWrites = 0;
+    (Storage.prototype.setItem as jest.Mock).mockImplementation(
+      (key: string, value: string) => {
+        if (key === STORAGE_KEYS.TOKENS && ++tokenWrites === 3) {
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        }
+        if (key === STORAGE_KEYS.PENDING_WALLET_MELTS && ++pendingWrites > 1) {
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        }
+        memoryStorage[key] = value;
+      }
+    );
+
+    renderClaimButton("cashuAtoken", { profileLud16: "seller@getalby.com" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Lightning payout succeeded, but overpaid fee change could not be saved to your Shopstr wallet."
+      )
+    ).toBeInTheDocument();
+
+    const pendingRecords = JSON.parse(
+      memoryStorage[STORAGE_KEYS.PENDING_WALLET_MELTS] ?? "[]"
+    );
+    expect(pendingRecords).toHaveLength(1);
+  });
+
+  test("unpaid melt clears record and avoids duplicate tokens when sendProof is already present in wallet", async () => {
+    memoryStorage[STORAGE_KEYS.TOKENS] = JSON.stringify([
+      existingProof,
+      sendProof,
+    ]);
+    mockSafeMeltProofs.mockResolvedValue({
+      status: "unpaid",
+      meltQuote: { quote: "melt-quote-1" },
+      changeProofs: [],
+      errorMessage: "No route found",
+    });
+
+    renderClaimButton("cashuAtoken", { profileLud16: "seller@getalby.com" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Redeem$/i }));
+
+    expect(
+      await screen.findByText("Token redemption failed!")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Lightning payout failed, but your sats were saved to your Shopstr wallet."
+      )
+    ).toBeInTheDocument();
+    expect(JSON.parse(memoryStorage[STORAGE_KEYS.TOKENS]!)).toEqual([
+      existingProof,
+      sendProof,
+      keepProof,
+    ]);
+    expect(
+      JSON.parse(memoryStorage[STORAGE_KEYS.PENDING_WALLET_MELTS] ?? "[]")
+    ).toEqual([]);
   });
 });

@@ -622,17 +622,67 @@ export default function ClaimButton({
     }
   };
 
+  const dedupeProofsBySecret = (candidates: Proof[]): Proof[] => {
+    const seen = new Set<string>();
+    return candidates.filter((proof) => {
+      if (seen.has(proof.secret)) return false;
+      seen.add(proof.secret);
+      return true;
+    });
+  };
+
+  const verifyWalletProofsPersisted = (
+    requiredProofs: Proof[],
+    excludedProofs: Proof[] = []
+  ): boolean => {
+    const requiredSecrets = new Set(
+      requiredProofs.map((proof) => proof.secret)
+    );
+    const excludedSecrets = new Set(
+      excludedProofs
+        .map((proof) => proof.secret)
+        .filter((secret) => !requiredSecrets.has(secret))
+    );
+    if (requiredSecrets.size === 0 && excludedSecrets.size === 0) {
+      return true;
+    }
+
+    const storedTokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
+    if (!Array.isArray(storedTokens)) {
+      return false;
+    }
+    const counts = new Map<string, number>();
+    for (const token of storedTokens) {
+      if (!token?.secret) continue;
+      if (
+        requiredSecrets.has(token.secret) ||
+        excludedSecrets.has(token.secret)
+      ) {
+        counts.set(token.secret, (counts.get(token.secret) ?? 0) + 1);
+      }
+    }
+
+    return (
+      [...requiredSecrets].every((secret) => counts.get(secret) === 1) &&
+      [...excludedSecrets].every((secret) => (counts.get(secret) ?? 0) === 0)
+    );
+  };
+
   const persistWalletProofs = async (
     proofsToSave: Proof[],
-    snapshot = getLocalStorageData()
+    snapshot = getLocalStorageData(),
+    excludedProofs: Proof[] = []
   ) => {
     const existingSecrets = new Set(
       snapshot.tokens.map((storedProof: Proof) => storedProof.secret)
     );
-    const uniqueProofs = proofsToSave.filter(
+    const uniqueProofs = dedupeProofsBySecret(proofsToSave).filter(
       (proof) => !existingSecrets.has(proof.secret)
     );
     storage.setJson(STORAGE_KEYS.TOKENS, [...snapshot.tokens, ...uniqueProofs]);
+    if (!verifyWalletProofsPersisted(proofsToSave, excludedProofs)) {
+      throw new Error("Failed to persist proofs to local wallet");
+    }
 
     if (uniqueProofs.length === 0) return;
 
@@ -710,10 +760,10 @@ export default function ClaimButton({
           const existingSecrets = new Set(
             snapshot.tokens.map((storedProof: Proof) => storedProof.secret)
           );
-          const uniqueKeep = keep.filter(
+          const uniqueKeep = dedupeProofsBySecret(keep).filter(
             (proof) => !existingSecrets.has(proof.secret)
           );
-          const uniqueSend = send.filter(
+          const uniqueSend = dedupeProofsBySecret(send).filter(
             (proof) => !existingSecrets.has(proof.secret)
           );
           const pendingMeltQuoteId = meltQuote.quote ?? invoicePaymentRequest;
@@ -736,11 +786,39 @@ export default function ClaimButton({
           });
           // Once the pending melt record is durable, quarantine `send` out
           // of spendable tokens while persisting spendable `keep` proofs.
-          await persistWalletProofs(uniqueKeep, snapshot);
+          await persistWalletProofs(keep, snapshot, uniqueSend);
 
           const meltOutcome = await safeMeltProofs(wallet, meltQuote, send);
           if (meltOutcome.status === "unpaid") {
-            await persistWalletProofs(send);
+            try {
+              await persistWalletProofs(send);
+              if (!verifyWalletProofsPersisted([...keep, ...send])) {
+                throw new Error(
+                  "Failed to verify returned proofs in local wallet"
+                );
+              }
+            } catch (saveError) {
+              try {
+                recordPendingWalletMelt({
+                  meltQuoteId: pendingMeltQuoteId,
+                  mintUrl: tokenMint,
+                  invoice: invoicePaymentRequest,
+                  ownerPubkey,
+                  status: "unknown",
+                  recoverableProofs: keep,
+                  quarantinedProofs: send,
+                  errorMessage:
+                    meltOutcome.errorMessage ??
+                    "Melt failed; returned proofs could not be saved to wallet",
+                });
+              } catch (recordError) {
+                console.warn(
+                  "Failed to update pending wallet melt record:",
+                  recordError
+                );
+              }
+              throw saveError;
+            }
             try {
               clearPendingWalletMelt(pendingMeltQuoteId);
             } catch (clearError) {
@@ -781,8 +859,40 @@ export default function ClaimButton({
                 `Melt did not complete (${meltOutcome.status})`
             );
           }
-          if (meltOutcome.changeProofs.length > 0) {
-            await persistWalletProofs(meltOutcome.changeProofs);
+          const expectedPaidWalletProofs = dedupeProofsBySecret([
+            ...keep,
+            ...meltOutcome.changeProofs,
+          ]);
+          try {
+            if (meltOutcome.changeProofs.length > 0) {
+              await persistWalletProofs(meltOutcome.changeProofs);
+            }
+            if (!verifyWalletProofsPersisted(expectedPaidWalletProofs)) {
+              throw new Error("Failed to verify wallet proofs after paid melt");
+            }
+          } catch (saveError) {
+            try {
+              recordPendingWalletMelt({
+                meltQuoteId: pendingMeltQuoteId,
+                mintUrl: tokenMint,
+                invoice: invoicePaymentRequest,
+                ownerPubkey,
+                status: "unknown",
+                recoverableProofs: expectedPaidWalletProofs,
+                quarantinedProofs: [],
+                errorMessage:
+                  "Melt paid, but change proofs could not be saved to wallet",
+              });
+            } catch (recordError) {
+              console.warn(
+                "Failed to update pending wallet melt record:",
+                recordError
+              );
+            }
+            setRedemptionFailureMessage(
+              "Lightning payout succeeded, but overpaid fee change could not be saved to your Shopstr wallet."
+            );
+            throw saveError;
           }
           try {
             clearPendingWalletMelt(pendingMeltQuoteId);
