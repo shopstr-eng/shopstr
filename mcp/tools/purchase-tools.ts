@@ -1,5 +1,212 @@
 import { getDbPool } from "@/utils/db/db-service";
+import {
+  decryptMcpSecret,
+  encryptMcpSecret,
+} from "@/utils/mcp/secret-encryption";
 import { canActorUpdateMcpOrderStatus } from "./order-status-auth";
+
+export interface McpIdempotencyRecord {
+  request_hash: string;
+  response_status: number | null;
+  response_body: unknown;
+  lease_until: Date | string;
+  order_id: string | null;
+}
+
+export type McpIdempotencyReservation =
+  | { state: "reserved" }
+  | { state: "replay"; status: number; body: unknown }
+  | { state: "in_progress" }
+  | { state: "reconciliation_required"; orderId: string | null }
+  | { state: "payload_mismatch" };
+
+const MCP_IDEMPOTENCY_TTL_HOURS = 24;
+const MCP_IDEMPOTENCY_LEASE_MINUTES = 15;
+const ENCRYPTED_RESPONSE_SECRET = "__mcpEncryptedSecretV1";
+const SENSITIVE_RESPONSE_FIELDS = new Set(["changeToken", "refundToken"]);
+
+function encryptSensitiveResponseValues(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(encryptSensitiveResponseValues);
+  if (!value || typeof value !== "object") return value;
+
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, entry]) => {
+      if (SENSITIVE_RESPONSE_FIELDS.has(key) && typeof entry === "string") {
+        return [key, { [ENCRYPTED_RESPONSE_SECRET]: encryptMcpSecret(entry) }];
+      }
+      return [key, encryptSensitiveResponseValues(entry)];
+    })
+  );
+}
+
+function decryptSensitiveResponseValues(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(decryptSensitiveResponseValues);
+  if (!value || typeof value !== "object") return value;
+
+  const record = value as Record<string, unknown>;
+  if (
+    Object.keys(record).length === 1 &&
+    typeof record[ENCRYPTED_RESPONSE_SECRET] === "string"
+  ) {
+    return decryptMcpSecret(record[ENCRYPTED_RESPONSE_SECRET] as string);
+  }
+
+  return Object.fromEntries(
+    Object.entries(record).map(([key, entry]) => [
+      key,
+      decryptSensitiveResponseValues(entry),
+    ])
+  );
+}
+
+/** Reserve a key, or return the result already stored for a completed request. */
+export async function reserveMcpIdempotencyKey(
+  apiKeyId: number,
+  idempotencyKey: string,
+  requestHash: string
+): Promise<McpIdempotencyReservation> {
+  const pool = getDbPool();
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query(
+      `DELETE FROM mcp_idempotency_requests
+       WHERE expires_at <= CURRENT_TIMESTAMP AND response_status IS NOT NULL`
+    );
+
+    const inserted = await client.query(
+      `INSERT INTO mcp_idempotency_requests
+         (api_key_id, idempotency_key, request_hash, expires_at, lease_until)
+       VALUES ($1, $2, $3,
+         CURRENT_TIMESTAMP + ($4 * INTERVAL '1 hour'),
+         CURRENT_TIMESTAMP + ($5 * INTERVAL '1 minute'))
+       ON CONFLICT (api_key_id, idempotency_key) DO NOTHING
+       RETURNING request_hash, response_status, response_body`,
+      [
+        apiKeyId,
+        idempotencyKey,
+        requestHash,
+        MCP_IDEMPOTENCY_TTL_HOURS,
+        MCP_IDEMPOTENCY_LEASE_MINUTES,
+      ]
+    );
+
+    if (inserted.rows.length > 0) return { state: "reserved" };
+
+    const existing = await client.query(
+      `SELECT request_hash, response_status, response_body, lease_until, order_id
+       FROM mcp_idempotency_requests
+       WHERE api_key_id = $1 AND idempotency_key = $2`,
+      [apiKeyId, idempotencyKey]
+    );
+    const record = existing.rows[0] as McpIdempotencyRecord | undefined;
+    if (!record) {
+      throw new Error("Idempotency reservation disappeared before it was read");
+    }
+    if (record.request_hash !== requestHash) {
+      return { state: "payload_mismatch" };
+    }
+    if (record.response_status !== null) {
+      return {
+        state: "replay",
+        status: record.response_status,
+        body: decryptSensitiveResponseValues(record.response_body),
+      };
+    }
+    if (new Date(record.lease_until).getTime() <= Date.now()) {
+      return {
+        state: "reconciliation_required",
+        orderId: record.order_id,
+      };
+    }
+    return { state: "in_progress" };
+  } finally {
+    if (client) client.release();
+  }
+}
+
+export async function setMcpIdempotencyOrderId(
+  apiKeyId: number,
+  idempotencyKey: string,
+  requestHash: string,
+  orderId: string
+): Promise<void> {
+  const pool = getDbPool();
+  let client;
+  try {
+    client = await pool.connect();
+    const result = await client.query(
+      `UPDATE mcp_idempotency_requests
+       SET order_id = $1
+       WHERE api_key_id = $2 AND idempotency_key = $3
+         AND request_hash = $4 AND response_status IS NULL
+       RETURNING idempotency_key`,
+      [orderId, apiKeyId, idempotencyKey, requestHash]
+    );
+    if (result.rows.length === 0) {
+      throw new Error("Idempotency request was not reserved");
+    }
+  } finally {
+    if (client) client.release();
+  }
+}
+
+/** Release only a reservation whose handler confirms no order/payment side effect began. */
+export async function releaseMcpIdempotencyKey(
+  apiKeyId: number,
+  idempotencyKey: string,
+  requestHash: string
+): Promise<void> {
+  const pool = getDbPool();
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query(
+      `DELETE FROM mcp_idempotency_requests
+       WHERE api_key_id = $1 AND idempotency_key = $2
+         AND request_hash = $3 AND response_status IS NULL`,
+      [apiKeyId, idempotencyKey, requestHash]
+    );
+  } finally {
+    if (client) client.release();
+  }
+}
+
+export async function completeMcpIdempotencyKey(
+  apiKeyId: number,
+  idempotencyKey: string,
+  requestHash: string,
+  responseStatus: number,
+  responseBody: unknown
+): Promise<void> {
+  const pool = getDbPool();
+  let client;
+  try {
+    client = await pool.connect();
+    const result = await client.query(
+      `UPDATE mcp_idempotency_requests
+       SET response_status = $1, response_body = $2,
+           expires_at = CURRENT_TIMESTAMP + ($6 * INTERVAL '1 hour'),
+           lease_until = CURRENT_TIMESTAMP
+       WHERE api_key_id = $3 AND idempotency_key = $4 AND request_hash = $5
+         AND response_status IS NULL
+       RETURNING idempotency_key`,
+      [
+        responseStatus,
+        JSON.stringify(encryptSensitiveResponseValues(responseBody)),
+        apiKeyId,
+        idempotencyKey,
+        requestHash,
+        MCP_IDEMPOTENCY_TTL_HOURS,
+      ]
+    );
+    if (result.rows.length === 0) {
+      throw new Error("Idempotency request was not reserved or has expired");
+    }
+  } finally {
+    if (client) client.release();
+  }
+}
 
 export interface CreateOrderInput {
   productId: string;

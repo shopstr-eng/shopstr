@@ -1,7 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { lookup } from "dns/promises";
-import net from "net";
 import { applyRateLimit } from "@/utils/rate-limit";
+import { isSafePublicHostname } from "@/utils/network/ip-safety";
 
 // Each call performs an outbound HTTPS fetch + HTML parse; tight per-IP
 // cap to prevent us from being used as an SSRF amplifier.
@@ -50,100 +49,6 @@ function setCachedPreview(key: string, data: OGData): void {
     cache.delete(cachedKey);
   }
   cache.set(key, { data, timestamp: now });
-}
-
-function isPrivateIPv4(ip: string): boolean {
-  const parts = ip.split(".").map(Number);
-  if (
-    parts.length !== 4 ||
-    parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)
-  ) {
-    return true;
-  }
-
-  const [a, b] = parts as [number, number, number, number];
-  if (a === 10) return true;
-  if (a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 0) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a >= 224) return true;
-
-  return false;
-}
-
-function isPrivateIPv6(ip: string): boolean {
-  const normalized = (ip.toLowerCase().split("%")[0] ?? "").trim();
-  if (normalized === "::1" || normalized === "::") return true;
-  if (/^fe[89ab][0-9a-f]:/.test(normalized)) return true;
-  if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
-  if (normalized.startsWith("ff")) return true;
-
-  const mappedPrefix = "::ffff:";
-  if (normalized.startsWith(mappedPrefix)) {
-    const mapped = normalized.slice(mappedPrefix.length);
-    if (net.isIP(mapped) === 4) {
-      return isPrivateIPv4(mapped);
-    }
-    const hexParts = mapped.split(":");
-    const hiHex = hexParts[0];
-    const loHex = hexParts[1];
-    if (
-      hexParts.length === 2 &&
-      hiHex !== undefined &&
-      loHex !== undefined &&
-      /^[0-9a-f]{1,4}$/.test(hiHex) &&
-      /^[0-9a-f]{1,4}$/.test(loHex)
-    ) {
-      const hi = Number.parseInt(hiHex, 16);
-      const lo = Number.parseInt(loHex, 16);
-      const ipv4 = [
-        (hi >> 8) & 0xff,
-        hi & 0xff,
-        (lo >> 8) & 0xff,
-        lo & 0xff,
-      ].join(".");
-      return isPrivateIPv4(ipv4);
-    }
-    return true;
-  }
-
-  return false;
-}
-
-async function isSafePublicHostname(hostname: string): Promise<boolean> {
-  const lowered = hostname.toLowerCase();
-  if (
-    lowered === "localhost" ||
-    lowered.endsWith(".localhost") ||
-    lowered.endsWith(".local")
-  ) {
-    return false;
-  }
-
-  const ipType = net.isIP(hostname);
-  if (ipType === 4) return !isPrivateIPv4(hostname);
-  if (ipType === 6) return !isPrivateIPv6(hostname);
-
-  try {
-    const addresses = await lookup(hostname, { all: true });
-    if (addresses.length === 0) return false;
-
-    for (const addr of addresses) {
-      if (
-        (addr.family === 4 && isPrivateIPv4(addr.address)) ||
-        (addr.family === 6 && isPrivateIPv6(addr.address))
-      ) {
-        return false;
-      }
-    }
-
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function decodeHTMLEntities(str: string): string {
