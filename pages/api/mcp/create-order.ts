@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import {
   Mint as CashuMint,
   Wallet as CashuWallet,
@@ -31,15 +31,23 @@ import {
   listMcpOrdersAsSeller,
   formatOrderForResponse,
   CreateOrderInput,
+  completeMcpIdempotencyKey,
+  releaseMcpIdempotencyKey,
+  reserveMcpIdempotencyKey,
+  setMcpIdempotencyOrderId,
 } from "@/mcp/tools/purchase-tools";
 import {
   ListingNotFoundError,
   resolveLatestListing,
 } from "@/utils/payments/listing-resolution";
 import {
+  getMissingListingSelection,
+  getStockUnits,
   PricingValidationError,
   requireAvailableListing,
+  requiresShippingAddress,
 } from "@/utils/payments/listing-pricing";
+import { hasValidShippingPostcode } from "@/utils/payments/shipping-postcode";
 import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
@@ -50,6 +58,15 @@ import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
 // mint quote pipeline.
 const RATE_LIMIT = { limit: 60, windowMs: 60 * 1000 };
 const PER_KEY_LIMIT = { limit: 30, windowMs: 60 * 1000 };
+const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
+
+type IdempotencyContext = {
+  apiKeyId: number;
+  key: string;
+  requestHash: string;
+  released: boolean;
+  sideEffectsStarted: boolean;
+};
 
 let tablesReady = false;
 
@@ -65,6 +82,25 @@ function generateOrderId(): string {
 }
 
 type PaymentMethod = "lightning" | "cashu";
+
+function hasShippingAddress(address: CreateOrderInput["shippingAddress"]) {
+  if (!address) return false;
+  const {
+    name,
+    address: street,
+    city,
+    stateProvince,
+    country,
+    postalCode,
+  } = address;
+  return (
+    [name, street, city, stateProvince, country].every(
+      (value) => typeof value === "string" && value.trim() !== ""
+    ) &&
+    (postalCode === undefined || typeof postalCode === "string") &&
+    hasValidShippingPostcode(country, postalCode)
+  );
+}
 
 // A seller's settings are split across two events: the user profile (kind 0)
 // holds `p2pk`, the shop profile (kind 30019) holds `paymentMethodDiscounts`.
@@ -125,6 +161,110 @@ export default async function handler(
   };
 
   if (req.method === "POST") {
+    const rawIdempotencyKey = req.headers["idempotency-key"];
+    if (rawIdempotencyKey !== undefined) {
+      if (
+        typeof rawIdempotencyKey !== "string" ||
+        rawIdempotencyKey.trim().length === 0 ||
+        rawIdempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH ||
+        /[\u0000-\u001f\u007f]/.test(rawIdempotencyKey)
+      ) {
+        return res.status(400).json({
+          error: `Idempotency-Key must be a non-empty string of at most ${MAX_IDEMPOTENCY_KEY_LENGTH} characters.`,
+        });
+      }
+
+      const idempotencyKey = rawIdempotencyKey.trim();
+      const requestHash = hashIdempotencyRequest(req.body);
+      try {
+        const reservation = await reserveMcpIdempotencyKey(
+          apiKey.id,
+          idempotencyKey,
+          requestHash
+        );
+
+        if (reservation.state === "payload_mismatch") {
+          return res.status(409).json({
+            error:
+              "This Idempotency-Key was already used with a different request body. Use a new key for a new order.",
+          });
+        }
+        if (reservation.state === "in_progress") {
+          res.setHeader("Retry-After", "5");
+          return res.status(409).json({
+            error:
+              "A request with this Idempotency-Key is still processing. Retry the same request shortly.",
+          });
+        }
+        if (reservation.state === "reconciliation_required") {
+          return res.status(409).json({
+            error:
+              "This request may have created an order, but its result could not be saved. Contact support to reconcile it before retrying.",
+            orderId: reservation.orderId,
+          });
+        }
+        if (reservation.state === "replay") {
+          res.setHeader("Idempotency-Replayed", "true");
+          return res.status(reservation.status).json(reservation.body);
+        }
+
+        const originalJson = res.json.bind(res);
+        const idempotencyContext: IdempotencyContext = {
+          apiKeyId: apiKey.id,
+          key: idempotencyKey,
+          requestHash,
+          released: false,
+          sideEffectsStarted: false,
+        };
+        res.json = (async (body: unknown) => {
+          if (!idempotencyContext.released) {
+            if (
+              res.statusCode >= 500 &&
+              !idempotencyContext.sideEffectsStarted
+            ) {
+              // Transient failures before payment work begins are safe to retry
+              // with this key. If release fails, leave the reservation pending
+              // and skip completion so it cannot turn into a cached 5xx.
+              await releaseIdempotencyAfterEarlyFailure(idempotencyContext);
+            } else {
+              try {
+                await completeMcpIdempotencyKey(
+                  apiKey.id,
+                  idempotencyKey,
+                  requestHash,
+                  res.statusCode,
+                  body
+                );
+              } catch (error) {
+                // The order path may already have created an invoice or spent a
+                // token. Send the response and leave the reservation in place;
+                // after its lease it will require manual reconciliation.
+                console.error(
+                  "Failed to save MCP idempotency response:",
+                  error
+                );
+                res.setHeader("Idempotency-Reconciliation-Required", "true");
+              }
+            }
+          }
+          return originalJson(body);
+        }) as typeof res.json;
+        return await handleCreateOrder(
+          req,
+          res,
+          apiKey.id,
+          apiKey.pubkey,
+          apiKey.encrypted_nsec,
+          idempotencyContext
+        );
+      } catch (error) {
+        console.error("Failed to reserve MCP idempotency key:", error);
+        return res.status(500).json({
+          error: "Failed to process idempotent order request",
+        });
+      }
+    }
+
     return await handleCreateOrder(
       req,
       res,
@@ -145,12 +285,68 @@ export default async function handler(
   return res.status(405).json({ error: "Method not allowed" });
 }
 
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableJson).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(
+        ([key, entryValue]) =>
+          `${JSON.stringify(key)}:${stableJson(entryValue)}`
+      );
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function hashIdempotencyRequest(body: unknown): string {
+  return createHash("sha256")
+    .update(stableJson(body ?? {}))
+    .digest("hex");
+}
+
+async function markIdempotencySideEffect(
+  context: IdempotencyContext | undefined,
+  orderId: string
+) {
+  if (!context) return;
+  await setMcpIdempotencyOrderId(
+    context.apiKeyId,
+    context.key,
+    context.requestHash,
+    orderId
+  );
+  context.sideEffectsStarted = true;
+}
+
+async function releaseIdempotencyAfterEarlyFailure(
+  context: IdempotencyContext | undefined
+) {
+  if (!context || context.released) return;
+  try {
+    await releaseMcpIdempotencyKey(
+      context.apiKeyId,
+      context.key,
+      context.requestHash
+    );
+  } catch (error) {
+    console.error(
+      "Failed to release early MCP idempotency reservation:",
+      error
+    );
+  }
+  context.released = true;
+}
+
 async function handleCreateOrder(
   req: NextApiRequest,
   res: NextApiResponse,
   apiKeyId: number,
   buyerPubkey: string,
-  encryptedNsec?: string | null
+  encryptedNsec?: string | null,
+  idempotencyContext?: IdempotencyContext
 ) {
   const {
     productId,
@@ -207,7 +403,38 @@ async function handleCreateOrder(
       throw error;
     }
 
+    const missingSelection = getMissingListingSelection(product, {
+      selectedSize,
+      selectedVolume,
+      selectedWeight,
+    });
+    if (missingSelection) {
+      return res.status(400).json({
+        error: missingSelection.message,
+        field: missingSelection.field,
+        availableOptions: missingSelection.availableOptions,
+      });
+    }
+
+    if (
+      requiresShippingAddress(product) &&
+      !hasShippingAddress(shippingAddress)
+    ) {
+      return res.status(400).json({
+        error: "Shipping address is required",
+        field: "shippingAddress",
+      });
+    }
+
     const selectedSpecs: Record<string, any> = {};
+    // With a bulk tier the quantity counts bundles, so stock is compared
+    // with the units those bundles hold. An unknown tier is rejected below.
+    const stockUnits = getStockUnits(
+      quantity,
+      selectedBulkUnits && product.bulkPrices?.has(selectedBulkUnits)
+        ? selectedBulkUnits
+        : undefined
+    );
 
     if (selectedSize) {
       if (!product.sizes || !product.sizes.includes(selectedSize)) {
@@ -217,19 +444,22 @@ async function handleCreateOrder(
         });
       }
       const sizeStock = product.sizeQuantities?.get(selectedSize);
-      if (sizeStock !== undefined && sizeStock < quantity) {
+      if (sizeStock !== undefined && sizeStock < stockUnits) {
         return res.status(400).json({
           error: `Insufficient stock for size "${selectedSize}"`,
           available: sizeStock,
-          requested: quantity,
+          requested: stockUnits,
         });
       }
       selectedSpecs.size = selectedSize;
-    } else if (product.quantity !== undefined && product.quantity < quantity) {
+    } else if (
+      product.quantity !== undefined &&
+      product.quantity < stockUnits
+    ) {
       return res.status(400).json({
         error: "Insufficient stock",
         available: product.quantity,
-        requested: quantity,
+        requested: stockUnits,
       });
     }
 
@@ -371,7 +601,8 @@ async function handleCreateOrder(
         shippingAddress || null,
         pricingBlock,
         cashuToken,
-        encryptedNsec
+        encryptedNsec,
+        idempotencyContext
       );
     }
 
@@ -386,7 +617,8 @@ async function handleCreateOrder(
       totalAmount,
       currency,
       shippingAddress || null,
-      pricingBlock
+      pricingBlock,
+      idempotencyContext
     );
   } catch (error) {
     if (error instanceof ListingNotFoundError) {
@@ -460,7 +692,8 @@ async function prepareSellerPayment(
   res: NextApiResponse,
   orderId: string,
   buyerPubkey: string,
-  product: any
+  product: any,
+  idempotencyContext?: IdempotencyContext
 ): Promise<string | null> {
   const userProfile = await getSellerProfile(product.pubkey, 0);
   if (isSellerP2pkEscrowActive(userProfile?.p2pk)) {
@@ -477,6 +710,7 @@ async function prepareSellerPayment(
   }
   const productAddress = `30402:${product.pubkey}:${product.d}`;
 
+  await markIdempotencySideEffect(idempotencyContext, orderId);
   await registerOrderParticipants({
     orderId,
     buyerPubkey,
@@ -497,7 +731,8 @@ async function handleLightningPayment(
   totalAmount: number,
   currency: string,
   shippingAddress: Record<string, string> | null,
-  pricingBlock: any
+  pricingBlock: any,
+  idempotencyContext?: IdempotencyContext
 ) {
   const mint = getTrustedMintUrl();
 
@@ -506,6 +741,7 @@ async function handleLightningPayment(
     amountInSats = await convertOrderTotalToSats(totalAmount, currency);
   } catch (error) {
     if (error instanceof PriceConversionError) {
+      await releaseIdempotencyAfterEarlyFailure(idempotencyContext);
       return res.status(502).json({ error: error.message });
     }
     throw error;
@@ -516,7 +752,8 @@ async function handleLightningPayment(
       res,
       orderId,
       buyerPubkey,
-      product
+      product,
+      idempotencyContext
     );
     if (!productAddress) return;
 
@@ -602,7 +839,8 @@ async function handleCashuPayment(
   shippingAddress: Record<string, string> | null,
   pricingBlock: any,
   cashuToken?: string,
-  encryptedNsec?: string | null
+  encryptedNsec?: string | null,
+  idempotencyContext?: IdempotencyContext
 ) {
   if (!cashuToken) {
     return res.status(400).json({
@@ -644,6 +882,7 @@ async function handleCashuPayment(
       requiredAmount = await convertOrderTotalToSats(totalAmount, currency);
     } catch (error) {
       if (error instanceof PriceConversionError) {
+        await releaseIdempotencyAfterEarlyFailure(idempotencyContext);
         return res.status(502).json({ error: error.message });
       }
       throw error;
@@ -677,7 +916,8 @@ async function handleCashuPayment(
       res,
       orderId,
       buyerPubkey,
-      product
+      product,
+      idempotencyContext
     );
     if (!productAddress) return;
 

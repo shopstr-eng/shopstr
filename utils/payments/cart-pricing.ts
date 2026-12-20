@@ -18,6 +18,8 @@ import {
 import {
   computeListingUnitPricing,
   getAllowedFormTypes,
+  getAvailableStock,
+  getStockUnits,
   parseSelectedBulkOption,
   PricingValidationError,
 } from "@/utils/payments/listing-pricing";
@@ -116,20 +118,10 @@ function normalizeCartItems(items: unknown): NormalizedCartItem[] {
 }
 
 /**
- * Validates `formType` against the resolved listings. The three branches are
- * intentionally asymmetric:
- * - "contact" suppresses shipping cart-wide, so every item must permit
- *   pickup/digital delivery (rejects if any item disallows "contact").
- * - "shipping" rejects only if no item supports shipping: it tolerates
- *   untagged/"Pickup"/"N/A" companions because pages/cart omits undefined
- *   shippingTypes from the UI map and their shipping cost is already 0.
- * - "combined" is always permitted because mixed carts like Pickup + N/A rely
- *   on it and getCartShippingPredicate always charges "Added Cost" items.
- *
- * Runs after requireCurrentListings (so 409 CartListingsChangedError takes
- * precedence) and before computeListingUnitPricing/DB lookups (saving work on
- * rejected requests; a sold-out item with an invalid formType reports
- * "Invalid order type for cart" instead of "Listing is sold out", both 400).
+ * Validates `formType` after stale-listing checks (`409` precedes `400`).
+ * "contact" suppresses shipping cart-wide so every item must allow it;
+ * "shipping" only needs one shippable item (untagged/pickup companions ship free);
+ * "combined" always charges shippable items via `getCartShippingPredicate`.
  */
 function validateCartOrderType(
   formType: CartOrderFormType,
@@ -204,11 +196,13 @@ export async function computeCartPricing(
     // computeListingUnitPricing only rejects sold-out listings, so the
     // requested quantity is checked here. A selected size has its own stock;
     // a missing stock value means unlimited. With a bulk tier, the quantity
-    // counts bundles, as in the MCP create-order route.
-    const availableStock = item.selectedSize
-      ? product.sizeQuantities?.get(item.selectedSize)
-      : product.quantity;
-    if (availableStock !== undefined && item.quantity > availableStock) {
+    // counts bundles and each bundle takes its units from the stock.
+    const availableStock = getAvailableStock(product, item.selectedSize);
+    if (
+      availableStock !== undefined &&
+      getStockUnits(item.quantity, unitPricing.selectedBulkOption) >
+        availableStock
+    ) {
       throw new PricingValidationError(
         `Insufficient stock for "${product.title}"`
       );

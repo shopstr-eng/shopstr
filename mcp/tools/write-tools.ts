@@ -22,6 +22,7 @@ import {
 } from "@/utils/db/db-service";
 import { v4 as uuidv4 } from "uuid";
 import { registerTool } from "./register-tool";
+import { SHIPPING_OPTIONS } from "@/utils/parsers/product-tag-helpers";
 import {
   checkCustomDomainDns,
   CUSTOM_DOMAIN_CNAME_TARGET,
@@ -120,6 +121,51 @@ function errorResponse(message: string, details: string, startTime: number) {
     ],
     isError: true,
   };
+}
+
+const AMOUNT_RE = /^\d+(\.\d+)?$/;
+const AMOUNT_MESSAGE = "Use a plain number, for example 12.50";
+
+// The earlier tools published one tag per subscription frequency and per required field, and
+// "subscription_enabled" instead of "subscription". Readers only look at the first tag of
+// each name, so an update merges them while it carries the old tags over.
+function carryOverTags(
+  existing: string[][],
+  replaced: Set<string | undefined>
+): string[][] {
+  const kept = existing.filter((tag) => !replaced.has(tag[0]!));
+  const merged: Record<string, string[]> = {};
+  const carried: string[][] = [];
+  for (const tag of kept) {
+    const name = tag[0]!;
+    if (name === "subscription_frequency") {
+      merged[name] = [...(merged[name] ?? []), ...tag.slice(1)];
+    } else if (name === "required_customer_info") {
+      merged[name] = [...(merged[name] ?? []), tag[1] ?? ""];
+    } else if (name === "subscription_enabled") {
+      if (
+        !replaced.has("subscription") &&
+        !existing.some((t) => t[0] === "subscription")
+      ) {
+        carried.push(["subscription", tag[1] ?? "false"]);
+      }
+    } else {
+      carried.push(tag);
+    }
+  }
+  if (merged["subscription_frequency"]) {
+    carried.push([
+      "subscription_frequency",
+      ...new Set(merged["subscription_frequency"]),
+    ]);
+  }
+  if (merged["required_customer_info"]) {
+    carried.push([
+      "required_customer_info",
+      merged["required_customer_info"].filter(Boolean).join(", "),
+    ]);
+  }
+  return carried;
 }
 
 // An unparseable date would be published as `valid_until: "NaN"`, which readers drop, so the
@@ -841,7 +887,10 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
     {
       title: z.string().describe("Product title/name"),
       description: z.string().describe("Product description"),
-      price: z.string().describe("Price amount as string"),
+      price: z
+        .string()
+        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+        .describe("Price amount as string"),
       currency: z.string().describe("Currency (e.g. 'USD', 'sats', 'BTC')"),
       images: z
         .array(z.string())
@@ -853,13 +902,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .describe("Array of category tags"),
       location: z.string().optional().describe("Product location"),
       shippingOption: z
-        .string()
+        .enum(SHIPPING_OPTIONS)
         .optional()
         .describe(
           "Shipping type: 'N/A', 'Free', 'Added Cost', 'Pickup', 'Free/Pickup'"
         ),
       shippingCost: z
         .string()
+        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
         .optional()
         .describe("Shipping cost as string (default '0')"),
       quantity: z.string().optional().describe("Available quantity"),
@@ -1028,17 +1078,15 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags.push(["herdshare_agreement", params.herdshareAgreement]);
         }
 
-        if (params.requiredCustomerInfo) {
-          for (const field of params.requiredCustomerInfo) {
-            tags.push(["required_customer_info", field]);
-          }
+        if (params.requiredCustomerInfo?.length) {
+          tags.push([
+            "required_customer_info",
+            params.requiredCustomerInfo.join(", "),
+          ]);
         }
 
         if (params.subscriptionEnabled !== undefined) {
-          tags.push([
-            "subscription_enabled",
-            String(params.subscriptionEnabled),
-          ]);
+          tags.push(["subscription", String(params.subscriptionEnabled)]);
         }
 
         if (params.subscriptionDiscount !== undefined) {
@@ -1048,10 +1096,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           ]);
         }
 
-        if (params.subscriptionFrequencies) {
-          for (const freq of params.subscriptionFrequencies) {
-            tags.push(["subscription_frequency", freq]);
-          }
+        if (params.subscriptionFrequencies?.length) {
+          tags.push([
+            "subscription_frequency",
+            ...params.subscriptionFrequencies,
+          ]);
         }
 
         const created_at = Math.floor(Date.now() / 1000);
@@ -1131,13 +1180,24 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .string()
         .optional()
         .describe("Updated product description"),
-      price: z.string().optional().describe("Updated price"),
+      price: z
+        .string()
+        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+        .optional()
+        .describe("Updated price"),
       currency: z.string().optional().describe("Updated currency"),
       images: z.array(z.string()).optional().describe("Updated image URLs"),
       categories: z.array(z.string()).optional().describe("Updated categories"),
       location: z.string().optional().describe("Updated location"),
-      shippingOption: z.string().optional().describe("Updated shipping type"),
-      shippingCost: z.string().optional().describe("Updated shipping cost"),
+      shippingOption: z
+        .enum(SHIPPING_OPTIONS)
+        .optional()
+        .describe("Updated shipping type"),
+      shippingCost: z
+        .string()
+        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+        .optional()
+        .describe("Updated shipping cost"),
       quantity: z.string().optional().describe("Updated quantity"),
       condition: z.string().optional().describe("Updated condition"),
       status: z.string().optional().describe("Updated status"),
@@ -1234,6 +1294,15 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         }
         const shippingOption = params.shippingOption || oldShipping?.[1];
         if ((params.shippingOption || params.shippingCost) && shippingOption) {
+          if (
+            !(SHIPPING_OPTIONS as readonly string[]).includes(shippingOption)
+          ) {
+            return errorResponse(
+              "Invalid shipping type",
+              `The stored shipping type "${shippingOption}" is not one the site reads. Send shippingOption as well, one of: ${SHIPPING_OPTIONS.join(", ")}`,
+              startTime
+            );
+          }
           // an old cost only carries over while the shipping type is the same
           const oldCost =
             shippingOption === oldShipping?.[1] ? oldShipping?.[2] : undefined;
@@ -1301,17 +1370,15 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags.push(["herdshare_agreement", params.herdshareAgreement]);
         }
 
-        if (params.requiredCustomerInfo) {
-          for (const field of params.requiredCustomerInfo) {
-            tags.push(["required_customer_info", field]);
-          }
+        if (params.requiredCustomerInfo?.length) {
+          tags.push([
+            "required_customer_info",
+            params.requiredCustomerInfo.join(", "),
+          ]);
         }
 
         if (params.subscriptionEnabled !== undefined) {
-          tags.push([
-            "subscription_enabled",
-            String(params.subscriptionEnabled),
-          ]);
+          tags.push(["subscription", String(params.subscriptionEnabled)]);
         }
 
         if (params.subscriptionDiscount !== undefined) {
@@ -1321,10 +1388,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           ]);
         }
 
-        if (params.subscriptionFrequencies) {
-          for (const freq of params.subscriptionFrequencies) {
-            tags.push(["subscription_frequency", freq]);
-          }
+        if (params.subscriptionFrequencies?.length) {
+          tags.push([
+            "subscription_frequency",
+            ...params.subscriptionFrequencies,
+          ]);
         }
 
         const created_at = Math.floor(Date.now() / 1000);
@@ -1341,12 +1409,18 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           [params.pickupLocations, "pickup_location"],
           [params.weights, "weight"],
           [params.requiredCustomerInfo, "required_customer_info"],
+          // the seller form's name for the same field, which readers prefer
+          [params.requiredCustomerInfo, "required"],
           [params.subscriptionFrequencies, "subscription_frequency"],
         ];
         for (const [value, name] of lists) {
           if (value) replaced.add(name);
         }
-        tags.push(...existing.tags.filter((tag) => !replaced.has(tag[0]!)));
+        // what these tools used to publish instead of "subscription"
+        if (params.subscriptionEnabled !== undefined) {
+          replaced.add("subscription_enabled");
+        }
+        tags.push(...carryOverTags(existing.tags, replaced));
 
         const eventTemplate: EventTemplate = {
           created_at,
@@ -2403,22 +2477,36 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (apiKey.permissions !== "full_access") return permissionError();
 
       try {
-        const { getDbPool } = await import("@/utils/db/db-service");
-        const pool = getDbPool();
-        let client;
-        try {
-          client = await pool.connect();
-          await client.query(
-            `UPDATE message_events SET is_read = TRUE WHERE id = ANY($1)`,
-            [params.messageIds]
-          );
-        } finally {
-          if (client) client.release();
+        let updatedCount = 0;
+        if (params.messageIds.length > 0) {
+          const { getDbPool } = await import("@/utils/db/db-service");
+          const pool = getDbPool();
+          let client;
+          try {
+            client = await pool.connect();
+            const result = await client.query(
+              `UPDATE message_events
+               SET is_read = TRUE
+               WHERE id = ANY($1)
+                 AND (
+                   pubkey = $2
+                   OR EXISTS (
+                     SELECT 1
+                     FROM jsonb_array_elements(tags) elem
+                     WHERE elem->>0 = 'p' AND elem->>1 = $2
+                   )
+                 )`,
+              [params.messageIds, apiKey.pubkey]
+            );
+            updatedCount = result?.rowCount ?? 0;
+          } finally {
+            if (client) client.release();
+          }
         }
 
         return successResponse(
           {
-            markedRead: params.messageIds.length,
+            markedRead: updatedCount,
             messageIds: params.messageIds,
           },
           startTime

@@ -333,7 +333,7 @@ async function reconcilePendingChange(
         proofs = proofs.filter((proof) => !entry.inputs.includes(proof.secret));
         const blinded =
           (quote as { change?: SerializedBlindedSignature[] }).change ?? [];
-        if (blinded.length > 0) {
+        if (blinded.length > 0 && entry.outputs.length > 0) {
           try {
             const changeProofs = wallet.createMeltChangeProofs(
               entry.outputs.map((output) => OutputData.deserialize(output)),
@@ -557,9 +557,11 @@ export async function payInvoiceFromAgentWallet(
         .flatMap((event) => event.pendingChange ?? [])
         .flatMap((entry) => entry.inputs)
     );
-    const proofs = events
-      .flatMap((event) => event.proofs)
-      .filter((proof) => !quarantined.has(proof.secret));
+    const allProofs = events.flatMap((event) => event.proofs);
+    const proofs = allProofs.filter((proof) => !quarantined.has(proof.secret));
+    const quarantinedProofs = allProofs.filter((proof) =>
+      quarantined.has(proof.secret)
+    );
     if (proofs.length === 0) throw noProofs();
 
     const meltQuote = await withMintRetry(
@@ -611,15 +613,14 @@ export async function payInvoiceFromAgentWallet(
     // earlier unresolved melts ride along so staging this payment cannot
     // retire their recovery data.
     const carriedChange = events.flatMap((event) => event.pendingChange ?? []);
+    const keyset = wallet.keyChain.getKeyset();
     let changeOutputs: OutputData[] | undefined;
-    let thisChange: PendingChange | undefined;
     // Size the NUT-08 blanks from the ACTUAL excess the mint can turn into
     // change: send inputs minus the quote amount. wallet.send can add mint
     // input fees on top of the quoted fee reserve, so feeReserve alone can
     // under-size (or skip) the blanks.
     const excess = sumProofAmounts(swap.send) - amount;
     if (excess > 0) {
-      const keyset = wallet.keyChain.getKeyset();
       // Mirror the wallet's own NUT-08 preparation: ceil(log2(excess))
       // zero-amount blanks.
       const blankCount = Math.ceil(Math.log2(excess)) || 1;
@@ -628,18 +629,26 @@ export async function payInvoiceFromAgentWallet(
         keyset,
         Array(blankCount).fill(0)
       );
-      thisChange = {
-        quote: meltQuote.quote,
-        keysetId: keyset.id,
-        inputs: swap.send.map((proof) => proof.secret),
-        outputs: changeOutputs.map((output) => OutputData.serialize(output)),
-      };
     }
+    // Always record a PendingChange entry when swap.send is non-empty so even
+    // exact-excess melts (excess <= 0) stay quarantined and reconciled if the
+    // melt ends pending or unknown.
+    const thisChange: PendingChange | undefined =
+      swap.send.length > 0
+        ? {
+            quote: meltQuote.quote,
+            keysetId: keyset.id,
+            inputs: swap.send.map((proof) => proof.secret),
+            outputs: changeOutputs
+              ? changeOutputs.map((output) => OutputData.serialize(output))
+              : [],
+          }
+        : undefined;
 
     const stagedId = await replaceProofEvents(
       signer,
       mint,
-      [...swap.keep, ...swap.send],
+      [...quarantinedProofs, ...swap.keep, ...swap.send],
       events.map((event) => event.id),
       thisChange ? [...carriedChange, thisChange] : carriedChange
     );
@@ -674,7 +683,11 @@ export async function payInvoiceFromAgentWallet(
     // to the next payment.
     let changeProofs = melt.changeProofs;
     let retainedChange = carriedChange;
-    if (thisChange && changeProofs.length === 0) {
+    if (
+      thisChange &&
+      thisChange.outputs.length > 0 &&
+      changeProofs.length === 0
+    ) {
       const blinded =
         (
           melt.meltQuote as
@@ -698,7 +711,7 @@ export async function payInvoiceFromAgentWallet(
       eventId = await replaceProofEvents(
         signer,
         mint,
-        [...swap.keep, ...changeProofs],
+        [...quarantinedProofs, ...swap.keep, ...changeProofs],
         stagedId ? [stagedId] : [],
         // This melt's change is now in changeProofs; only entries from
         // earlier, still-unresolved melts carry forward.
