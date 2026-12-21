@@ -65,6 +65,13 @@ import {
   summarizeReportEvents,
 } from "@/utils/nostr/report-moderation";
 
+function getMerchantQuality(averageScore: number): string {
+  if (averageScore >= 0.75) return "Trustworthy";
+  if (averageScore >= 0.5) return "Solid";
+  if (averageScore >= 0.25) return "Questionable";
+  return "Don't trust, don't bother verifying";
+}
+
 export function normalizeNpub(
   npub: string | string[] | undefined
 ): string | null {
@@ -122,18 +129,7 @@ function MarketplacePage({
 
   const [wotFilter, setWotFilter] = useState(false);
 
-  const [merchantReview, setMerchantReview] = useState(0);
-  const [merchantQuality, setMerchantQuality] = useState("");
   const [filteredProducts, setFilteredProducts] = useState<ProductData[]>([]);
-  const [productReviewMap, setProductReviewMap] = useState(
-    new Map<string, Map<string, string[][]>>()
-  );
-  const [isFetchingReviews, setIsFetchingReviews] = useState(false);
-
-  const [shopBannerURL, setShopBannerURL] = useState("");
-  const [shopAbout, setShopAbout] = useState("");
-  const [isFetchingShop, setIsFetchingShop] = useState(false);
-  const [rawEvent, setRawEvent] = useState<Event | undefined>(undefined);
   const [showRawEventModal, setShowRawEventModal] = useState(false);
   const [showEventIdModal, setShowEventIdModal] = useState(false);
 
@@ -147,6 +143,23 @@ function MarketplacePage({
   const reportsContext = useContext(ReportsContext);
   const productEventContext = useContext(ProductContext);
   const profileMapContext = useContext(ProfileMapContext);
+
+  // This page stays mounted between shops, so read everything about the open
+  // shop from its pubkey. Copies in state would show up on the next shop.
+  const shopProfile: ShopProfile | undefined =
+    shopMapContext.shopData.get(focusedPubkey);
+  const shopBannerURL = shopProfile?.content.ui?.banner ?? "";
+  const shopAbout = shopProfile?.content.about ?? "";
+  const rawEvent = shopProfile?.event;
+  const productReviewMap = reviewsContext.productReviewsData.get(focusedPubkey);
+  const merchantScores =
+    reviewsContext.merchantReviewsData.get(focusedPubkey) ?? [];
+  const merchantReview =
+    merchantScores.length > 0
+      ? merchantScores.reduce((a, b) => a + b, 0) / merchantScores.length
+      : 0;
+  const merchantQuality =
+    merchantScores.length > 0 ? getMerchantQuality(merchantReview) : "";
 
   const { pubkey: userPubkey, isLoggedIn: loggedIn } =
     useContext(SignerContext);
@@ -232,65 +245,6 @@ function MarketplacePage({
   ]);
 
   useEffect(() => {
-    setIsFetchingReviews(true);
-    if (
-      focusedPubkey &&
-      reviewsContext.merchantReviewsData.has(focusedPubkey) &&
-      typeof reviewsContext.merchantReviewsData.get(focusedPubkey) !=
-        "undefined" &&
-      reviewsContext.productReviewsData.has(focusedPubkey) &&
-      typeof reviewsContext.productReviewsData.get(focusedPubkey) != "undefined"
-    ) {
-      const merchantScoresMap = reviewsContext.merchantReviewsData;
-      const productReviewMap =
-        reviewsContext.productReviewsData.get(focusedPubkey);
-      if (merchantScoresMap && productReviewMap) {
-        for (const [pubkey, scores] of merchantScoresMap.entries()) {
-          if (pubkey === focusedPubkey) {
-            const averageScore =
-              scores.reduce((a, b) => a + b, 0) / scores.length;
-            setMerchantReview(averageScore);
-          }
-        }
-        setProductReviewMap(productReviewMap);
-      }
-    }
-    setIsFetchingReviews(false);
-  }, [focusedPubkey, reviewsContext]);
-
-  useEffect(() => {
-    if (!reviewsContext.merchantReviewsData.has(focusedPubkey)) {
-      setMerchantQuality("");
-    } else if (merchantReview >= 0.75) {
-      setMerchantQuality("Trustworthy");
-    } else if (merchantReview >= 0.5) {
-      setMerchantQuality("Solid");
-    } else if (merchantReview >= 0.25) {
-      setMerchantQuality("Questionable");
-    } else {
-      setMerchantQuality("Don't trust, don't bother verifying");
-    }
-  }, [reviewsContext, merchantReview]);
-
-  useEffect(() => {
-    setIsFetchingShop(true);
-    if (
-      focusedPubkey &&
-      shopMapContext.shopData.has(focusedPubkey) &&
-      typeof shopMapContext.shopData.get(focusedPubkey) != "undefined"
-    ) {
-      const shopProfile: ShopProfile | undefined =
-        shopMapContext.shopData.get(focusedPubkey);
-      if (shopProfile) {
-        setShopBannerURL(shopProfile.content.ui.banner);
-        setShopAbout(shopProfile.content.about);
-        setRawEvent(shopProfile.event);
-      }
-    }
-    setIsFetchingShop(false);
-  }, [focusedPubkey, shopMapContext]);
-
-  useEffect(() => {
     setIsFetchingFollows(followsContext.isLoading);
   }, [followsContext.isLoading]);
 
@@ -350,7 +304,7 @@ function MarketplacePage({
       <div className="space-y-4">
         {filteredProducts.map((product) => {
           const productReviews = product.d
-            ? productReviewMap.get(product.d)
+            ? productReviewMap?.get(product.d)
             : undefined;
           const isExpired = product.expiration
             ? Date.now() / 1000 > product.expiration
@@ -449,7 +403,7 @@ function MarketplacePage({
   return (
     <div className="mx-auto w-full">
       <div className="bg-light-bg dark:bg-dark-bg flex max-w-[100%] flex-col px-3 pb-2">
-        {shopBannerURL != "" && focusedPubkey != "" && !isFetchingShop ? (
+        {shopBannerURL != "" && focusedPubkey != "" ? (
           <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div ref={searchBarRef} className="w-full sm:order-2 sm:w-auto">
               <Input
@@ -674,7 +628,7 @@ function MarketplacePage({
             <p className="text-base">{shopAbout}</p>
           </div>
         )}
-        {selectedSection === "reviews" && !isFetchingReviews && (
+        {selectedSection === "reviews" && (
           <div className="text-light-text dark:text-dark-text flex w-full flex-col justify-start bg-transparent px-4 py-8">
             <h2 className="pb-2 text-2xl font-bold">Reviews</h2>
             {merchantQuality !== "" ? (
