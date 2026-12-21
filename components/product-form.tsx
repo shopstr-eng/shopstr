@@ -157,7 +157,7 @@ export default function ProductForm({
           "Size Quantities": new Map<string, number>(),
           "Volume Prices": new Map<string, number>(),
           "Weight Prices": new Map<string, number>(),
-          "Bulk Prices": new Map<number, number>(),
+          "Bulk Prices": [],
         },
   });
 
@@ -268,61 +268,48 @@ export default function ProductForm({
         tags.push(["image", image]);
       });
 
-    if (data["Volumes"]) {
-      getOptionNames(data["Volumes"]).forEach((volume) => {
-        const price =
-          (data["Volume Prices"] as Map<string, number>).get(volume) || 0;
-        tags.push(["volume", volume, price.toString()]);
+      (data["Category"] as string).split(",").forEach((category) => {
+        tags.push(["t", category]);
       });
       tags.push(["t", "shopstr"]);
 
-    if (data["Weights"]) {
-      getOptionNames(data["Weights"]).forEach((weight) => {
-        const price =
-          (data["Weight Prices"] as Map<string, number>).get(weight) || 0;
-        tags.push(["weight", weight, price.toString()]);
-      });
-    }
+      if (quantity !== undefined) {
+        tags.push(["quantity", String(quantity)]);
+      }
 
-    if (data["Bulk Pricing Enabled"] && data["Bulk Prices"]) {
-      const bulkPrices = data["Bulk Prices"] as unknown as BulkTier[];
-      bulkPrices.forEach(([units, price]) => {
-        if (units > 0 && price > 0) {
-          tags.push(["bulk", units.toString(), price.toString()]);
-        }
-      });
-    }
+      if (data["Sizes"]) {
+        const sizesArray = Array.isArray(data["Sizes"])
+          ? data["Sizes"]
+          : (data["Sizes"] as string).split(",").filter(Boolean);
+        const sizeQuantities = data["Size Quantities"] as
+          Map<string, number> | undefined;
+        sizesArray.forEach((size) => {
+          const quantity = sizeQuantities?.get(size) ?? 0;
+          tags.push(["size", size, quantity.toString()]);
+        });
+      }
 
       if (data["Volumes"]) {
-        const volumesArray = Array.isArray(data["Volumes"])
-          ? data["Volumes"]
-          : (data["Volumes"] as string).split(",").filter(Boolean);
         const volumePrices = data["Volume Prices"] as
           Map<string, number> | undefined;
-        volumesArray.forEach((volume) => {
+        getOptionNames(data["Volumes"]).forEach((volume) => {
           const price = volumePrices?.get(volume) ?? 0;
           tags.push(["volume", volume, price.toString()]);
         });
       }
 
       if (data["Weights"]) {
-        const weightsArray = Array.isArray(data["Weights"])
-          ? data["Weights"]
-          : (data["Weights"] as string).split(",").filter(Boolean);
         const weightPrices = data["Weight Prices"] as
           Map<string, number> | undefined;
-        weightsArray.forEach((weight) => {
+        getOptionNames(data["Weights"]).forEach((weight) => {
           const price = weightPrices?.get(weight) ?? 0;
           tags.push(["weight", weight, price.toString()]);
         });
       }
 
       if (data["Bulk Pricing Enabled"] && data["Bulk Prices"]) {
-        const bulkPrices = data["Bulk Prices"] as unknown as Map<
-          number,
-          number
-        >;
-        bulkPrices.forEach((price, units) => {
+        const bulkPrices = data["Bulk Prices"] as unknown as BulkTier[];
+        bulkPrices.forEach(([units, price]) => {
           if (units > 0 && price > 0) {
             tags.push(["bulk", units.toString(), price.toString()]);
           }

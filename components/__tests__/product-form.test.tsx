@@ -503,6 +503,8 @@ it("re-enables the submit button and shows an error message when PostListing fai
   );
   expect(editButton).toBeEnabled();
   consoleErrorSpy.mockRestore();
+});
+
 it.each([
   { tag: "volume", option: "250g", other: "500g" },
   { tag: "weight", option: "1kg", other: "2kg" },
