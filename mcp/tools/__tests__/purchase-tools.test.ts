@@ -62,6 +62,21 @@ beforeEach(() => {
 });
 
 describe("MCP order idempotency persistence", () => {
+  const leaseUntil = "2026-12-21 15:00:00.123456+00";
+
+  it("preserves the database lease precision on a new reservation", async () => {
+    const { query } = mockDbPool((sql) => ({
+      rows: sql.includes("INSERT INTO") ? [{ lease_until: leaseUntil }] : [],
+    }));
+    await expect(
+      reserveMcpIdempotencyKey(1, "key-1", "hash-1")
+    ).resolves.toEqual({
+      state: "reserved",
+      leaseUntil,
+    });
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
   it("replays the saved response and encrypts spendable Cashu tokens at rest", async () => {
     process.env.MCP_ENCRYPTION_KEY = "test-only-mcp-encryption-key";
     const body = {
@@ -92,7 +107,14 @@ describe("MCP order idempotency persistence", () => {
       return { rows: [] };
     });
 
-    await completeMcpIdempotencyKey(1, "key-1", "hash-1", 402, body);
+    await completeMcpIdempotencyKey(
+      1,
+      "key-1",
+      "hash-1",
+      402,
+      body,
+      leaseUntil
+    );
     expect(JSON.stringify(storedBody)).not.toContain("cashu-change-secret");
     expect(JSON.stringify(storedBody)).not.toContain("cashu-refund-secret");
     const replay = await reserveMcpIdempotencyKey(1, "key-1", "hash-1");
@@ -128,7 +150,7 @@ describe("MCP order idempotency persistence", () => {
       if (sql.includes("INSERT INTO mcp_idempotency_requests"))
         return { rows: [] };
       if (sql.includes("SET lease_until"))
-        return { rows: [{ idempotency_key: "key-1" }] };
+        return { rows: [{ lease_until: leaseUntil }] };
       if (sql.includes("SELECT request_hash"))
         return {
           rows: [
@@ -146,6 +168,7 @@ describe("MCP order idempotency persistence", () => {
 
     expect(await reserveMcpIdempotencyKey(1, "key-1", "hash-1")).toEqual({
       state: "reserved",
+      leaseUntil,
     });
     const takeOver = query.mock.calls.find(([sql]) =>
       String(sql).includes("SET lease_until")
@@ -166,10 +189,10 @@ describe("MCP order idempotency persistence", () => {
     const { query } = mockDbPool(() => ({
       rows: [{ idempotency_key: "key-1" }],
     }));
-    await setMcpIdempotencyOrderId(1, "key-1", "hash-1", "order-1");
+    await setMcpIdempotencyOrderId(1, "key-1", "hash-1", "order-1", leaseUntil);
     expect(query).toHaveBeenCalledWith(
       expect.stringContaining("lease_until > CURRENT_TIMESTAMP"),
-      ["order-1", 1, "key-1", "hash-1"]
+      ["order-1", 1, "key-1", "hash-1", leaseUntil]
     );
   });
 
@@ -188,21 +211,27 @@ describe("MCP order idempotency persistence", () => {
     );
   });
 
-  it("supports tagging an order and releasing a reservation before side effects", async () => {
+  it("checks the handler's original lease on each write", async () => {
     const { query } = mockDbPool(() => ({
       rows: [{ idempotency_key: "key-1" }],
     }));
-    await setMcpIdempotencyOrderId(1, "key-1", "hash-1", "order-1");
-    await releaseMcpIdempotencyKey(1, "key-1", "hash-1");
+    await setMcpIdempotencyOrderId(1, "key-1", "hash-1", "order-1", leaseUntil);
+    await releaseMcpIdempotencyKey(1, "key-1", "hash-1", leaseUntil);
+    await completeMcpIdempotencyKey(1, "key-1", "hash-1", 200, {}, leaseUntil);
     expect(query).toHaveBeenNthCalledWith(
       1,
-      expect.stringContaining("SET order_id = $1"),
-      ["order-1", 1, "key-1", "hash-1"]
+      expect.stringContaining("lease_until = $5"),
+      ["order-1", 1, "key-1", "hash-1", leaseUntil]
     );
     expect(query).toHaveBeenNthCalledWith(
       2,
-      expect.stringContaining("DELETE FROM mcp_idempotency_requests"),
-      [1, "key-1", "hash-1"]
+      expect.stringContaining("lease_until = $4"),
+      [1, "key-1", "hash-1", leaseUntil]
+    );
+    expect(query).toHaveBeenNthCalledWith(
+      3,
+      expect.stringContaining("lease_until = $7"),
+      [200, "{}", 1, "key-1", "hash-1", 24, leaseUntil]
     );
   });
 });

@@ -60,6 +60,7 @@ type IdempotencyContext = {
   apiKeyId: number;
   key: string;
   requestHash: string;
+  leaseUntil: string;
   released: boolean;
   sideEffectsStarted: boolean;
 };
@@ -190,6 +191,7 @@ export default async function handler(
           apiKeyId: apiKey.id,
           key: idempotencyKey,
           requestHash,
+          leaseUntil: reservation.leaseUntil,
           released: false,
           sideEffectsStarted: false,
         };
@@ -210,7 +212,8 @@ export default async function handler(
                   idempotencyKey,
                   requestHash,
                   res.statusCode,
-                  body
+                  body,
+                  idempotencyContext.leaseUntil
                 );
               } catch (error) {
                 // The order path may already have created an invoice or spent a
@@ -293,7 +296,8 @@ async function markIdempotencySideEffect(
     context.apiKeyId,
     context.key,
     context.requestHash,
-    orderId
+    orderId,
+    context.leaseUntil
   );
   context.sideEffectsStarted = true;
 }
@@ -306,7 +310,8 @@ async function releaseIdempotencyAfterEarlyFailure(
     await releaseMcpIdempotencyKey(
       context.apiKeyId,
       context.key,
-      context.requestHash
+      context.requestHash,
+      context.leaseUntil
     );
   } catch (error) {
     console.error(
