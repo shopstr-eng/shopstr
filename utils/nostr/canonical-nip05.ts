@@ -95,45 +95,169 @@ export function parseNip05Identifier(
   };
 }
 
+function parseIPv4Octets(
+  address: string
+): [number, number, number, number] | null {
+  const parts = address.split(".").map((segment) => {
+    if (!/^\d{1,3}$/.test(segment)) return NaN;
+    return Number(segment);
+  });
+  if (
+    parts.length !== 4 ||
+    parts.some((octet) => Number.isNaN(octet) || octet < 0 || octet > 255)
+  ) {
+    return null;
+  }
+
+  return parts as [number, number, number, number];
+}
+
+function isPrivateIPv4Octets(first: number, second: number): boolean {
+  return (
+    first === 0 ||
+    first === 10 ||
+    first === 127 ||
+    (first === 100 && second >= 64 && second <= 127) ||
+    (first === 169 && second === 254) ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) ||
+    (first === 198 && (second === 18 || second === 19)) ||
+    first >= 224
+  );
+}
+
+function isPrivateIPv4UpperHextet(hi: number): boolean {
+  return isPrivateIPv4Octets((hi >> 8) & 0xff, hi & 0xff);
+}
+
+function parseIPv6Side(
+  side: string,
+  allowEmbeddedIPv4: boolean
+): number[] | null {
+  if (side === "") return [];
+  const parts = side.split(":");
+  const hextets: number[] = [];
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i] ?? "";
+    const isLast = i === parts.length - 1;
+    if (allowEmbeddedIPv4 && isLast && part.includes(".")) {
+      const octets = parseIPv4Octets(part);
+      if (!octets) return null;
+      hextets.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      continue;
+    }
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    hextets.push(Number.parseInt(part, 16));
+  }
+
+  return hextets;
+}
+
+function parseIPv6Hextets(address: string): number[] | null {
+  const normalized = (address.trim().toLowerCase().split("%")[0] ?? "").trim();
+  if (isIP(normalized) !== 6) return null;
+
+  const doubleColonIndex = normalized.indexOf("::");
+  if (doubleColonIndex === -1) {
+    const hextets = parseIPv6Side(normalized, true);
+    return hextets && hextets.length === 8 ? hextets : null;
+  }
+
+  if (normalized.indexOf("::", doubleColonIndex + 2) !== -1) return null;
+  const left = parseIPv6Side(normalized.slice(0, doubleColonIndex), false);
+  const right = parseIPv6Side(normalized.slice(doubleColonIndex + 2), true);
+  if (!left || !right) return null;
+
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function isPrivateIPv6(address: string): boolean {
+  const hextets = parseIPv6Hextets(address);
+  if (!hextets) return true;
+
+  const [h0 = 0, h1 = 0, h2 = 0, h3 = 0, h4 = 0, h5 = 0, h6 = 0, h7 = 0] =
+    hextets;
+
+  // Unspecified (::) and loopback (::1)
+  if (
+    h0 === 0 &&
+    h1 === 0 &&
+    h2 === 0 &&
+    h3 === 0 &&
+    h4 === 0 &&
+    h5 === 0 &&
+    h6 === 0 &&
+    (h7 === 0 || h7 === 1)
+  ) {
+    return true;
+  }
+
+  // IPv4-mapped IPv6 (::ffff:0:0/96)
+  if (
+    h0 === 0 &&
+    h1 === 0 &&
+    h2 === 0 &&
+    h3 === 0 &&
+    h4 === 0 &&
+    h5 === 0xffff
+  ) {
+    return isPrivateIPv4UpperHextet(h6);
+  }
+
+  // IPv4-translated SIIT (::ffff:0:0:0/96)
+  if (
+    h0 === 0 &&
+    h1 === 0 &&
+    h2 === 0 &&
+    h3 === 0 &&
+    h4 === 0xffff &&
+    h5 === 0
+  ) {
+    return isPrivateIPv4UpperHextet(h6);
+  }
+
+  // Deprecated IPv4-compatible IPv6 (::/96)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    return isPrivateIPv4UpperHextet(h6);
+  }
+
+  // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+  if (h0 === 0x0064 && h1 === 0xff9b) {
+    if (h2 === 1) return true;
+    if (h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+      return isPrivateIPv4UpperHextet(h6);
+    }
+  }
+
+  // Discard-only (100::/64)
+  if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) return true;
+
+  // Unique local (fc00::/7), link-local (fe80::/10), site-local (fec0::/10), multicast (ff00::/8)
+  if ((h0 & 0xfe00) === 0xfc00) return true;
+  if ((h0 & 0xffc0) === 0xfe80) return true;
+  if ((h0 & 0xffc0) === 0xfec0) return true;
+  if ((h0 & 0xff00) === 0xff00) return true;
+
+  // 6to4 (2002::/16) embedding a private IPv4 address
+  if (h0 === 0x2002) return isPrivateIPv4UpperHextet(h1);
+
+  return false;
+}
+
 export function isPrivateOrLocalIp(address: string): boolean {
   const version = isIP(address);
   if (version === 4) {
-    const octets = address.split(".").map(Number);
-    if (octets.length !== 4 || octets.some((octet) => Number.isNaN(octet))) {
-      return true;
-    }
-
-    const first = octets[0] ?? -1;
-    const second = octets[1] ?? -1;
-    return (
-      first === 0 ||
-      first === 10 ||
-      first === 127 ||
-      (first === 100 && second >= 64 && second <= 127) ||
-      (first === 169 && second === 254) ||
-      (first === 172 && second >= 16 && second <= 31) ||
-      (first === 192 && second === 168) ||
-      (first === 198 && (second === 18 || second === 19)) ||
-      first >= 224
-    );
+    const octets = parseIPv4Octets(address);
+    if (!octets) return true;
+    return isPrivateIPv4Octets(octets[0], octets[1]);
   }
 
   if (version === 6) {
-    const normalizedAddress = address.toLowerCase();
-    const ipv4MappedPrefix = "::ffff:";
-    if (normalizedAddress.startsWith(ipv4MappedPrefix)) {
-      return isPrivateOrLocalIp(
-        normalizedAddress.slice(ipv4MappedPrefix.length)
-      );
-    }
-
-    return (
-      normalizedAddress === "::" ||
-      normalizedAddress === "::1" ||
-      normalizedAddress.startsWith("fc") ||
-      normalizedAddress.startsWith("fd") ||
-      /^fe[89ab]/.test(normalizedAddress)
-    );
+    return isPrivateIPv6(address);
   }
 
   return true;

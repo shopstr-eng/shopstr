@@ -483,6 +483,35 @@ describe("canonical NIP-05 verifier", () => {
   });
 
   it.each([
+    "0:0:0:0:0:0:0:1",
+    "0:0:0:0:0:0:0:0",
+    "0:0:0:0:0:ffff:127.0.0.1",
+    "0:0:0:0:0:ffff:169.254.169.254",
+    "::ffff:0:127.0.0.1",
+    "::127.0.0.1",
+    "64:ff9b::127.0.0.1",
+    "64:ff9b:1::1",
+    "fec0::1",
+    "ff02::1",
+    "100::1",
+    "2002:7f00:1::1",
+    "fc00::1",
+    "fe80::1",
+  ])("classifies private/non-public IPv6 address %s as blocked", (address) => {
+    expect(isPrivateOrLocalIp(address)).toBe(true);
+  });
+
+  it.each([
+    "2001:4860:4860::8888",
+    "2606:4700:4700::1111",
+    "::ffff:93.184.216.34",
+    "64:ff9b::93.184.216.34",
+    "2002:5db8:d822::1",
+  ])("allows public IPv6 address %s", (address) => {
+    expect(isPrivateOrLocalIp(address)).toBe(false);
+  });
+
+  it.each([
     "0.0.0.0",
     "10.0.0.1",
     "100.64.0.1",
