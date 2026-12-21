@@ -642,17 +642,17 @@ function MarketplacePage({
                   setWotFilter={setWotFilter}
                 />
               ) : null}
-              {hasActiveFilters && (
-                <Button
-                  variant="flat"
-                  size="sm"
-                  className="text-light-text dark:text-dark-text shrink-0"
-                  onClick={handleClearFilters}
-                >
-                  Clear filters
-                </Button>
-              )}
             </div>
+            {hasActiveFilters && (
+              <Button
+                variant="flat"
+                size="sm"
+                className="text-light-text dark:text-dark-text shrink-0"
+                onClick={handleClearFilters}
+              >
+                Clear filters
+              </Button>
+            )}
           </div>
         )}
         {focusedPubkey && profileReportSignal.level !== "none" && (
