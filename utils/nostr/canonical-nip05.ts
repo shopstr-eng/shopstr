@@ -1,12 +1,12 @@
 // SOURCE OF TRUTH — copied into packages/shopstr-mcp/src/generated/ at build time. Do not duplicate this logic elsewhere.
-// The address check comes from ../network/ip-safety, which is copied along with this file.
-// The sync script adds the ".js" that the standalone package's NodeNext build needs; Next.js cannot resolve it.
+// The address check comes from ../network/ip-safety.js, which is copied along with this file.
+// utils/network/ip-safety.js re-exports the .ts file so the app's bundler can resolve the .js import (as utils/parsers/product-tag-helpers.js does).
 import { lookup } from "node:dns/promises";
 import type { IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { LookupFunction } from "node:net";
-import { isPrivateIPv4, isPrivateIPv6 } from "../network/ip-safety";
+import { isPrivateIPv4, isPrivateIPv6 } from "../network/ip-safety.js";
 
 export const NIP05_REQUEST_TIMEOUT_MS = 10000;
 export const MAX_NIP05_RESPONSE_BYTES = 64 * 1024;

@@ -21,15 +21,10 @@ const files = [
     to: "product-tag-helpers.ts",
   },
   // These two keep the repo's folder layout, because canonical-nip05.ts
-  // imports "../network/ip-safety". The app's bundler cannot resolve a ".js"
-  // import to a .ts file, but this package's NodeNext build needs it, so the
-  // copy gets the extension added.
+  // imports "../network/ip-safety.js".
   {
     from: "utils/nostr/canonical-nip05.ts",
     to: "nostr/canonical-nip05.ts",
-    replace: [
-      ['from "../network/ip-safety";', 'from "../network/ip-safety.js";'],
-    ],
   },
   {
     from: "utils/network/ip-safety.ts",
@@ -53,13 +48,7 @@ for (const file of files) {
     });
   }
 
-  let sourceContents = await readFile(source, "utf8");
-  for (const [search, replacement] of file.replace ?? []) {
-    if (!sourceContents.includes(search)) {
-      throw new Error(`Expected ${search} in ${source}`);
-    }
-    sourceContents = sourceContents.replaceAll(search, replacement);
-  }
+  const sourceContents = await readFile(source, "utf8");
   await mkdir(path.dirname(destination), { recursive: true });
   await writeFile(
     destination,
