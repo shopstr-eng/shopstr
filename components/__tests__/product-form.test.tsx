@@ -40,19 +40,20 @@ jest.mock("@heroui/react", () => {
     ),
     Input: ({
       label,
+      "aria-label": ariaLabel,
       type,
       value,
       onChange,
       endContent,
       errorMessage,
     }: ComponentProps<"input"> & {
-      label: string;
+      label?: string;
       endContent?: ReactNode;
       errorMessage?: string;
     }) => (
       <>
         <input
-          aria-label={label}
+          aria-label={label ?? ariaLabel}
           type={type}
           value={value ?? ""}
           onChange={onChange}
@@ -166,6 +167,11 @@ function renderEdit(event: NostrEvent, d?: string) {
         d,
         quantity: parseTags(event)?.quantity,
         visibility: parseTags(event)?.visibility,
+        volumes: parseTags(event)?.volumes,
+        volumePrices: parseTags(event)?.volumePrices,
+        weights: parseTags(event)?.weights,
+        weightPrices: parseTags(event)?.weightPrices,
+        bulkPrices: parseTags(event)?.bulkPrices,
         rawEvent: event,
       })}
       handleModalToggle={jest.fn()}
@@ -497,4 +503,146 @@ it("re-enables the submit button and shows an error message when PostListing fai
   );
   expect(editButton).toBeEnabled();
   consoleErrorSpy.mockRestore();
+it.each([
+  { tag: "volume", option: "250g", other: "500g" },
+  { tag: "weight", option: "1kg", other: "2kg" },
+])(
+  "asks for a price before saving a $tag that has none",
+  async ({ tag, option, other }) => {
+    renderEdit(
+      {
+        ...previousEvent,
+        tags: [...previousEvent.tags, [tag, option, "0"], [tag, other, "1800"]],
+      },
+      "my-listing"
+    );
+    submitEdit();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Set a price of at least 1 for each ${tag}.`
+    );
+    expect(PostListing).not.toHaveBeenCalled();
+
+    fireEvent.change(
+      screen.getByRole("spinbutton", { name: `${option} price` }),
+      { target: { value: "900" } }
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+    expect(tags.filter(([name]) => name === tag)).toEqual([
+      [tag, option, "900"],
+      [tag, other, "1800"],
+    ]);
+  }
+);
+
+it.each(["volume", "weight"])(
+  "saves a %s whose name has a comma and a space",
+  async (tag) => {
+    renderEdit(
+      {
+        ...previousEvent,
+        tags: [...previousEvent.tags, [tag, "Glass, 1L", "900"]],
+      },
+      "my-listing"
+    );
+    submitEdit();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Set a price of at least 1 for each ${tag}.`
+    );
+
+    for (const [option, price] of [
+      ["Glass", "900"],
+      ["1L", "950"],
+    ]) {
+      fireEvent.change(
+        screen.getByRole("spinbutton", { name: `${option} price` }),
+        { target: { value: price } }
+      );
+    }
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+    expect(tags.filter(([name]) => name === tag)).toEqual([
+      [tag, "Glass", "900"],
+      [tag, "1L", "950"],
+    ]);
+  }
+);
+
+describe("bulk tiers", () => {
+  const bulkEvent = {
+    ...previousEvent,
+    tags: [...previousEvent.tags, ["bulk", "2", "18"], ["bulk", "20", "150"]],
+  };
+  const unitsInputs = () =>
+    screen.getAllByRole("spinbutton", { name: "Units" });
+  const priceInputs = () =>
+    screen.getAllByRole("spinbutton", { name: "Total Price" });
+  const savedBulkTags = () =>
+    jest
+      .mocked(PostListing)
+      .mock.calls[0]![0].filter(([name]) => name === "bulk");
+
+  it("keeps the other tier when the units pass through its value while typing", async () => {
+    renderEdit(bulkEvent, "my-listing");
+
+    // Typing 25 over 20 passes through 2, which the other tier already uses.
+    fireEvent.change(unitsInputs()[1]!, { target: { value: "2" } });
+    fireEvent.change(unitsInputs()[1]!, { target: { value: "25" } });
+
+    expect(unitsInputs().map((input) => input.getAttribute("value"))).toEqual([
+      "2",
+      "25",
+    ]);
+    expect(priceInputs().map((input) => input.getAttribute("value"))).toEqual([
+      "18",
+      "150",
+    ]);
+
+    submitEdit();
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(savedBulkTags()).toEqual([
+      ["bulk", "2", "18"],
+      ["bulk", "25", "150"],
+    ]);
+  });
+
+  it("keeps a new tier in place while its units are typed", async () => {
+    renderEdit(bulkEvent, "my-listing");
+    fireEvent.click(screen.getByRole("button", { name: "Add Bulk Tier" }));
+
+    fireEvent.change(unitsInputs()[2]!, { target: { value: "1" } });
+    fireEvent.change(unitsInputs()[2]!, { target: { value: "10" } });
+    fireEvent.change(priceInputs()[2]!, { target: { value: "80" } });
+
+    expect(unitsInputs().map((input) => input.getAttribute("value"))).toEqual([
+      "2",
+      "20",
+      "10",
+    ]);
+
+    submitEdit();
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(savedBulkTags()).toEqual([
+      ["bulk", "2", "18"],
+      ["bulk", "20", "150"],
+      ["bulk", "10", "80"],
+    ]);
+  });
+
+  it("asks for different units instead of dropping a tier", async () => {
+    renderEdit(bulkEvent, "my-listing");
+    fireEvent.change(unitsInputs()[1]!, { target: { value: "2" } });
+    submitEdit();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Each bulk tier needs a different number of units."
+    );
+    expect(PostListing).not.toHaveBeenCalled();
+  });
 });

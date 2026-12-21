@@ -67,5 +67,11 @@ export function useHodlOrders(
       clearTimeout(timer);
     };
   }, [signer, pubkey, arbiter]);
-  return state.owner === pubkey ? state : { orders: EMPTY_ORDERS, error: null };
+  return state.owner === pubkey
+    ? { ...state, isLoading: false }
+    : {
+        orders: EMPTY_ORDERS,
+        error: null,
+        isLoading: Boolean(signer && pubkey),
+      };
 }

@@ -19,6 +19,10 @@ const listMcpOrdersAsSellerMock = jest.fn();
 const formatOrderForResponseMock = jest.fn();
 const updateMcpOrderPaymentMock = jest.fn();
 const saveMcpLightningPaymentMock = jest.fn();
+const reserveMcpIdempotencyKeyMock = jest.fn();
+const completeMcpIdempotencyKeyMock = jest.fn();
+const releaseMcpIdempotencyKeyMock = jest.fn();
+const setMcpIdempotencyOrderIdMock = jest.fn();
 
 const getTokenMetadataMock = jest.fn();
 const registerOrderParticipantsMock = jest.fn();
@@ -82,6 +86,14 @@ jest.mock("@/mcp/tools/purchase-tools", () => ({
     updateMcpOrderPaymentMock(...args),
   saveMcpLightningPayment: (...args: unknown[]) =>
     saveMcpLightningPaymentMock(...args),
+  reserveMcpIdempotencyKey: (...args: unknown[]) =>
+    reserveMcpIdempotencyKeyMock(...args),
+  completeMcpIdempotencyKey: (...args: unknown[]) =>
+    completeMcpIdempotencyKeyMock(...args),
+  releaseMcpIdempotencyKey: (...args: unknown[]) =>
+    releaseMcpIdempotencyKeyMock(...args),
+  setMcpIdempotencyOrderId: (...args: unknown[]) =>
+    setMcpIdempotencyOrderIdMock(...args),
 }));
 
 jest.mock("@cashu/cashu-ts", () => ({
@@ -269,10 +281,21 @@ beforeEach(async () => {
   handler = mod.default;
   saveMcpLightningPaymentMock.mockResolvedValue(undefined);
   registerOrderParticipantsMock.mockResolvedValue("created");
+  reserveMcpIdempotencyKeyMock.mockResolvedValue({ state: "reserved" });
+  completeMcpIdempotencyKeyMock.mockResolvedValue(undefined);
+  releaseMcpIdempotencyKeyMock.mockResolvedValue(undefined);
+  setMcpIdempotencyOrderIdMock.mockResolvedValue(undefined);
 });
 
-async function createOrder(body: Record<string, unknown>) {
-  const req = createMockRequest({ method: "POST", body });
+async function createOrder(
+  body: Record<string, unknown>,
+  headers: Record<string, string> = {}
+) {
+  const req = createMockRequest({
+    method: "POST",
+    body,
+    headers: { host: "localhost:5000", ...headers },
+  });
   const res = createMockResponse();
   await handler(req, res as unknown as NextApiResponse);
   return res;
@@ -435,6 +458,104 @@ describe("request gating & routing", () => {
       expect(listingRowsMock).not.toHaveBeenCalled();
       expect(getMcpOrderMock).not.toHaveBeenCalled();
       expect(listMcpOrdersMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("idempotency responses", () => {
+    const requestBody = { productId: "product-1" };
+
+    it("replays the original order and Lightning invoice for the same key", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+      const first = await createOrder(requestBody, {
+        "idempotency-key": "purchase-1",
+      });
+      expect(first.statusCode).toBe(402);
+      expect(completeMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      reserveMcpIdempotencyKeyMock.mockResolvedValueOnce({
+        state: "replay",
+        status: first.statusCode,
+        body: first.jsonBody,
+      });
+
+      const replay = await createOrder(requestBody, {
+        "idempotency-key": "purchase-1",
+      });
+
+      expect(replay.statusCode).toBe(402);
+      expect(replay.jsonBody).toEqual(first.jsonBody);
+      expect(replay.headers["Idempotency-Replayed"]).toBe("true");
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
+      expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("releases the key after a transient listing lookup failure and safely retries", async () => {
+      const { DatabaseUnavailableError } =
+        await import("@/utils/db/db-service");
+      listingRowsMock
+        .mockRejectedValueOnce(new DatabaseUnavailableError("database offline"))
+        .mockResolvedValueOnce([makeProductEvent([["price", "1000", "sats"]])]);
+
+      const first = await createOrder(requestBody, {
+        "idempotency-key": "purchase-listing-retry",
+      });
+      expect(first.statusCode).toBe(503);
+      expect(releaseMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(completeMcpIdempotencyKeyMock).not.toHaveBeenCalled();
+
+      const retry = await createOrder(requestBody, {
+        "idempotency-key": "purchase-listing-retry",
+      });
+      expect(retry.statusCode).toBe(402);
+      expect(reserveMcpIdempotencyKeyMock).toHaveBeenCalledTimes(2);
+      expect(completeMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
+      expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns 409 for a changed body or an in-progress attempt", async () => {
+      reserveMcpIdempotencyKeyMock
+        .mockResolvedValueOnce({ state: "payload_mismatch" })
+        .mockResolvedValueOnce({ state: "in_progress" });
+      const mismatch = await createOrder(requestBody, {
+        "idempotency-key": "purchase-2",
+      });
+      const inProgress = await createOrder(requestBody, {
+        "idempotency-key": "purchase-3",
+      });
+
+      expect(mismatch.statusCode).toBe(409);
+      expect(inProgress.statusCode).toBe(409);
+      expect(inProgress.headers["Retry-After"]).toBe("5");
+      expect(listingRowsMock).not.toHaveBeenCalled();
+    });
+
+    it("sends a completed response if saving it fails and blocks a later retry for reconciliation", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+      completeMcpIdempotencyKeyMock.mockRejectedValueOnce(
+        new Error("db unavailable")
+      );
+      const first = await createOrder(requestBody, {
+        "idempotency-key": "purchase-4",
+      });
+      expect(first.statusCode).toBe(402);
+      expect(first.headers["Idempotency-Reconciliation-Required"]).toBe("true");
+      expect(setMcpIdempotencyOrderIdMock).toHaveBeenCalledTimes(1);
+
+      reserveMcpIdempotencyKeyMock.mockResolvedValueOnce({
+        state: "reconciliation_required",
+        orderId: "mcp_existing",
+      });
+      const retry = await createOrder(requestBody, {
+        "idempotency-key": "purchase-4",
+      });
+      expect(retry.statusCode).toBe(409);
+      expect(retry.jsonBody).toMatchObject({ orderId: "mcp_existing" });
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
+      expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -606,6 +727,52 @@ describe("handleCreateOrder validation & pricing", () => {
       });
     });
   });
+
+  describe.each(["lightning", "cashu"])(
+    "required product selections with %s",
+    (paymentMethod) => {
+      it.each([
+        ["selectedSize", "Size selection is required", ["M"]],
+        ["selectedVolume", "Volume selection is required", ["250ml"]],
+        ["selectedWeight", "Weight selection is required", ["100g"]],
+      ])(
+        "rejects a missing %s before payment",
+        async (field, error, options) => {
+          listingRowsMock.mockResolvedValue([
+            makeProductEvent([
+              ["price", "1000", "sats"],
+              ["size", "S", "0"],
+              ["size", "M", "2"],
+              ["volume", "250ml", "1500"],
+              ["weight", "100g", "800"],
+            ]),
+          ]);
+
+          const res = await createOrder({
+            productId: "product-1",
+            paymentMethod,
+            cashuToken: "cashu-token",
+            selectedSize: "M",
+            selectedVolume: "250ml",
+            selectedWeight: "100g",
+            [field]: undefined,
+          });
+
+          expect(res.statusCode).toBe(400);
+          expect(res.jsonBody).toEqual({
+            error,
+            field,
+            availableOptions: options,
+          });
+          expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+          expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+          expect(getTokenMetadataMock).not.toHaveBeenCalled();
+          expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+          expect(createMcpOrderMock).not.toHaveBeenCalled();
+        }
+      );
+    }
+  );
 
   describe("size selection", () => {
     it("rejects an unrecognized selectedSize, listing availableSizes", async () => {
@@ -887,7 +1054,122 @@ describe("handleCreateOrder validation & pricing", () => {
     });
   });
 
-  describe("shipping cost", () => {
+  describe("bulk bundle stock", () => {
+    it("rejects bundles whose units are more than the listing stock", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["quantity", "15"],
+          ["bulk", "10", "9000"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedBulkUnits: 10,
+        quantity: 2,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: "Insufficient stock",
+        available: 15,
+        requested: 20,
+      });
+    });
+
+    it("rejects bundles whose units are more than the selected size's stock", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["size", "S", "15"],
+          ["bulk", "10", "9000"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedSize: "S",
+        selectedBulkUnits: 10,
+        quantity: 2,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: 'Insufficient stock for size "S"',
+        available: 15,
+        requested: 20,
+      });
+    });
+
+    it("still names an unknown bulk tier instead of reporting stock", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["quantity", "15"],
+          ["bulk", "10", "9000"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedBulkUnits: 99,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: "Invalid bulk tier: 99 units",
+      });
+    });
+  });
+
+  describe("shipping address and cost", () => {
+    const address = {
+      name: "Ada Lovelace",
+      address: "1 Infinite Loop",
+      city: "Cupertino",
+      postalCode: "95014",
+      stateProvince: "CA",
+      country: "US",
+    };
+
+    describe.each(["lightning", "cashu"])("%s", (paymentMethod) => {
+      it.each([
+        ["Added Cost", undefined],
+        ["Free", undefined],
+        ["Free", {}],
+        ["Added Cost", { ...address, address: "  " }],
+      ] as const)(
+        "rejects %s shipping with address %j before payment",
+        async (shippingType, shippingAddress) => {
+          listingRowsMock.mockResolvedValue([
+            makeProductEvent([
+              ["price", "1000", "sats"],
+              ["shipping", shippingType, "300", "sats"],
+            ]),
+          ]);
+
+          const res = await createOrder({
+            productId: "product-1",
+            paymentMethod,
+            cashuToken: "cashu-token",
+            shippingAddress,
+          });
+
+          expect(res.statusCode).toBe(400);
+          expect(res.jsonBody).toMatchObject({
+            error: "Shipping address is required",
+            field: "shippingAddress",
+          });
+          expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+          expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+          expect(getTokenMetadataMock).not.toHaveBeenCalled();
+          expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+          expect(createMcpOrderMock).not.toHaveBeenCalled();
+        }
+      );
+    });
+
     it.each(["Free", "Free/Pickup", "Pickup", "N/A"])(
       "zeroes shippingCost for shippingType %s even if the listing's tag carries a nonzero cost",
       async (shippingType) => {
@@ -898,7 +1180,10 @@ describe("handleCreateOrder validation & pricing", () => {
           ]),
         ]);
 
-        const res = await createOrder({ productId: "product-1" });
+        const res = await createOrder({
+          productId: "product-1",
+          shippingAddress: shippingType === "Free" ? address : undefined,
+        });
 
         expect(res.statusCode).toBe(402);
         expect(pricingOf(res)).toMatchObject({
@@ -916,7 +1201,10 @@ describe("handleCreateOrder validation & pricing", () => {
         ]),
       ]);
 
-      const res = await createOrder({ productId: "product-1" });
+      const res = await createOrder({
+        productId: "product-1",
+        shippingAddress: address,
+      });
 
       expect(res.statusCode).toBe(402);
       expect(pricingOf(res)).toMatchObject({
@@ -1492,6 +1780,29 @@ describe("handleLightningPayment", () => {
       expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
       expect(createMcpOrderMock).not.toHaveBeenCalled();
     });
+
+    it("releases the key after an early conversion failure so the same request can retry safely", async () => {
+      withPricedProduct([["price", "100", "USD"]]);
+      getSatoshiValueMock
+        .mockRejectedValueOnce(new Error("Rate lookup rejected"))
+        .mockResolvedValueOnce(150_000);
+
+      const first = await createOrder(
+        { productId: "product-1" },
+        { "idempotency-key": "purchase-early-failure" }
+      );
+      expect(first.statusCode).toBe(502);
+      expect(releaseMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(completeMcpIdempotencyKeyMock).not.toHaveBeenCalled();
+
+      const retry = await createOrder(
+        { productId: "product-1" },
+        { "idempotency-key": "purchase-early-failure" }
+      );
+      expect(retry.statusCode).toBe(402);
+      expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
+      expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
+    });
   });
 });
 
@@ -1758,14 +2069,24 @@ describe("handleCashuPayment", () => {
     });
 
     it("sends the seller token to the seller before marking the order paid", async () => {
+      withPricedProduct([
+        ["price", "1000", "sats"],
+        ["size", "M", "5"],
+        ["volume", "250ml", "1000"],
+        ["weight", "100g", "800"],
+      ]);
       getTokenMetadataMock.mockReturnValueOnce(
         tokenMetadata({ proofs: [{ amount: amountObject(2000) }] })
       );
-      await createCashuOrder({
+      const res = await createCashuOrder({
         quantity: 2,
+        selectedSize: "M",
+        selectedVolume: "250ml",
+        selectedWeight: "100g",
         shippingAddress: { name: "Ann", city: "Oslo" },
       });
 
+      expect(res.statusCode).toBe(201);
       const orderId = createMcpOrderMock.mock.calls[0]?.[0] as string;
       expect(sendOrderPaymentDmMock).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1774,6 +2095,11 @@ describe("handleCashuPayment", () => {
           sellerPubkey: SELLER_PUBKEY,
           productAddress: `30402:${SELLER_PUBKEY}:listing-1`,
           quantity: 2,
+          selectedSpecs: expect.objectContaining({
+            size: "M",
+            volume: "250ml",
+            weight: "100g",
+          }),
           amount: 2000,
           token: "cashuBseller",
           shippingAddress: { name: "Ann", city: "Oslo" },
