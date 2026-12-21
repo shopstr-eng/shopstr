@@ -15,32 +15,28 @@ jest.mock("next/router", () => ({
   useRouter: jest.fn(() => ({ push: jest.fn() })),
 }));
 
-jest.mock(
-  "@heroui/react",
-  () => ({
-    Button: ({ children, type, onClick, onKeyDown }: any) => (
-      <button type={type || "button"} onClick={onClick} onKeyDown={onKeyDown}>
-        {children}
-      </button>
-    ),
-    Input: ({ label, value, onChange, onBlur, type = "text" }: any) => (
-      <label>
-        {label}
-        <input
-          aria-label={label}
-          type={type}
-          value={value}
-          onChange={onChange}
-          onBlur={onBlur}
-        />
-      </label>
-    ),
-    Image: ({ src, alt, className }: any) => (
-      <img src={src} alt={alt} className={className} />
-    ),
-  }),
-  { virtual: true }
-);
+jest.mock("@heroui/react", () => ({
+  Button: ({ children, type, onClick, onKeyDown }: any) => (
+    <button type={type || "button"} onClick={onClick} onKeyDown={onKeyDown}>
+      {children}
+    </button>
+  ),
+  Input: ({ label, value, onChange, onBlur, type = "text" }: any) => (
+    <label>
+      {label}
+      <input
+        aria-label={label}
+        type={type}
+        value={value}
+        onChange={onChange}
+        onBlur={onBlur}
+      />
+    </label>
+  ),
+  Image: ({ src, alt, className }: any) => (
+    <img src={src} alt={alt} className={className} />
+  ),
+}));
 
 jest.mock("@/components/utility-components/file-uploader", () => ({
   FileUploaderButton: jest.fn(() => (

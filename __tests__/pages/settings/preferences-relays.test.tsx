@@ -16,64 +16,57 @@ jest.mock("nostr-tools", () => ({
   Relay: { connect: jest.fn() },
 }));
 
-jest.mock(
-  "@heroui/react",
-  () => {
-    const React = require("react");
-    return {
-      Modal: ({ isOpen, children }: any) =>
-        isOpen
-          ? React.createElement("div", { role: "dialog" }, children)
-          : null,
-      ModalContent: ({ children }: any) =>
-        React.createElement(
-          React.Fragment,
-          null,
-          typeof children === "function" ? children(() => {}) : children
-        ),
-      ModalHeader: ({ children }: any) =>
-        React.createElement("h2", null, children),
-      ModalBody: ({ children }: any) =>
-        React.createElement("div", null, children),
-      ModalFooter: ({ children }: any) =>
-        React.createElement("div", null, children),
-      Button: ({ children, onClick, type }: any) =>
-        React.createElement(
-          "button",
-          { onClick, type: type ?? "button" },
-          children
-        ),
-      Textarea: ({
-        value,
-        onChange,
-        onBlur,
-        onKeyDown,
-        placeholder,
-        isInvalid,
-        errorMessage,
-      }: any) =>
-        React.createElement(
-          "div",
-          null,
-          React.createElement("textarea", {
-            placeholder,
-            value: value ?? "",
-            onChange,
-            onBlur,
-            onKeyDown,
-          }),
-          isInvalid && errorMessage
-            ? React.createElement("span", null, errorMessage)
-            : null
-        ),
-      Radio: ({ children }: any) =>
-        React.createElement("label", null, children),
-      RadioGroup: ({ children }: any) =>
-        React.createElement("div", null, children),
-    };
-  },
-  { virtual: true }
-);
+jest.mock("@heroui/react", () => {
+  const React = require("react");
+  return {
+    Modal: ({ isOpen, children }: any) =>
+      isOpen ? React.createElement("div", { role: "dialog" }, children) : null,
+    ModalContent: ({ children }: any) =>
+      React.createElement(
+        React.Fragment,
+        null,
+        typeof children === "function" ? children(() => {}) : children
+      ),
+    ModalHeader: ({ children }: any) =>
+      React.createElement("h2", null, children),
+    ModalBody: ({ children }: any) =>
+      React.createElement("div", null, children),
+    ModalFooter: ({ children }: any) =>
+      React.createElement("div", null, children),
+    Button: ({ children, onClick, type }: any) =>
+      React.createElement(
+        "button",
+        { onClick, type: type ?? "button" },
+        children
+      ),
+    Textarea: ({
+      value,
+      onChange,
+      onBlur,
+      onKeyDown,
+      placeholder,
+      isInvalid,
+      errorMessage,
+    }: any) =>
+      React.createElement(
+        "div",
+        null,
+        React.createElement("textarea", {
+          placeholder,
+          value: value ?? "",
+          onChange,
+          onBlur,
+          onKeyDown,
+        }),
+        isInvalid && errorMessage
+          ? React.createElement("span", null, errorMessage)
+          : null
+      ),
+    Radio: ({ children }: any) => React.createElement("label", null, children),
+    RadioGroup: ({ children }: any) =>
+      React.createElement("div", null, children),
+  };
+});
 
 jest.mock("@heroicons/react/24/outline", () => ({
   InformationCircleIcon: () => null,
