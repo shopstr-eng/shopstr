@@ -1862,8 +1862,37 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
-        const { updateMcpOrderAddress } =
-          await import("@/mcp/tools/purchase-tools");
+        const {
+          getMcpOrder,
+          isMcpOrderAddressEditable,
+          updateMcpOrderAddress,
+        } = await import("@/mcp/tools/purchase-tools");
+
+        const order = await getMcpOrder(params.orderId);
+
+        if (!order || order.buyer_pubkey !== apiKey.pubkey) {
+          return errorResponse(
+            "Order not found",
+            `No order found with ID "${params.orderId}" for your account`,
+            startTime
+          );
+        }
+
+        if (params.sellerPubkey !== order.seller_pubkey) {
+          return errorResponse(
+            "Seller mismatch",
+            `Provided seller pubkey does not match order "${params.orderId}"`,
+            startTime
+          );
+        }
+
+        if (!isMcpOrderAddressEditable(order.order_status)) {
+          return errorResponse(
+            "Cannot update order address",
+            `Shipping address cannot be updated once order status is "${order.order_status}".`,
+            startTime
+          );
+        }
 
         const updatedOrder = await updateMcpOrderAddress(
           params.orderId,
@@ -1873,8 +1902,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         if (!updatedOrder) {
           return errorResponse(
-            "Order not found",
-            `No order found with ID "${params.orderId}" for your account`,
+            "Cannot update order address",
+            `Order "${params.orderId}" can no longer be modified for your account.`,
             startTime
           );
         }
@@ -1896,7 +1925,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: message,
           kind: 14,
           tags: [
-            ["p", params.sellerPubkey],
+            ["p", updatedOrder.seller_pubkey],
             ["subject", "address-change"],
             ["order", params.orderId],
             ["address", params.newAddress],
@@ -1909,7 +1938,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const sellerWrap = await createGiftWrapEvent(
           JSON.stringify(fullInnerEvent),
-          params.sellerPubkey,
+          updatedOrder.seller_pubkey,
           { signer }
         );
 
@@ -1933,7 +1962,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             newAddress: params.newAddress,
             addressChangeMessageSent: delivery.relayDelivered,
             ...delivery,
-            sellerPubkey: params.sellerPubkey,
+            sellerPubkey: updatedOrder.seller_pubkey,
             orderUpdated: true,
           },
           startTime

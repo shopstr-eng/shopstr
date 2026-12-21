@@ -76,6 +76,7 @@ jest.mock("@/utils/nostr/relay-config", () => ({
 }));
 
 jest.mock("@/mcp/tools/purchase-tools", () => ({
+  ...jest.requireActual("@/mcp/tools/purchase-tools"),
   getMcpOrder: jest.fn(),
   updateMcpOrderStatus: jest.fn(),
   updateMcpOrderAddress: jest.fn(),
@@ -2101,7 +2102,91 @@ describe("registerWriteTools — (community & messaging)", () => {
       );
     }
 
-    it("returns 'Order not found' when updateMcpOrderAddress resolves null", async () => {
+    function buyerOrder(overrides: Record<string, any> = {}) {
+      return mockMcpOrder({
+        buyer_pubkey: TEST_PUBKEY,
+        seller_pubkey: "seller-pubkey",
+        order_status: "pending",
+        ...overrides,
+      });
+    }
+
+    it("returns 'Order not found' when getMcpOrder resolves null or belongs to another buyer", async () => {
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(null);
+      const tool = getCallback();
+
+      const missingResult = await tool({
+        orderId: "order-1",
+        sellerPubkey: "seller-pubkey",
+        newAddress: "456 New St",
+      });
+
+      expect(missingResult.isError).toBe(true);
+      expect(textPayload(missingResult).error).toBe("Order not found");
+      expect(updateMcpOrderAddress).not.toHaveBeenCalled();
+      expect(createGiftWrapEvent).not.toHaveBeenCalled();
+
+      jest
+        .mocked(getMcpOrder)
+        .mockResolvedValueOnce(
+          buyerOrder({ buyer_pubkey: "other-buyer" }) as any
+        );
+
+      const otherBuyerResult = await tool({
+        orderId: "order-1",
+        sellerPubkey: "seller-pubkey",
+        newAddress: "456 New St",
+      });
+
+      expect(otherBuyerResult.isError).toBe(true);
+      expect(textPayload(otherBuyerResult).error).toBe("Order not found");
+      expect(updateMcpOrderAddress).not.toHaveBeenCalled();
+      expect(createGiftWrapEvent).not.toHaveBeenCalled();
+    });
+
+    it("rejects with 'Seller mismatch' when sellerPubkey does not match order.seller_pubkey without updating the DB or sending a DM", async () => {
+      jest
+        .mocked(getMcpOrder)
+        .mockResolvedValueOnce(
+          buyerOrder({ seller_pubkey: "real-seller" }) as any
+        );
+      const tool = getCallback();
+
+      const result = await tool({
+        orderId: "order-1",
+        sellerPubkey: "unrelated-pubkey",
+        newAddress: "999 Attacker St",
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toBe("Seller mismatch");
+      expect(updateMcpOrderAddress).not.toHaveBeenCalled();
+      expect(createGiftWrapEvent).not.toHaveBeenCalled();
+    });
+
+    it.each(["shipped", "delivered", "cancelled"])(
+      "rejects address updates when order status is '%s' without updating the DB or sending a DM",
+      async (status) => {
+        jest
+          .mocked(getMcpOrder)
+          .mockResolvedValueOnce(buyerOrder({ order_status: status }) as any);
+        const tool = getCallback();
+
+        const result = await tool({
+          orderId: "order-1",
+          sellerPubkey: "seller-pubkey",
+          newAddress: "456 New St",
+        });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toBe("Cannot update order address");
+        expect(updateMcpOrderAddress).not.toHaveBeenCalled();
+        expect(createGiftWrapEvent).not.toHaveBeenCalled();
+      }
+    );
+
+    it("returns an error without sending a DM if updateMcpOrderAddress resolves null on race", async () => {
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(buyerOrder() as any);
       jest.mocked(updateMcpOrderAddress).mockResolvedValueOnce(null);
       const tool = getCallback();
 
@@ -2112,14 +2197,14 @@ describe("registerWriteTools — (community & messaging)", () => {
       });
 
       expect(result.isError).toBe(true);
-      expect(textPayload(result).error).toBe("Order not found");
+      expect(textPayload(result).error).toBe("Cannot update order address");
       expect(createGiftWrapEvent).not.toHaveBeenCalled();
     });
 
     it("sends a gift-wrapped DM to the seller with the new address and reports orderUpdated true", async () => {
-      jest
-        .mocked(updateMcpOrderAddress)
-        .mockResolvedValueOnce(mockMcpOrder() as any);
+      const order = buyerOrder();
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
+      jest.mocked(updateMcpOrderAddress).mockResolvedValueOnce(order as any);
       const tool = getCallback();
 
       const result = await tool({
@@ -2142,9 +2227,9 @@ describe("registerWriteTools — (community & messaging)", () => {
     });
 
     it("does not report the address message as sent when no relay accepts it", async () => {
-      jest
-        .mocked(updateMcpOrderAddress)
-        .mockResolvedValueOnce(mockMcpOrder() as any);
+      const order = buyerOrder({ order_status: "confirmed" });
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
+      jest.mocked(updateMcpOrderAddress).mockResolvedValueOnce(order as any);
       mockRelayManagerMethods.publish.mockResolvedValueOnce(0);
       jest.mocked(queueFailedRelayPublish).mockResolvedValueOnce(true);
       const tool = getCallback();
@@ -2164,9 +2249,9 @@ describe("registerWriteTools — (community & messaging)", () => {
     });
 
     it("closes the relay manager in finally even when publish rejects", async () => {
-      jest
-        .mocked(updateMcpOrderAddress)
-        .mockResolvedValueOnce(mockMcpOrder() as any);
+      const order = buyerOrder();
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
+      jest.mocked(updateMcpOrderAddress).mockResolvedValueOnce(order as any);
       mockRelayManagerMethods.publish.mockRejectedValueOnce(
         new Error("relay down")
       );
@@ -2184,6 +2269,8 @@ describe("registerWriteTools — (community & messaging)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
+      const order = buyerOrder();
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
       jest.mocked(updateMcpOrderAddress).mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
