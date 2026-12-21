@@ -52,6 +52,27 @@ describe("proxy host routing", () => {
     }
   );
 
+  // These are the API routes a storefront on a custom domain calls.
+  it.each([
+    "/api/storefront/custom-domain",
+    "/api/db/fetch-products",
+    "/api/db/fetch-profiles",
+    "/api/db/fetch-reviews",
+    "/api/db/fetch-communities",
+    "/api/nostr/fetch",
+    "/api/lightning/invoice",
+    "/api/cashu/validate-mint",
+  ])("lets a custom domain reach %s", (path) => {
+    const response = run("shop.example.com", path);
+    expect(response.status).toBe(200);
+    expect(rewriteTarget(response)).toBeNull();
+  });
+
+  // There is no /api/stripe route, so nothing should be let through for it.
+  it("blocks /api/stripe/checkout on a custom domain", () => {
+    expect(run("shop.example.com", "/api/stripe/checkout").status).toBe(403);
+  });
+
   // Probes reach a pod by its IP, and self-hosted sites use their own domain.
   it.each([
     ["10.0.0.5:3000", "/api/health"],
