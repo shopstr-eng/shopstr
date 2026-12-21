@@ -7,6 +7,7 @@ import {
   type QuarantinedCartPayment,
 } from "@/utils/payments/quarantined-cart-payments";
 import { STORAGE_KEY_PREFIXES } from "@/utils/storage";
+import CartPaymentCheck from "./cart-payment-check";
 
 export default function UnconfirmedCartPayments() {
   const { pubkey, isLoggedIn } = useContext(SignerContext);
@@ -48,7 +49,7 @@ export default function UnconfirmedCartPayments() {
           const seller = nip19.npubEncode(payment.sellerPubkey);
           return (
             <li
-              key={payment.orderId}
+              key={`${payment.buyerPubkey}:${payment.orderId}`}
               className="rounded-md border border-gray-200 p-4 text-sm dark:border-gray-700"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -71,6 +72,7 @@ export default function UnconfirmedCartPayments() {
                   Contact seller
                 </Link>
               </div>
+              <CartPaymentCheck payment={payment} />
             </li>
           );
         })}
