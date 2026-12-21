@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,12 +20,25 @@ const files = [
     from: "utils/parsers/product-tag-helpers.ts",
     to: "product-tag-helpers.ts",
   },
+  // These two keep the repo's folder layout, because canonical-nip05.ts
+  // imports "../network/ip-safety". The app's bundler cannot resolve a ".js"
+  // import to a .ts file, but this package's NodeNext build needs it, so the
+  // copy gets the extension added.
   {
     from: "utils/nostr/canonical-nip05.ts",
-    to: "canonical-nip05.ts",
+    to: "nostr/canonical-nip05.ts",
+    replace: [
+      ['from "../network/ip-safety";', 'from "../network/ip-safety.js";'],
+    ],
+  },
+  {
+    from: "utils/network/ip-safety.ts",
+    to: "network/ip-safety.ts",
   },
 ];
 
+// Start empty so a file that was moved or removed does not linger.
+await rm(generatedDir, { recursive: true, force: true });
 await mkdir(generatedDir, { recursive: true });
 
 for (const file of files) {
@@ -40,7 +53,14 @@ for (const file of files) {
     });
   }
 
-  const sourceContents = await readFile(source, "utf8");
+  let sourceContents = await readFile(source, "utf8");
+  for (const [search, replacement] of file.replace ?? []) {
+    if (!sourceContents.includes(search)) {
+      throw new Error(`Expected ${search} in ${source}`);
+    }
+    sourceContents = sourceContents.replaceAll(search, replacement);
+  }
+  await mkdir(path.dirname(destination), { recursive: true });
   await writeFile(
     destination,
     `${generatedHeader}// Source: ${file.from}\n${sourceContents}`
