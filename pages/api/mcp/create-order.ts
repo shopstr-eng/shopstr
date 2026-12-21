@@ -393,6 +393,14 @@ async function handleCreateOrder(
     // its latest revision.
     const product = await resolveLatestListing(productId);
 
+    // A seller buying from themselves would hold both roles, which the status
+    // rules cannot tell apart.
+    if (product.pubkey === buyerPubkey) {
+      return res
+        .status(400)
+        .json({ error: "Buyer and seller must be different" });
+    }
+
     // Same rule as the web checkout: no sold, expired or out-of-stock listings.
     try {
       requireAvailableListing(product);
