@@ -104,7 +104,12 @@ function successResponse(data: any, startTime: number) {
   };
 }
 
-function errorResponse(message: string, details: string, startTime: number) {
+function errorResponse(
+  message: string,
+  details: string,
+  startTime: number,
+  extra?: Record<string, unknown>
+) {
   return {
     content: [
       {
@@ -112,6 +117,7 @@ function errorResponse(message: string, details: string, startTime: number) {
         text: JSON.stringify({
           error: message,
           details,
+          ...extra,
           _meta: {
             responseTimeMs: Date.now() - startTime,
             dataSource: "live",
@@ -246,7 +252,12 @@ function walletErrorResponse(
   startTime: number
 ) {
   if (error instanceof AgentWalletError) {
-    return errorResponse(error.title, error.details, startTime);
+    return errorResponse(
+      error.title,
+      error.details,
+      startTime,
+      error.recoveryToken ? { recoveryToken: error.recoveryToken } : undefined
+    );
   }
   return errorResponse(
     fallbackMessage,

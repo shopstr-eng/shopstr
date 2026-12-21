@@ -500,6 +500,73 @@ describe("payInvoiceFromAgentWallet", () => {
       });
     });
 
+    it("returns a recovery token without melting when staging swapped proofs fails", async () => {
+      jest
+        .mocked(signAndPublishEvent)
+        .mockRejectedValueOnce(new Error("durable cache down"));
+      const errSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+      await expect(
+        payInvoiceFromAgentWallet(signer, INVOICE, MINT)
+      ).rejects.toMatchObject({
+        title: "Cashu payment failed",
+        details: expect.stringMatching(/durable cache down/),
+        recoveryToken: "cashuBrecoverytoken",
+      });
+
+      expect(safeMeltProofs).not.toHaveBeenCalled();
+      expect(deleteCachedEventsByIds).not.toHaveBeenCalled();
+      const encoded = jest.mocked(getEncodedToken).mock.calls[0]![0] as any;
+      expect(encoded.mint).toBe(MINT);
+      expect(encoded.proofs.map((p: any) => p.secret)).toEqual([
+        "keep1",
+        "send1",
+      ]);
+      errSpy.mockRestore();
+    });
+
+    it("excludes existing quarantined proofs from recoveryToken when staging fails", async () => {
+      const oldEntry = {
+        quote: "old-quote",
+        keysetId: "keyset-1",
+        inputs: ["send-old"],
+        outputs: [{ fake: "output-data" }],
+      };
+      seed(
+        storedEvent(
+          "staged-old",
+          MINT,
+          [proof("keep-old", 5000), proof("send-old", 1010)],
+          7375,
+          [oldEntry]
+        )
+      );
+      walletMock.checkMeltQuoteBolt11.mockResolvedValue({
+        quote: "old-quote",
+        state: "PENDING",
+      });
+      jest
+        .mocked(signAndPublishEvent)
+        .mockRejectedValueOnce(new Error("relay down"));
+      const errSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+      await expect(
+        payInvoiceFromAgentWallet(signer, INVOICE, MINT)
+      ).rejects.toMatchObject({
+        title: "Cashu payment failed",
+        recoveryToken: "cashuBrecoverytoken",
+      });
+
+      expect(safeMeltProofs).not.toHaveBeenCalled();
+      expect(deleteCachedEventsByIds).not.toHaveBeenCalled();
+      const encoded = jest.mocked(getEncodedToken).mock.calls[0]![0] as any;
+      expect(encoded.proofs.map((p: any) => p.secret)).toEqual([
+        "keep1",
+        "send1",
+      ]);
+      errSpy.mockRestore();
+    });
+
     it("still reports paid when the final wallet write fails, so the invoice is never paid twice", async () => {
       const mock = jest.mocked(signAndPublishEvent);
       const defaultImpl = mock.getMockImplementation();
