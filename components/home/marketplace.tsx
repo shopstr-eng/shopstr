@@ -44,7 +44,7 @@ import parseTags, {
 } from "@/utils/parsers/product-parser-functions";
 import SignInModal from "../sign-in/SignInModal";
 import ShopstrSwitch from "../utility-components/shopstr-switch";
-import { ShopProfile } from "../../utils/types/types";
+import { ProfileData, ShopProfile } from "../../utils/types/types";
 import SideShopNav from "./side-shop-nav";
 import {
   RawEventModal,
@@ -84,6 +84,19 @@ export function normalizeNpub(
   }
 
   return null;
+}
+
+function findShopPubkey(
+  slug: string,
+  profileData: Map<string, ProfileData>
+): string | undefined {
+  if (!isNpub(slug)) return findPubkeyByProfileSlug(slug, profileData);
+  try {
+    const decoded = nip19.decode(slug);
+    return decoded.type === "npub" ? decoded.data : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function MarketplacePage({
@@ -173,24 +186,14 @@ function MarketplacePage({
   useEffect(() => {
     const slug = normalizeNpub(router.query.npub);
 
-    if (!slug) return;
-
-    let pubkey: string | undefined;
-
-    if (isNpub(slug)) {
-      try {
-        const decoded = nip19.decode(slug);
-        if (decoded.type === "npub" && typeof decoded.data === "string") {
-          pubkey = decoded.data;
-        } else {
-          return;
-        }
-      } catch {
-        return;
-      }
-    } else {
-      pubkey = findPubkeyByProfileSlug(slug, profileMapContext.profileData);
+    // Going back to /marketplace leaves the shop that was open.
+    if (!slug) {
+      setFocusedPubkey("");
+      setSelectedSection("");
+      return;
     }
+
+    const pubkey = findShopPubkey(slug, profileMapContext.profileData);
 
     if (pubkey) {
       setFocusedPubkey(pubkey);
@@ -202,6 +205,14 @@ function MarketplacePage({
     const currentSlug = normalizeNpub(router.query.npub);
 
     if (!focusedPubkey || profileMapContext.isLoading || !currentSlug) return;
+
+    // Right after moving to another shop, focusedPubkey is still the previous
+    // one. Rewriting the URL for it would send the buyer back there.
+    const urlPubkey = findShopPubkey(
+      currentSlug,
+      profileMapContext.profileData
+    );
+    if (urlPubkey && urlPubkey !== focusedPubkey) return;
 
     const canonicalSlug = getProfileSlug(
       focusedPubkey,
