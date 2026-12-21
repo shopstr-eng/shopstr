@@ -65,6 +65,8 @@ The user-paid → claim-proofs path is hardened against network blips, mint outa
 
 **Deployment caveat**: the bucket store is a per-process in-memory `Map`. Under horizontal scaling the effective ceiling is `N × limit`. Intentionally a coarse safety net to keep one bad client from monopolising the DB pool. For a strict global limit, swap the store for Redis (interface is already `bucketName + key → { count, resetAt }`).
 
+**Health checks**: `GET /api/health` is a liveness check for the running process. `GET /api/ready` is a readiness check that also verifies the database accepts a lightweight query, returning `503` while the database is unavailable.
+
 ### Media Handling
 
 - **Blossom (NIP-B7)**: Decentralized media storage, authenticated uploads, multi-file upload progress, image optimization (responsive srcset for nostr.build), 100MB max file size, automatic compression for larger files
