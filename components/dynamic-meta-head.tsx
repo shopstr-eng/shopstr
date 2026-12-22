@@ -146,7 +146,7 @@ const getMetaTags = (
         description:
           shopInfo.content.about || "Check out this shop on Shopstr!",
         image: ensureAbsoluteUrl(
-          shopInfo.content.ui.picture || "/shopstr-2000x2000.png",
+          shopInfo.content.ui?.picture || "/shopstr-2000x2000.png",
           BASE_URL
         ),
         url: `${BASE_URL}/marketplace/${profileSlug}`,
