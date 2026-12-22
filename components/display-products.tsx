@@ -29,7 +29,7 @@ import {
 import { getListingSlug } from "@/utils/url-slugs";
 import {
   getNip19SearchType,
-  isProductDiscoverable,
+  isPubliclyDiscoverableProduct,
   productSatisfiesAllFilters,
 } from "@/utils/parsers/product-filter-helpers";
 import { fetchNip50ProductSearch } from "@/utils/nostr/fetch-service";
@@ -243,7 +243,7 @@ const DisplayProducts = ({
         Boolean(wotFilter) && followsContext.isLoading;
       const displayCount = isMyListings
         ? parsedProductData.length
-        : parsedProductData.filter(isProductDiscoverable).length;
+        : parsedProductData.filter(isPubliclyDiscoverableProduct).length;
       if (
         !isWaitingForFollows &&
         (displayCount >= itemsPerPage || !productEventContext.isLoading)
@@ -270,7 +270,7 @@ const DisplayProducts = ({
       productEvents.forEach((event) => {
         if (
           event.pubkey === focusedPubkey &&
-          (isMyListings || isProductDiscoverable(event))
+          (isMyListings || isPubliclyDiscoverableProduct(event))
         ) {
           productCategories.push(...event.categories);
         }
@@ -283,7 +283,8 @@ const DisplayProducts = ({
     if (!productEvents || !isInitialized) return;
 
     const filtered = productEvents.filter((product) => {
-      if (!isMyListings && !isProductDiscoverable(product)) return false;
+      if (!isMyListings && !isPubliclyDiscoverableProduct(product))
+        return false;
       if (focusedPubkey && product.pubkey !== focusedPubkey) return false;
       if (
         !productSatisfiesAllFilters(product, {
@@ -296,7 +297,7 @@ const DisplayProducts = ({
         return false;
       if (!product.currency) return false;
       if (product.images.length === 0) return false;
-      if (product.contentWarning) return false;
+      if (isMyListings && product.contentWarning) return false;
       if (
         product.pubkey === HIDDEN_LISTINGS_PUBKEY &&
         userPubkey !== product.pubkey

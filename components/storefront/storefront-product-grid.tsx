@@ -1,6 +1,6 @@
 import { StorefrontColorScheme } from "@/utils/types/types";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
-import { isProductDiscoverable } from "@/utils/parsers/product-filter-helpers";
+import { isPubliclyDiscoverableProduct } from "@/utils/parsers/product-filter-helpers";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
 import { useState } from "react";
@@ -24,7 +24,7 @@ export default function StorefrontProductGrid({
 }: StorefrontProductGridProps) {
   const [currentPage, setCurrentPage] = useState(1);
 
-  const publicProducts = products.filter(isProductDiscoverable);
+  const publicProducts = products.filter(isPubliclyDiscoverableProduct);
   const catalog = limit ? publicProducts.slice(0, limit) : publicProducts;
   const totalPages = Math.ceil(catalog.length / ITEMS_PER_PAGE);
   const page = Math.min(currentPage, totalPages || 1);

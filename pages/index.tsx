@@ -1,4 +1,4 @@
-import { isProductDiscoverable } from "@/utils/parsers/product-filter-helpers";
+import { isPubliclyDiscoverableProduct } from "@/utils/parsers/product-filter-helpers";
 import { Button, Image, useDisclosure } from "@heroui/react";
 import SignInModal from "@/components/sign-in/SignInModal";
 import {
@@ -87,10 +87,9 @@ export default function Landing() {
         .filter(
           (product): product is ProductData =>
             !!product &&
-            isProductDiscoverable(product) &&
+            isPubliclyDiscoverableProduct(product) &&
             product.images.length > 0 &&
-            !!product.currency &&
-            !product.contentWarning
+            !!product.currency
         ),
     [productEventContext.productEvents]
   );

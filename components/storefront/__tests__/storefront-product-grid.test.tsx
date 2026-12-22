@@ -16,7 +16,11 @@ jest.mock("@/components/utility-components/product-card", () => ({
 function renderGrid(
   layout: "featured" | "grid" | "list",
   count: number,
-  { firstHidden = false, limit }: { firstHidden?: boolean; limit?: number } = {}
+  {
+    firstHidden = false,
+    warned = 0,
+    limit,
+  }: { firstHidden?: boolean; warned?: number; limit?: number } = {}
 ) {
   const products: ProductData[] = Array.from({ length: count }, (_, index) => ({
     id: String(index + 1),
@@ -31,6 +35,7 @@ function renderGrid(
     currency: "sats",
     price: 100,
     totalCost: 100,
+    contentWarning: index < warned,
     visibility: firstHidden && index === 0 ? "hidden" : "on-sale",
   }));
 
@@ -55,6 +60,20 @@ function listingLinks() {
 }
 
 describe("StorefrontProductGrid", () => {
+  it.each(["grid", "list", "featured"] as const)(
+    "excludes warned listings before the %s limit",
+    (layout) => {
+      renderGrid(layout, 2, { warned: 1, limit: 1 });
+      expect(listingLinks()).toEqual(["/listing/Product-2"]);
+    }
+  );
+
+  it("shows the empty state when all listings carry warnings", () => {
+    renderGrid("featured", 2, { warned: 2 });
+    expect(screen.getByText("No products available yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   it("applies the featured limit after excluding hidden products", () => {
     renderGrid("featured", 3, { firstHidden: true, limit: 1 });
     expect(listingLinks()).toEqual(["/listing/Product-2"]);

@@ -5,6 +5,10 @@ export const isProductDiscoverable = (
   product: Pick<ProductData, "visibility">
 ) => product.visibility !== "hidden";
 
+export const isPubliclyDiscoverableProduct = (
+  product: Pick<ProductData, "visibility" | "contentWarning">
+) => isProductDiscoverable(product) && !product.contentWarning;
+
 export interface SellerSearchContext {
   profileData?: Map<
     string,
