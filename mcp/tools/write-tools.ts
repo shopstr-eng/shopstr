@@ -430,10 +430,10 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Array of merchant pubkeys associated with this shop"),
       paymentMethodDiscounts: z
-        .record(z.string(), z.number())
+        .record(z.string(), z.number().min(0).max(100))
         .optional()
         .describe(
-          "Per-method discount percentages — object mapping method keys (bitcoin, stripe, venmo, cash, etc.) to discount percentages"
+          "Per-method discount percentages from 0 to 100 — object mapping method keys (bitcoin, stripe, venmo, cash, etc.) to discount percentages"
         ),
       storefrontColorScheme: z
         .object({

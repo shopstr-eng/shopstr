@@ -1384,6 +1384,28 @@ describe("handleCreateOrder validation & pricing", () => {
       }
     );
 
+    // A discount above 100% would make the subtotal negative. The MCP tool
+    // refuses such values, but a profile published by another client can
+    // still carry one.
+    it.each([150, 1000])(
+      "ignores bitcoin discount value %p when it is above 100",
+      async (methodDiscount) => {
+        listingRowsMock.mockResolvedValue([
+          makeProductEvent([["price", "1000", "sats"]]),
+        ]);
+        withSellerProfile(
+          JSON.stringify({
+            paymentMethodDiscounts: { bitcoin: methodDiscount },
+          })
+        );
+
+        const res = await createOrder({ productId: "product-1" });
+
+        expect(res.statusCode).toBe(402);
+        expect(pricingOf(res).total).toBe(1000);
+      }
+    );
+
     it("ignores a seller profile whose content isn't valid JSON (getSellerProfile catches and returns null)", async () => {
       listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),

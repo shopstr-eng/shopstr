@@ -519,6 +519,18 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(content.ui).toEqual({ picture: "p.png", theme: "green" });
     });
 
+    it("only accepts payment method discounts from 0 to 100", () => {
+      getCallback();
+      const schema = z.object(
+        toolRegistry.get("set_shop_profile")!.options.inputSchema
+      );
+      const parse = (bitcoin: number) =>
+        schema.safeParse({ paymentMethodDiscounts: { bitcoin } }).success;
+
+      expect([0, 5, 12.5, 100].map(parse)).toEqual([true, true, true, true]);
+      expect([-5, 100.5, 150].map(parse)).toEqual([false, false, false]);
+    });
+
     it("nests banner under content.ui when provided alone", async () => {
       const tool = getCallback();
       await tool({ banner: "b.png" });
