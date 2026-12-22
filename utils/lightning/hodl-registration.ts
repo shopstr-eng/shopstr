@@ -28,7 +28,11 @@ import {
   assertClientAmountMatchesAuthoritative,
   resolveListingOrderAmount,
 } from "@/utils/payments/listing-order-amount";
-import { PricingValidationError } from "@/utils/payments/listing-pricing";
+import {
+  getAvailableStock,
+  getStockUnits,
+  PricingValidationError,
+} from "@/utils/payments/listing-pricing";
 import { ListingNotFoundError } from "@/utils/payments/listing-resolution";
 
 const HEX_32_BYTE = /^[0-9a-f]{64}$/i;
@@ -438,10 +442,15 @@ export async function quoteHodlOrder(body: HodlOrderRequestBody) {
   });
   if (body.quantity !== undefined) {
     const quantity = body.quantity;
-    const available = body.selectedSize
-      ? authoritative.product.sizeQuantities?.get(body.selectedSize)
-      : authoritative.product.quantity;
-    if (available !== undefined && quantity > available)
+    const available = getAvailableStock(
+      authoritative.product,
+      body.selectedSize
+    );
+    const units = getStockUnits(
+      quantity,
+      authoritative.pricing.selectedBulkOption
+    );
+    if (available !== undefined && units > available)
       throw new PricingValidationError("Insufficient stock for this quantity");
     const priced = await computeCartPricing({
       items: [{ ...body, quantity }],

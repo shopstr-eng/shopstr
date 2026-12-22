@@ -65,3 +65,12 @@ export function recordPendingWalletMelt(
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   return record;
 }
+
+export function clearPendingWalletMelt(meltQuoteId: string): void {
+  if (typeof window === "undefined") return;
+
+  const remaining = getPendingWalletMelts().filter(
+    (record) => record.meltQuoteId !== meltQuoteId
+  );
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(remaining));
+}

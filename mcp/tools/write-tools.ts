@@ -22,6 +22,7 @@ import {
 } from "@/utils/db/db-service";
 import { v4 as uuidv4 } from "uuid";
 import { registerTool } from "./register-tool";
+import { SHIPPING_OPTIONS } from "@/utils/parsers/product-tag-helpers";
 import {
   checkCustomDomainDns,
   CUSTOM_DOMAIN_CNAME_TARGET,
@@ -30,6 +31,11 @@ import {
   hasCustomDomainOwnershipRecord,
 } from "@/utils/storefront-domain-dns";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
+import {
+  DEFAULT_BLOSSOM_SERVER_URL,
+  readBoundedResponseText,
+  resolveSafeBlossomServerUrl,
+} from "./blossom-url-safety";
 import {
   canActorSendShippingUpdate,
   canActorUpdateMcpOrderStatus,
@@ -120,6 +126,51 @@ function errorResponse(message: string, details: string, startTime: number) {
     ],
     isError: true,
   };
+}
+
+const AMOUNT_RE = /^\d+(\.\d+)?$/;
+const AMOUNT_MESSAGE = "Use a plain number, for example 12.50";
+
+// The earlier tools published one tag per subscription frequency and per required field, and
+// "subscription_enabled" instead of "subscription". Readers only look at the first tag of
+// each name, so an update merges them while it carries the old tags over.
+function carryOverTags(
+  existing: string[][],
+  replaced: Set<string | undefined>
+): string[][] {
+  const kept = existing.filter((tag) => !replaced.has(tag[0]!));
+  const merged: Record<string, string[]> = {};
+  const carried: string[][] = [];
+  for (const tag of kept) {
+    const name = tag[0]!;
+    if (name === "subscription_frequency") {
+      merged[name] = [...(merged[name] ?? []), ...tag.slice(1)];
+    } else if (name === "required_customer_info") {
+      merged[name] = [...(merged[name] ?? []), tag[1] ?? ""];
+    } else if (name === "subscription_enabled") {
+      if (
+        !replaced.has("subscription") &&
+        !existing.some((t) => t[0] === "subscription")
+      ) {
+        carried.push(["subscription", tag[1] ?? "false"]);
+      }
+    } else {
+      carried.push(tag);
+    }
+  }
+  if (merged["subscription_frequency"]) {
+    carried.push([
+      "subscription_frequency",
+      ...new Set(merged["subscription_frequency"]),
+    ]);
+  }
+  if (merged["required_customer_info"]) {
+    carried.push([
+      "required_customer_info",
+      merged["required_customer_info"].filter(Boolean).join(", "),
+    ]);
+  }
+  return carried;
 }
 
 // An unparseable date would be published as `valid_until: "NaN"`, which readers drop, so the
@@ -841,7 +892,10 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
     {
       title: z.string().describe("Product title/name"),
       description: z.string().describe("Product description"),
-      price: z.string().describe("Price amount as string"),
+      price: z
+        .string()
+        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+        .describe("Price amount as string"),
       currency: z.string().describe("Currency (e.g. 'USD', 'sats', 'BTC')"),
       images: z
         .array(z.string())
@@ -853,13 +907,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .describe("Array of category tags"),
       location: z.string().optional().describe("Product location"),
       shippingOption: z
-        .string()
+        .enum(SHIPPING_OPTIONS)
         .optional()
         .describe(
           "Shipping type: 'N/A', 'Free', 'Added Cost', 'Pickup', 'Free/Pickup'"
         ),
       shippingCost: z
         .string()
+        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
         .optional()
         .describe("Shipping cost as string (default '0')"),
       quantity: z.string().optional().describe("Available quantity"),
@@ -1028,17 +1083,15 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags.push(["herdshare_agreement", params.herdshareAgreement]);
         }
 
-        if (params.requiredCustomerInfo) {
-          for (const field of params.requiredCustomerInfo) {
-            tags.push(["required_customer_info", field]);
-          }
+        if (params.requiredCustomerInfo?.length) {
+          tags.push([
+            "required_customer_info",
+            params.requiredCustomerInfo.join(", "),
+          ]);
         }
 
         if (params.subscriptionEnabled !== undefined) {
-          tags.push([
-            "subscription_enabled",
-            String(params.subscriptionEnabled),
-          ]);
+          tags.push(["subscription", String(params.subscriptionEnabled)]);
         }
 
         if (params.subscriptionDiscount !== undefined) {
@@ -1048,10 +1101,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           ]);
         }
 
-        if (params.subscriptionFrequencies) {
-          for (const freq of params.subscriptionFrequencies) {
-            tags.push(["subscription_frequency", freq]);
-          }
+        if (params.subscriptionFrequencies?.length) {
+          tags.push([
+            "subscription_frequency",
+            ...params.subscriptionFrequencies,
+          ]);
         }
 
         const created_at = Math.floor(Date.now() / 1000);
@@ -1131,13 +1185,24 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .string()
         .optional()
         .describe("Updated product description"),
-      price: z.string().optional().describe("Updated price"),
+      price: z
+        .string()
+        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+        .optional()
+        .describe("Updated price"),
       currency: z.string().optional().describe("Updated currency"),
       images: z.array(z.string()).optional().describe("Updated image URLs"),
       categories: z.array(z.string()).optional().describe("Updated categories"),
       location: z.string().optional().describe("Updated location"),
-      shippingOption: z.string().optional().describe("Updated shipping type"),
-      shippingCost: z.string().optional().describe("Updated shipping cost"),
+      shippingOption: z
+        .enum(SHIPPING_OPTIONS)
+        .optional()
+        .describe("Updated shipping type"),
+      shippingCost: z
+        .string()
+        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+        .optional()
+        .describe("Updated shipping cost"),
       quantity: z.string().optional().describe("Updated quantity"),
       condition: z.string().optional().describe("Updated condition"),
       status: z.string().optional().describe("Updated status"),
@@ -1234,6 +1299,15 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         }
         const shippingOption = params.shippingOption || oldShipping?.[1];
         if ((params.shippingOption || params.shippingCost) && shippingOption) {
+          if (
+            !(SHIPPING_OPTIONS as readonly string[]).includes(shippingOption)
+          ) {
+            return errorResponse(
+              "Invalid shipping type",
+              `The stored shipping type "${shippingOption}" is not one the site reads. Send shippingOption as well, one of: ${SHIPPING_OPTIONS.join(", ")}`,
+              startTime
+            );
+          }
           // an old cost only carries over while the shipping type is the same
           const oldCost =
             shippingOption === oldShipping?.[1] ? oldShipping?.[2] : undefined;
@@ -1301,17 +1375,15 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           tags.push(["herdshare_agreement", params.herdshareAgreement]);
         }
 
-        if (params.requiredCustomerInfo) {
-          for (const field of params.requiredCustomerInfo) {
-            tags.push(["required_customer_info", field]);
-          }
+        if (params.requiredCustomerInfo?.length) {
+          tags.push([
+            "required_customer_info",
+            params.requiredCustomerInfo.join(", "),
+          ]);
         }
 
         if (params.subscriptionEnabled !== undefined) {
-          tags.push([
-            "subscription_enabled",
-            String(params.subscriptionEnabled),
-          ]);
+          tags.push(["subscription", String(params.subscriptionEnabled)]);
         }
 
         if (params.subscriptionDiscount !== undefined) {
@@ -1321,10 +1393,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           ]);
         }
 
-        if (params.subscriptionFrequencies) {
-          for (const freq of params.subscriptionFrequencies) {
-            tags.push(["subscription_frequency", freq]);
-          }
+        if (params.subscriptionFrequencies?.length) {
+          tags.push([
+            "subscription_frequency",
+            ...params.subscriptionFrequencies,
+          ]);
         }
 
         const created_at = Math.floor(Date.now() / 1000);
@@ -1341,12 +1414,18 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           [params.pickupLocations, "pickup_location"],
           [params.weights, "weight"],
           [params.requiredCustomerInfo, "required_customer_info"],
+          // the seller form's name for the same field, which readers prefer
+          [params.requiredCustomerInfo, "required"],
           [params.subscriptionFrequencies, "subscription_frequency"],
         ];
         for (const [value, name] of lists) {
           if (value) replaced.add(name);
         }
-        tags.push(...existing.tags.filter((tag) => !replaced.has(tag[0]!)));
+        // what these tools used to publish instead of "subscription"
+        if (params.subscriptionEnabled !== undefined) {
+          replaced.add("subscription_enabled");
+        }
+        tags.push(...carryOverTags(existing.tags, replaced));
 
         const eventTemplate: EventTemplate = {
           created_at,
@@ -1788,8 +1867,37 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
-        const { updateMcpOrderAddress } =
-          await import("@/mcp/tools/purchase-tools");
+        const {
+          getMcpOrder,
+          isMcpOrderAddressEditable,
+          updateMcpOrderAddress,
+        } = await import("@/mcp/tools/purchase-tools");
+
+        const order = await getMcpOrder(params.orderId);
+
+        if (!order || order.buyer_pubkey !== apiKey.pubkey) {
+          return errorResponse(
+            "Order not found",
+            `No order found with ID "${params.orderId}" for your account`,
+            startTime
+          );
+        }
+
+        if (params.sellerPubkey !== order.seller_pubkey) {
+          return errorResponse(
+            "Seller mismatch",
+            `Provided seller pubkey does not match order "${params.orderId}"`,
+            startTime
+          );
+        }
+
+        if (!isMcpOrderAddressEditable(order.order_status)) {
+          return errorResponse(
+            "Cannot update order address",
+            `Shipping address cannot be updated once order status is "${order.order_status}".`,
+            startTime
+          );
+        }
 
         const updatedOrder = await updateMcpOrderAddress(
           params.orderId,
@@ -1799,8 +1907,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         if (!updatedOrder) {
           return errorResponse(
-            "Order not found",
-            `No order found with ID "${params.orderId}" for your account`,
+            "Cannot update order address",
+            `Order "${params.orderId}" can no longer be modified for your account.`,
             startTime
           );
         }
@@ -1822,7 +1930,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: message,
           kind: 14,
           tags: [
-            ["p", params.sellerPubkey],
+            ["p", updatedOrder.seller_pubkey],
             ["subject", "address-change"],
             ["order", params.orderId],
             ["address", params.newAddress],
@@ -1835,7 +1943,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const sellerWrap = await createGiftWrapEvent(
           JSON.stringify(fullInnerEvent),
-          params.sellerPubkey,
+          updatedOrder.seller_pubkey,
           { signer }
         );
 
@@ -1859,7 +1967,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             newAddress: params.newAddress,
             addressChangeMessageSent: delivery.relayDelivered,
             ...delivery,
-            sellerPubkey: params.sellerPubkey,
+            sellerPubkey: updatedOrder.seller_pubkey,
             orderUpdated: true,
           },
           startTime
@@ -2582,6 +2690,17 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
+        const safeTarget = await resolveSafeBlossomServerUrl(
+          params.serverUrl ?? DEFAULT_BLOSSOM_SERVER_URL
+        );
+        if (!safeTarget.ok) {
+          return errorResponse(
+            "Invalid serverUrl",
+            safeTarget.error,
+            startTime
+          );
+        }
+
         const fileBuffer = Buffer.from(params.fileBase64, "base64");
         const binaryData = new Uint8Array(
           fileBuffer.buffer as ArrayBuffer,
@@ -2614,37 +2733,93 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         );
         const authorization = `Nostr ${authBase64}`;
 
-        const serverUrl = params.serverUrl || "https://cdn.nostrcheck.me";
-        const uploadUrl = new URL("/upload", serverUrl);
+        const maxErrorBytes = 8 * 1024;
+        const maxSuccessBytes = 64 * 1024;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30_000);
+        let response: Response;
+        try {
+          response = await fetch(safeTarget.uploadUrl, {
+            method: "PUT",
+            body: new Blob([binaryData], {
+              type: params.mimeType,
+            }),
+            headers: {
+              authorization,
+              "content-type": params.mimeType,
+            },
+            redirect: "manual",
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
 
-        const response = await fetch(uploadUrl.toString(), {
-          method: "PUT",
-          body: new Blob([binaryData], {
-            type: params.mimeType,
-          }),
-          headers: {
-            authorization,
-            "content-type": params.mimeType,
-          },
-        });
-
-        if (!response.ok) {
-          const errorText = await response.text();
+        if (
+          response.type === "opaqueredirect" ||
+          (response.status >= 300 && response.status < 400)
+        ) {
+          await response.body?.cancel?.().catch(() => {});
           return errorResponse(
             "Upload failed",
-            `Server responded with ${response.status}: ${errorText}`,
+            "Blossom server redirects are not allowed",
             startTime
           );
         }
 
-        const result = await response.json();
+        if (!response.ok) {
+          const { text: errorText, truncated } = await readBoundedResponseText(
+            response,
+            maxErrorBytes
+          );
+          const suffix = truncated ? "... (truncated)" : "";
+          return errorResponse(
+            "Upload failed",
+            `Server responded with ${response.status}: ${errorText}${suffix}`,
+            startTime
+          );
+        }
+
+        const rawContentLength = response.headers?.get?.("content-length");
+        const parsedContentLength = rawContentLength
+          ? Number(rawContentLength)
+          : NaN;
+        if (
+          Number.isFinite(parsedContentLength) &&
+          parsedContentLength > maxSuccessBytes
+        ) {
+          await response.body?.cancel?.().catch(() => {});
+          return errorResponse(
+            "Upload failed",
+            "Blossom server response exceeded maximum allowed size",
+            startTime
+          );
+        }
+
+        let result: { url?: string; sha256?: string; size?: number };
+        if (response.body?.getReader) {
+          const { text: bodyText, truncated } = await readBoundedResponseText(
+            response,
+            maxSuccessBytes
+          );
+          if (truncated) {
+            return errorResponse(
+              "Upload failed",
+              "Blossom server response exceeded maximum allowed size",
+              startTime
+            );
+          }
+          result = JSON.parse(bodyText);
+        } else {
+          result = await response.json();
+        }
 
         return successResponse(
           {
             url: result.url,
             sha256: result.sha256 || hash,
             size: result.size || binaryData.length,
-            serverUrl,
+            serverUrl: safeTarget.serverUrl,
           },
           startTime
         );

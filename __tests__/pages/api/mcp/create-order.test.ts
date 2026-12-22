@@ -281,7 +281,10 @@ beforeEach(async () => {
   handler = mod.default;
   saveMcpLightningPaymentMock.mockResolvedValue(undefined);
   registerOrderParticipantsMock.mockResolvedValue("created");
-  reserveMcpIdempotencyKeyMock.mockResolvedValue({ state: "reserved" });
+  reserveMcpIdempotencyKeyMock.mockResolvedValue({
+    state: "reserved",
+    leaseUntil: "2026-12-21 15:00:00.123456+00",
+  });
   completeMcpIdempotencyKeyMock.mockResolvedValue(undefined);
   releaseMcpIdempotencyKeyMock.mockResolvedValue(undefined);
   setMcpIdempotencyOrderIdMock.mockResolvedValue(undefined);
@@ -502,6 +505,9 @@ describe("request gating & routing", () => {
       });
       expect(first.statusCode).toBe(503);
       expect(releaseMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(releaseMcpIdempotencyKeyMock.mock.calls[0][3]).toBe(
+        "2026-12-21 15:00:00.123456+00"
+      );
       expect(completeMcpIdempotencyKeyMock).not.toHaveBeenCalled();
 
       const retry = await createOrder(requestBody, {
@@ -510,6 +516,12 @@ describe("request gating & routing", () => {
       expect(retry.statusCode).toBe(402);
       expect(reserveMcpIdempotencyKeyMock).toHaveBeenCalledTimes(2);
       expect(completeMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(setMcpIdempotencyOrderIdMock.mock.calls[0][4]).toBe(
+        "2026-12-21 15:00:00.123456+00"
+      );
+      expect(completeMcpIdempotencyKeyMock.mock.calls[0][5]).toBe(
+        "2026-12-21 15:00:00.123456+00"
+      );
       expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
       expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
     });
@@ -726,7 +738,69 @@ describe("handleCreateOrder validation & pricing", () => {
         error: "Failed to create order",
       });
     });
+
+    it("rejects self-purchase when the buyer pubkey matches the seller pubkey", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]], { pubkey: BUYER_PUBKEY }),
+      ]);
+
+      const res = await createOrder({ productId: "product-1" });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Buyer and seller must be different",
+      });
+      expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
   });
+
+  describe.each(["lightning", "cashu"])(
+    "required product selections with %s",
+    (paymentMethod) => {
+      it.each([
+        ["selectedSize", "Size selection is required", ["M"]],
+        ["selectedVolume", "Volume selection is required", ["250ml"]],
+        ["selectedWeight", "Weight selection is required", ["100g"]],
+      ])(
+        "rejects a missing %s before payment",
+        async (field, error, options) => {
+          listingRowsMock.mockResolvedValue([
+            makeProductEvent([
+              ["price", "1000", "sats"],
+              ["size", "S", "0"],
+              ["size", "M", "2"],
+              ["volume", "250ml", "1500"],
+              ["weight", "100g", "800"],
+            ]),
+          ]);
+
+          const res = await createOrder({
+            productId: "product-1",
+            paymentMethod,
+            cashuToken: "cashu-token",
+            selectedSize: "M",
+            selectedVolume: "250ml",
+            selectedWeight: "100g",
+            [field]: undefined,
+          });
+
+          expect(res.statusCode).toBe(400);
+          expect(res.jsonBody).toEqual({
+            error,
+            field,
+            availableOptions: options,
+          });
+          expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+          expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+          expect(getTokenMetadataMock).not.toHaveBeenCalled();
+          expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+          expect(createMcpOrderMock).not.toHaveBeenCalled();
+        }
+      );
+    }
+  );
 
   describe("size selection", () => {
     it("rejects an unrecognized selectedSize, listing availableSizes", async () => {
@@ -1008,7 +1082,122 @@ describe("handleCreateOrder validation & pricing", () => {
     });
   });
 
-  describe("shipping cost", () => {
+  describe("bulk bundle stock", () => {
+    it("rejects bundles whose units are more than the listing stock", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["quantity", "15"],
+          ["bulk", "10", "9000"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedBulkUnits: 10,
+        quantity: 2,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: "Insufficient stock",
+        available: 15,
+        requested: 20,
+      });
+    });
+
+    it("rejects bundles whose units are more than the selected size's stock", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["size", "S", "15"],
+          ["bulk", "10", "9000"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedSize: "S",
+        selectedBulkUnits: 10,
+        quantity: 2,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: 'Insufficient stock for size "S"',
+        available: 15,
+        requested: 20,
+      });
+    });
+
+    it("still names an unknown bulk tier instead of reporting stock", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["quantity", "15"],
+          ["bulk", "10", "9000"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedBulkUnits: 99,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: "Invalid bulk tier: 99 units",
+      });
+    });
+  });
+
+  describe("shipping address and cost", () => {
+    const address = {
+      name: "Ada Lovelace",
+      address: "1 Infinite Loop",
+      city: "Cupertino",
+      postalCode: "95014",
+      stateProvince: "CA",
+      country: "US",
+    };
+
+    describe.each(["lightning", "cashu"])("%s", (paymentMethod) => {
+      it.each([
+        ["Added Cost", undefined],
+        ["Free", undefined],
+        ["Free", {}],
+        ["Added Cost", { ...address, address: "  " }],
+      ] as const)(
+        "rejects %s shipping with address %j before payment",
+        async (shippingType, shippingAddress) => {
+          listingRowsMock.mockResolvedValue([
+            makeProductEvent([
+              ["price", "1000", "sats"],
+              ["shipping", shippingType, "300", "sats"],
+            ]),
+          ]);
+
+          const res = await createOrder({
+            productId: "product-1",
+            paymentMethod,
+            cashuToken: "cashu-token",
+            shippingAddress,
+          });
+
+          expect(res.statusCode).toBe(400);
+          expect(res.jsonBody).toMatchObject({
+            error: "Shipping address is required",
+            field: "shippingAddress",
+          });
+          expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+          expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+          expect(getTokenMetadataMock).not.toHaveBeenCalled();
+          expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+          expect(createMcpOrderMock).not.toHaveBeenCalled();
+        }
+      );
+    });
+
     it.each(["Free", "Free/Pickup", "Pickup", "N/A"])(
       "zeroes shippingCost for shippingType %s even if the listing's tag carries a nonzero cost",
       async (shippingType) => {
@@ -1019,7 +1208,10 @@ describe("handleCreateOrder validation & pricing", () => {
           ]),
         ]);
 
-        const res = await createOrder({ productId: "product-1" });
+        const res = await createOrder({
+          productId: "product-1",
+          shippingAddress: shippingType === "Free" ? address : undefined,
+        });
 
         expect(res.statusCode).toBe(402);
         expect(pricingOf(res)).toMatchObject({
@@ -1037,7 +1229,10 @@ describe("handleCreateOrder validation & pricing", () => {
         ]),
       ]);
 
-      const res = await createOrder({ productId: "product-1" });
+      const res = await createOrder({
+        productId: "product-1",
+        shippingAddress: address,
+      });
 
       expect(res.statusCode).toBe(402);
       expect(pricingOf(res)).toMatchObject({
@@ -1820,6 +2015,28 @@ describe("handleCashuPayment", () => {
   });
 
   describe("seller checks", () => {
+    it("rejects Cashu self-purchase before registering participants or swapping", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent(
+          [
+            ["d", "listing-1"],
+            ["price", "1000", "sats"],
+          ],
+          { pubkey: BUYER_PUBKEY }
+        ),
+      ]);
+
+      const res = await createCashuOrder();
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Buyer and seller must be different",
+      });
+      expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+      expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
+
     it("refuses sellers with dispute escrow before taking any funds", async () => {
       fetchAllProfilesFromDbMock.mockResolvedValue([
         {
@@ -1902,14 +2119,24 @@ describe("handleCashuPayment", () => {
     });
 
     it("sends the seller token to the seller before marking the order paid", async () => {
+      withPricedProduct([
+        ["price", "1000", "sats"],
+        ["size", "M", "5"],
+        ["volume", "250ml", "1000"],
+        ["weight", "100g", "800"],
+      ]);
       getTokenMetadataMock.mockReturnValueOnce(
         tokenMetadata({ proofs: [{ amount: amountObject(2000) }] })
       );
-      await createCashuOrder({
+      const res = await createCashuOrder({
         quantity: 2,
+        selectedSize: "M",
+        selectedVolume: "250ml",
+        selectedWeight: "100g",
         shippingAddress: { name: "Ann", city: "Oslo" },
       });
 
+      expect(res.statusCode).toBe(201);
       const orderId = createMcpOrderMock.mock.calls[0]?.[0] as string;
       expect(sendOrderPaymentDmMock).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1918,6 +2145,11 @@ describe("handleCashuPayment", () => {
           sellerPubkey: SELLER_PUBKEY,
           productAddress: `30402:${SELLER_PUBKEY}:listing-1`,
           quantity: 2,
+          selectedSpecs: expect.objectContaining({
+            size: "M",
+            volume: "250ml",
+            weight: "100g",
+          }),
           amount: 2000,
           token: "cashuBseller",
           shippingAddress: { name: "Ann", city: "Oslo" },
