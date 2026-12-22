@@ -109,3 +109,14 @@ it("does not retry a paid obligation", async () => {
   expect((await payoutToSeller(hash, deps)).status).toBe("already_paid");
   expect(deps.sendPayment).not.toHaveBeenCalled();
 });
+it("returns unverified instead of paid when finish loses lease ownership", async () => {
+  row.finish.mockRejectedValueOnce(new Error("Payout lease lost"));
+  expect((await payoutToSeller(hash, deps)).status).toBe("unverified");
+  expect(row.finish).toHaveBeenCalledTimes(1);
+  expect(row.finish).toHaveBeenCalledWith("paid", null);
+});
+it("does not attempt payment when recordAttempt loses lease ownership", async () => {
+  row.recordAttempt.mockRejectedValueOnce(new Error("Payout lease lost"));
+  expect((await payoutToSeller(hash, deps)).status).toBe("unverified");
+  expect(deps.sendPayment).not.toHaveBeenCalled();
+});
