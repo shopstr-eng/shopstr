@@ -1622,28 +1622,11 @@ export const fetchAllFollows = async (
 
   const localContactListEvent = getLatestLocalContactListEvent(userPubkey);
 
-  const extractValidFollowTags = (
-    tags: string[][],
-    excluded = new Set<string>()
-  ) =>
+  const extractValidFollowTags = (tags: string[][]) =>
     tags
       .filter((tag) => tag[0] === "p")
       .map((tag) => tag[1])
-      .filter(
-        (pubkey) => isHexPubkey(pubkey!) && !excluded.has(pubkey!)
-      ) as string[];
-
-  const getLatestEventByAuthor = (events: NostrEvent[]) => {
-    const latestByAuthor = new Map<string, NostrEvent>();
-    for (const event of events) {
-      const existing = latestByAuthor.get(event.pubkey);
-      latestByAuthor.set(
-        event.pubkey,
-        existing ? selectPreferredReplaceableEvent(event, existing) : event
-      );
-    }
-    return latestByAuthor;
-  };
+      .filter((pubkey) => isHexPubkey(pubkey!)) as string[];
 
   let dbContactListEvent: NostrEvent | null = null;
   if (localContactListEvent?.id) {
@@ -1749,16 +1732,13 @@ export const fetchAllFollows = async (
       );
     }
 
-    if (!directFollowList.length) {
+    if (!latestFirstDegreeEvent || !directFollowList.length) {
       return {
         directFollowList,
         followsArrayFromRelay: [],
         firstDegreeFollowsLength,
       };
     }
-
-    const followsSet: Set<string> = new Set(directFollowList);
-    let secondDegreeFollowsArrayFromRelay: string[] = [];
 
     // Fetch second-degree follows
     let fetchedSecondDegreeEvents: NostrEvent[] = [];
@@ -1777,28 +1757,23 @@ export const fetchAllFollows = async (
       console.error("Relay fetch for second-degree follows failed:", error);
     }
 
-    for (const followEvent of getLatestEventByAuthor(
-      fetchedSecondDegreeEvents
-    ).values()) {
-      const validFollowTags = extractValidFollowTags(
-        followEvent.tags,
-        followsSet
-      );
-      secondDegreeFollowsArrayFromRelay.push(...validFollowTags);
+    // Keep direct follows first. Count distinct friends, not repeated p tags
+    // or multiple revisions of the same friend's contact list.
+    const { SocialGraph } = await import("nostr-social-graph");
+    const graph = new SocialGraph(authorPubkey);
+    graph.handleEvent(latestFirstDegreeEvent);
+    for (const event of fetchedSecondDegreeEvents) {
+      if (event.kind === 3 && graph.isFollowing(authorPubkey, event.pubkey)) {
+        graph.handleEvent(event);
+      }
     }
 
-    const pubkeyCount: Map<string, number> = new Map();
-    secondDegreeFollowsArrayFromRelay.forEach((pubkey) => {
-      pubkeyCount.set(pubkey, (pubkeyCount.get(pubkey) || 0) + 1);
-    });
-    secondDegreeFollowsArrayFromRelay =
-      secondDegreeFollowsArrayFromRelay.filter(
-        (pubkey) => (pubkeyCount.get(pubkey) || 0) >= wot
-      );
-    // Concatenate arrays ensuring uniqueness
-    const followsArrayFromRelay = Array.from(
-      new Set(directFollowList.concat(secondDegreeFollowsArrayFromRelay))
-    );
+    const followsArrayFromRelay = [...directFollowList];
+    for (const pubkey of graph.getUsersByFollowDistance(2)) {
+      if (graph.followedByFriendsCount(pubkey) >= wot) {
+        followsArrayFromRelay.push(pubkey);
+      }
+    }
     return {
       directFollowList,
       followsArrayFromRelay,

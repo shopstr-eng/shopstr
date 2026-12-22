@@ -3757,7 +3757,7 @@ describe("fetchAllFollows", () => {
     expect(result.followList).toContain(secondDegreeFollow);
   });
 
-  it("excludes second-degree follows whose endorsement count is below the WOT threshold", async () => {
+  it("counts distinct friends, even if a friend lists the same merchant twice", async () => {
     // wot = 2: a 2nd-degree follow must be endorsed by at least 2 direct follows
     const { fetchAllFollows } = await import("../fetch-service");
 
@@ -3796,6 +3796,7 @@ describe("fetchAllFollows", () => {
             kind: 3,
             tags: [
               ["p", sharedFollow],
+              ["p", exclusiveFollow],
               ["p", exclusiveFollow],
             ],
             content: "",
