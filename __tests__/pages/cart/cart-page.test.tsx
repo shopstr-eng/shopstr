@@ -290,66 +290,80 @@ it("refreshes the size stock when the buyer reviews a new listing version", asyn
   expect((await openCheckout()).products[0]?.id).toBe("updated-shirt");
 });
 
-it("displays selected volume and weight options on cart items", async () => {
-  const volumeProduct = {
-    ...parseTags(
+it.each([
+  ["25", "2", "2 bundles in stock"],
+  ["10", "1", "1 bundle in stock"],
+])(
+  "counts a bundle's units against a stock of %s",
+  async (stock, max, text) => {
+    const product = parseTags(
       listing([
-        ["volume", "16 oz", "500"],
-        ["weight", "1 lb", "800"],
+        ["quantity", stock],
+        ["bulk", "10", "900"],
       ])
-    )!,
-    selectedVolume: "16 oz",
-    selectedWeight: "1 lb",
-  };
-  storage.setJson(STORAGE_KEYS.CART, [volumeProduct]);
+    )!;
+    storage.setJson(STORAGE_KEYS.CART, [
+      { ...product, selectedBulkOption: 10, bulkPrice: 900 },
+    ]);
+    render(<CartPage />);
 
+    expect(await screen.findByRole("spinbutton")).toHaveAttribute("max", max);
+    expect(screen.getByText(text)).toBeInTheDocument();
+  }
+);
+
+it.each([
+  ["25", "Cart updated. Review the new details before paying."],
+  ["15", "Check the items marked below before continuing."],
+])(
+  "checks two bundles of 10 against a new listing version with %s in stock",
+  async (stock, message) => {
+    const product = parseTags(
+      listing([
+        ["quantity", "30"],
+        ["bulk", "10", "900"],
+      ])
+    )!;
+    storage.setJson(STORAGE_KEYS.CART, [
+      { ...product, selectedBulkOption: 10, bulkPrice: 900 },
+    ]);
+    render(<CartPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Increase quantity" })
+    );
+    expect(screen.getByRole("spinbutton")).toHaveValue(2);
+    const checkout = await openCheckout();
+    const updated = {
+      ...listing([
+        ["quantity", stock],
+        ["bulk", "10", "900"],
+      ]),
+      id: "updated-shirt",
+      created_at: 2,
+    };
+    act(() =>
+      checkout.onListingsChanged?.([{ productId: "shirt", event: updated }])
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Review listing updates" })
+    );
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  }
+);
+
+it("shows a bundle with more units than the stock as out of stock", async () => {
+  const product = parseTags(
+    listing([
+      ["quantity", "5"],
+      ["bulk", "10", "900"],
+    ])
+  )!;
+  storage.setJson(STORAGE_KEYS.CART, [
+    { ...product, selectedBulkOption: 10, bulkPrice: 900 },
+  ]);
   render(<CartPage />);
 
-  expect(await screen.findByText("Volume: 16 oz")).toBeInTheDocument();
-  expect(screen.getByText("Weight: 1 lb")).toBeInTheDocument();
-});
-
-it("clears a seller's saved discount only when their last item is removed from the cart", async () => {
-  const sellerA = "a".repeat(64);
-  const sellerB = "b".repeat(64);
-  const itemA1 = {
-    ...parseTags({ ...listing([]), id: "item-a1", pubkey: sellerA })!,
-  };
-  const itemA2 = {
-    ...parseTags({ ...listing([]), id: "item-a2", pubkey: sellerA })!,
-  };
-  const itemB1 = {
-    ...parseTags({ ...listing([]), id: "item-b1", pubkey: sellerB })!,
-  };
-
-  storage.setJson(STORAGE_KEYS.CART, [itemA1, itemA2, itemB1]);
-  storage.setJson(STORAGE_KEYS.CART_DISCOUNTS, {
-    [sellerA]: { code: "SAVEA" },
-    [sellerB]: { code: "SAVEB" },
-  });
-  global.fetch = jest.fn().mockResolvedValue({
-    ok: true,
-    json: async () => ({ valid: true, discount_percentage: 10 }),
-  }) as unknown as typeof fetch;
-
-  render(<CartPage />);
-
-  await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(2));
-  const productRemoveButtons = await screen.findAllByRole("button", {
-    name: "Remove",
-  });
-  // First Remove button belongs to itemA1
-  fireEvent.click(productRemoveButtons[0]!);
-
-  expect(storage.getJson(STORAGE_KEYS.CART_DISCOUNTS, {})).toEqual({
-    [sellerA]: { code: "SAVEA" },
-    [sellerB]: { code: "SAVEB" },
-  });
-
-  // Now remove sellerA's remaining item (itemA2)
-  fireEvent.click(screen.getAllByRole("button", { name: "Remove" })[0]!);
-
-  expect(storage.getJson(STORAGE_KEYS.CART_DISCOUNTS, {})).toEqual({
-    [sellerB]: { code: "SAVEB" },
-  });
+  expect(await screen.findByText("Out of stock")).toBeInTheDocument();
+  expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
 });

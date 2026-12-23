@@ -14,6 +14,7 @@ import {
   toDisplaySavings,
 } from "@/utils/payments/display-amounts";
 import { computeDiscountAmount } from "@/utils/payments/discount-amount";
+import { getAvailableStock } from "@/utils/payments/listing-pricing";
 import ProductInvoiceCard from "../product-invoice-card";
 import { useRouter } from "next/router";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
@@ -150,6 +151,17 @@ export default function CheckoutCard({
   const hasWeights = productData.weights && productData.weights.length > 0;
   const hasBulkPrices =
     productData.bulkPrices && productData.bulkPrices.size > 0;
+  // Stock for the chosen size (or the listing), so bundles that need more
+  // units than that can't be bought.
+  const bundleStock = getAvailableStock(productData, selectedSize);
+
+  useEffect(() => {
+    // The invoice may already be for this bundle, so keep it during checkout.
+    if (isBeingPaid) return;
+    if (bundleStock !== undefined && Number(selectedBulkOption) > bundleStock) {
+      setSelectedBulkOption("1");
+    }
+  }, [bundleStock, isBeingPaid, selectedBulkOption]);
 
   const isExpired = productData.expiration
     ? Date.now() / 1000 > productData.expiration
@@ -811,6 +823,7 @@ export default function CheckoutCard({
                       currency={productData.currency}
                       selectedBulkOption={selectedBulkOption}
                       onBulkChange={setSelectedBulkOption}
+                      availableStock={bundleStock}
                     />
                   )}
                   <div className="mt-4">

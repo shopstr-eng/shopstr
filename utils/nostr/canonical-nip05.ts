@@ -1,9 +1,12 @@
 // SOURCE OF TRUTH — copied into packages/shopstr-mcp/src/generated/ at build time. Do not duplicate this logic elsewhere.
+// The address check comes from ../network/ip-safety.js, which is copied along with this file.
+// utils/network/ip-safety.js re-exports the .ts file so the app's bundler can resolve the .js import (as utils/parsers/product-tag-helpers.js does).
 import { lookup } from "node:dns/promises";
 import type { IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { LookupFunction } from "node:net";
+import { isPrivateIPv4, isPrivateIPv6 } from "../network/ip-safety.js";
 
 export const NIP05_REQUEST_TIMEOUT_MS = 10000;
 export const MAX_NIP05_RESPONSE_BYTES = 64 * 1024;
@@ -97,45 +100,8 @@ export function parseNip05Identifier(
 
 export function isPrivateOrLocalIp(address: string): boolean {
   const version = isIP(address);
-  if (version === 4) {
-    const octets = address.split(".").map(Number);
-    if (octets.length !== 4 || octets.some((octet) => Number.isNaN(octet))) {
-      return true;
-    }
-
-    const first = octets[0] ?? -1;
-    const second = octets[1] ?? -1;
-    return (
-      first === 0 ||
-      first === 10 ||
-      first === 127 ||
-      (first === 100 && second >= 64 && second <= 127) ||
-      (first === 169 && second === 254) ||
-      (first === 172 && second >= 16 && second <= 31) ||
-      (first === 192 && second === 168) ||
-      (first === 198 && (second === 18 || second === 19)) ||
-      first >= 224
-    );
-  }
-
-  if (version === 6) {
-    const normalizedAddress = address.toLowerCase();
-    const ipv4MappedPrefix = "::ffff:";
-    if (normalizedAddress.startsWith(ipv4MappedPrefix)) {
-      return isPrivateOrLocalIp(
-        normalizedAddress.slice(ipv4MappedPrefix.length)
-      );
-    }
-
-    return (
-      normalizedAddress === "::" ||
-      normalizedAddress === "::1" ||
-      normalizedAddress.startsWith("fc") ||
-      normalizedAddress.startsWith("fd") ||
-      /^fe[89ab]/.test(normalizedAddress)
-    );
-  }
-
+  if (version === 4) return isPrivateIPv4(address);
+  if (version === 6) return isPrivateIPv6(address);
   return true;
 }
 
