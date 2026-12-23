@@ -2179,6 +2179,8 @@ export const fetchCashuWallet = async (
       };
       let cashuProofs: Proof[] = [...tokens]; // Start with existing tokens
       const incomingSpendingHistory: [][] = [];
+      // A saved wallet config we could not decrypt may hold the wallet key.
+      let hasUnreadableWalletConfig = false;
 
       // Load wallet events from database first
       try {
@@ -2203,6 +2205,7 @@ export const fetchCashuWallet = async (
                 walletConfig
               );
             } catch (error) {
+              hasUnreadableWalletConfig = true;
               console.error(
                 `Failed to decrypt wallet config event from DB ${event.id}:`,
                 error
@@ -2330,6 +2333,7 @@ export const fetchCashuWallet = async (
                 walletConfig
               );
             } catch (decryptError) {
+              hasUnreadableWalletConfig = true;
               console.error(
                 `Failed to decrypt wallet config event ${event.id}:`,
                 decryptError
@@ -2398,7 +2402,11 @@ export const fetchCashuWallet = async (
         latestKeypair?.cashuPubkey !== undefined &&
         latestKeypair?.cashuPrivkey !== undefined;
 
-      if (!hasExistingKeypair && walletRelayFetchSucceeded && signer) {
+      const walletIdentityUnavailable =
+        !hasExistingKeypair &&
+        (!walletRelayFetchSucceeded || hasUnreadableWalletConfig);
+
+      if (!hasExistingKeypair && !walletIdentityUnavailable && signer) {
         try {
           const { cashuPubkey, cashuPrivkey } = generateCashuWalletKeypair();
           await publishWalletEvent(
@@ -2415,9 +2423,13 @@ export const fetchCashuWallet = async (
         } catch (error) {
           console.error("Failed to generate Cashu wallet identity:", error);
         }
-      } else if (!hasExistingKeypair && !walletRelayFetchSucceeded) {
+      } else if (walletIdentityUnavailable) {
         console.warn(
-          "Wallet identity unavailable: relay fetch failed. Skipping identity generation to avoid overwriting an existing identity."
+          `Wallet identity unavailable: ${
+            walletRelayFetchSucceeded
+              ? "saved wallet config could not be decrypted"
+              : "relay fetch failed"
+          }. Skipping identity generation to avoid overwriting an existing identity.`
         );
       }
 
@@ -2630,8 +2642,7 @@ export const fetchCashuWallet = async (
       const walletKeys = {
         cashuPubkey: latestKeypair?.cashuPubkey,
         cashuPrivkey: latestKeypair?.cashuPrivkey,
-        walletIdentityUnavailable:
-          !hasExistingKeypair && !walletRelayFetchSucceeded ? true : undefined,
+        walletIdentityUnavailable: walletIdentityUnavailable || undefined,
       };
 
       editCashuWalletContext(
