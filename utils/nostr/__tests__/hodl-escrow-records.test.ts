@@ -1823,4 +1823,79 @@ describe("fetchHodlDisputeEvents", () => {
       expect.any(Number)
     );
   });
+
+  it("re-queries the boundary second when a relay cap above 500 truncates mid-timestamp", async () => {
+    const relayCap = 700;
+    const wrapsAt200 = Array.from({ length: 500 }, (_, index) => ({
+      ...mkWrap({
+        author: "spam-author",
+        createdAt: 200,
+        tags: [["p", ARBITER]],
+      }),
+      id: `spam-200-${index}`,
+      created_at: 200,
+    }));
+    const spamAt195 = Array.from({ length: 299 }, (_, index) => ({
+      ...mkWrap({
+        author: "spam-author",
+        createdAt: 195,
+        tags: [["p", ARBITER]],
+      }),
+      id: `spam-195-${index}`,
+      created_at: 195,
+    }));
+    // Placed in the truncated tail (position 299 at 195, past the 700-event cap).
+    const tailDispute = {
+      ...mkWrap({
+        author: "buyer-author",
+        createdAt: 195,
+        content: "missing delivery",
+        tags: [
+          ["d", PAYMENT_HASH],
+          ["p", ARBITER],
+        ],
+      }),
+      id: "tail-dispute-195",
+      created_at: 195,
+    };
+    const allEvents = [...wrapsAt200, ...spamAt195, tailDispute];
+
+    const nostr = {
+      fetchWithStatus: jest.fn(
+        async ([filter]: [{ until?: number; limit: number }]) => {
+          const matching = allEvents.filter(
+            (event) =>
+              filter.until === undefined || event.created_at <= filter.until
+          );
+          return {
+            events: matching.slice(0, Math.min(filter.limit, relayCap)),
+            complete: true,
+          };
+        }
+      ),
+    };
+
+    const results = await fetchHodlDisputeEvents({
+      nostr: nostr as any,
+      arbiterPubkey: ARBITER,
+      decryptor,
+    });
+
+    expect(
+      results.some(
+        (r) => r.orderId === PAYMENT_HASH && r.authorPubkey === "buyer-author"
+      )
+    ).toBe(true);
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          until: 195,
+          limit: 500,
+        }),
+      ],
+      undefined,
+      undefined,
+      expect.any(Number)
+    );
+  });
 });

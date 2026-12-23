@@ -643,7 +643,10 @@ export async function fetchHodlDisputeEvents(params: {
           ...events.map((event) => event.created_at)
         );
         if (!Number.isFinite(cappedOldest) || cappedOldest <= 0) break;
-        until = cappedOldest - 1;
+        until =
+          until !== undefined && cappedOldest < until
+            ? cappedOldest
+            : cappedOldest - 1;
         limit = MAX_GIFT_WRAP_CANDIDATES;
         continue;
       }
@@ -688,6 +691,18 @@ export async function fetchHodlDisputeEvents(params: {
 // 4. Seller-side lookup
 // ---------------------------------------------------------------------------
 
+function normalizeAuthors(authors?: string[]): string[] {
+  if (!authors || authors.length === 0) return [];
+  return Array.from(
+    new Set(
+      authors
+        .filter((author): author is string => typeof author === "string")
+        .map((author) => author.trim().toLowerCase())
+        .filter((author) => author.length > 0)
+    )
+  );
+}
+
 /**
  * Fetches every well-formed confirmation event relays hold for a payment hash.
  *
@@ -707,18 +722,6 @@ export async function fetchHodlDisputeEvents(params: {
  * empty array therefore means relays answered and held no confirmation — the
  * one reading on which a caller may go on to refuse a settlement.
  */
-function normalizeAuthors(authors?: string[]): string[] {
-  if (!authors || authors.length === 0) return [];
-  return Array.from(
-    new Set(
-      authors
-        .filter((author): author is string => typeof author === "string")
-        .map((author) => author.trim().toLowerCase())
-        .filter((author) => author.length > 0)
-    )
-  );
-}
-
 export async function fetchHodlConfirmEvents(params: {
   nostr: NostrManager;
   paymentHash: string;
