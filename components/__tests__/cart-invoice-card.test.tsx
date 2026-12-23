@@ -432,6 +432,7 @@ function fillShippingForm(
   values: Partial<{
     Name: string;
     Address: string;
+    "Apt, suite, unit, etc.": string;
     City: string;
     "Postal Code": string;
     "State/Province": string;
@@ -2340,6 +2341,7 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
       fillShippingForm({
         Name: "Grace Hopper",
         Address: "456 Oak Ave",
+        "Apt, suite, unit, etc.": "Apt 7B",
         City: "Arlington",
         "Postal Code": "22201",
         "State/Province": "VA",
@@ -2358,7 +2360,8 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
           productId: "shipped-item",
           formType: "shipping",
           fulfillment: expect.objectContaining({
-            address: "Grace Hopper, 456 Oak Ave, Arlington, VA, 22201, USA",
+            address:
+              "Grace Hopper, 456 Oak Ave, Apt 7B, Arlington, VA, 22201, USA",
           }),
         })
       );
