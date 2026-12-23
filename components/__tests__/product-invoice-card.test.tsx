@@ -315,6 +315,7 @@ function fillShippingForm(
   values: Partial<{
     Name: string;
     Address: string;
+    "Apt, suite, unit, etc.": string;
     City: string;
     "Postal Code": string;
     "State/Province": string;
@@ -1580,6 +1581,7 @@ describe("sendTokens — seller payout branches", () => {
       fillShippingForm({
         Name: "Ada Lovelace",
         Address: "123 Main St",
+        "Apt, suite, unit, etc.": "Apt 7B",
         City: city,
         "Postal Code": postcode,
         "State/Province": region,
@@ -1604,15 +1606,21 @@ describe("sendTokens — seller payout branches", () => {
 
       expect(shippingCall).toBeDefined();
       expect(shippingCall![2]).toBe(
-        `Please ship the product to Ada Lovelace at 123 Main St, ${formatted}.`
+        `Please ship the product to Ada Lovelace at 123 Main St Apt 7B, ${formatted}.`
       );
       expect(shippingCall![4]).toEqual(
         expect.objectContaining({
           quantity: 1,
-          address: `Ada Lovelace, 123 Main St, ${formatted}`,
+          address: `Ada Lovelace, 123 Main St, Apt 7B, ${formatted}`,
           donationAmount: 11,
           donationPercentage: 2.1,
         })
+      );
+      await waitFor(() =>
+        expect(
+          JSON.parse(sessionStorage.getItem("orderSummary") ?? "{}")
+            .shippingAddress
+        ).toBe(`Ada Lovelace, 123 Main St, Apt 7B, ${formatted}`)
       );
     }
   );

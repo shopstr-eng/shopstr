@@ -897,6 +897,7 @@ export default function ProductInvoiceCard({
           ? buildShippingAddressTag({
               name: paymentData.shippingName,
               address: paymentData.shippingAddress,
+              unitNo: paymentData.shippingUnitNo,
               city: paymentData.shippingCity,
               state: paymentData.shippingState,
               postalCode: paymentData.shippingPostalCode,
