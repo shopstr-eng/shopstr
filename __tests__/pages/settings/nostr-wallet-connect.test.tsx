@@ -84,7 +84,7 @@ describe("NWCSettingsPage", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockEnable.mockResolvedValue(undefined);
-    mockGetBalance.mockResolvedValue({ balance: 250000 });
+    mockGetBalance.mockResolvedValue({ balance: 250 });
   });
 
   it("reads node.alias, fetches balance for getBalance, and omits empty methods", async () => {
@@ -115,6 +115,36 @@ describe("NWCSettingsPage", () => {
       expect(mockGetBalance).toHaveBeenCalledTimes(1);
       expect(screen.getByText("Balance: 250 sats")).toBeInTheDocument();
     });
+  });
+
+  it("shows the wallet's msat balance in sats", async () => {
+    // The real SDK provider, with only the wallet's NIP-47 reply stubbed.
+    const { NostrWebLNProvider } = jest.requireActual("@getalby/sdk");
+    const provider = new NostrWebLNProvider({
+      nostrWalletConnectUrl: VALID_NWC_URL,
+    });
+    jest.spyOn(provider, "checkEnabled").mockResolvedValue(undefined);
+    jest
+      .spyOn(provider.client, "getBalance")
+      .mockResolvedValue({ balance: 250000 });
+    mockGetBalance.mockImplementation(() => provider.getBalance());
+
+    render(
+      <NWCContext.Provider
+        value={{
+          nwcString: VALID_NWC_URL,
+          legacyNWCString: null,
+          nwcInfo: { node: { alias: "Alby Hub" }, methods: ["getBalance"] },
+          hasStoredConnection: true,
+          hasLegacyConnection: false,
+          isUnlocked: true,
+        }}
+      >
+        <NWCSettingsPage />
+      </NWCContext.Provider>
+    );
+
+    expect(await screen.findByText("Balance: 250 sats")).toBeInTheDocument();
   });
 
   it("shows locked message instead of a spinner when locked", () => {

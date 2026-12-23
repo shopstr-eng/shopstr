@@ -80,7 +80,7 @@ const NWCSettingsPage = () => {
       await nwc.enable();
       const balanceRes = await nwc.getBalance();
       if (requestId !== balanceRequestIdRef.current) return;
-      setBalance(balanceRes.balance / 1000); // Convert msats to sats
+      setBalance(balanceRes.balance); // Already in sats
     } catch (e) {
       console.error("Failed to fetch balance", e);
       if (requestId !== balanceRequestIdRef.current) return;
