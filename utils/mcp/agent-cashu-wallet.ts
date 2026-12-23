@@ -667,10 +667,14 @@ export async function payInvoiceFromAgentWallet(
     } catch (error) {
       // safeSwap already spent the pre-swap proofs at the mint and the old
       // events were left untouched because replaceProofEvents writes the new
-      // event before deleting anything. Return the newly swapped outputs as a
-      // recovery token without melting so the invoice is not paid and funds
-      // are not stranded in memory.
-      const swapOutputs = [...swap.keep, ...swap.send];
+      // event before deleting anything. Only return newly minted outputs whose
+      // secrets are not already stored in allProofs; untouched proofs (and
+      // exact-match offline selections) stay live in the wallet and would
+      // invalidate the whole recovery token if spent by a retry.
+      const existingSecrets = new Set(allProofs.map((proof) => proof.secret));
+      const swapOutputs = [...swap.keep, ...swap.send].filter(
+        (proof) => !existingSecrets.has(proof.secret)
+      );
       if (swapOutputs.length > 0) {
         const recoveryToken = encodeRecoveryToken(mint, swapOutputs);
         console.error(
