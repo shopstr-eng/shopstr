@@ -91,7 +91,7 @@ describe("proxy host routing", () => {
         run("farm.shopstr.market", "/items?sort=price&category=honey")
       );
       const url = new URL(target!);
-      expect(url.hostname).toBe("shopstr.market");
+      expect(url.hostname).toBe("farm.shopstr.market");
       expect(url.pathname).toBe("/shop/farm/items");
       expect(url.search).toBe("?sort=price&category=honey");
     });
@@ -100,13 +100,15 @@ describe("proxy host routing", () => {
       const rootTarget = rewriteTarget(
         run("farm.shopstr.market", "/shop/farm")
       );
-      expect(new URL(rootTarget!).pathname).toBe("/shop/farm");
+      const rootUrl = new URL(rootTarget!);
+      expect(rootUrl.hostname).toBe("farm.shopstr.market");
+      expect(rootUrl.pathname).toBe("/shop/farm");
 
       const subTarget = rewriteTarget(
         run("farm.shopstr.market", "/shop/farm/return-policy?tab=details")
       );
       const subUrl = new URL(subTarget!);
-      expect(subUrl.hostname).toBe("shopstr.market");
+      expect(subUrl.hostname).toBe("farm.shopstr.market");
       expect(subUrl.pathname).toBe("/shop/farm/return-policy");
       expect(subUrl.search).toBe("?tab=details");
     });
@@ -114,7 +116,7 @@ describe("proxy host routing", () => {
     it("rewrites the root path of a Shopstr subdomain to /shop/<subdomain>", () => {
       const target = rewriteTarget(run("farm.shopstr.market", "/"));
       const url = new URL(target!);
-      expect(url.hostname).toBe("shopstr.market");
+      expect(url.hostname).toBe("farm.shopstr.market");
       expect(url.pathname).toBe("/shop/farm");
     });
 
@@ -125,7 +127,7 @@ describe("proxy host routing", () => {
     it("handles uppercase and port-qualified Shopstr subdomain and www hosts", () => {
       const subTarget = rewriteTarget(run("FARM.SHOPSTR.MARKET:443", "/about"));
       const subUrl = new URL(subTarget!);
-      expect(subUrl.hostname).toBe("shopstr.market");
+      expect(subUrl.hostname).toBe("farm.shopstr.market");
       expect(subUrl.pathname).toBe("/shop/farm/about");
 
       const wwwResponse = run("WWW.SHOPSTR.MARKET:443", "/marketplace?q=btc");

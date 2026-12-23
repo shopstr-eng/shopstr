@@ -53,7 +53,6 @@ export function proxy(request: NextRequest) {
 
         const url = new URL(request.url);
         url.pathname = targetPathname;
-        url.hostname = baseDomain;
         return NextResponse.rewrite(url);
       }
     }
