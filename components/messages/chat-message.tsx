@@ -35,6 +35,75 @@ function decodeBuyerPubkeyFromContent(content: string): string | null {
   }
 }
 
+interface ZapsnagOrderShipping {
+  name: string;
+  address: string;
+  city: string;
+  state: string;
+  zip: string;
+  country: string;
+}
+
+interface ZapsnagOrderMessage {
+  type: "zapsnag_order";
+  orderId: string;
+  shipping: ZapsnagOrderShipping;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toOptionalString(value: unknown): string | null {
+  if (value === undefined || value === null) return "";
+  return typeof value === "string" ? value : null;
+}
+
+function parseZapsnagOrderData(content: string): ZapsnagOrderMessage | null {
+  if (!content.trim().startsWith("{")) {
+    return null;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(content);
+    if (
+      !isPlainRecord(parsed) ||
+      parsed.type !== "zapsnag_order" ||
+      typeof parsed.orderId !== "string" ||
+      !parsed.orderId.trim() ||
+      !isPlainRecord(parsed.shipping)
+    ) {
+      return null;
+    }
+
+    const name = toOptionalString(parsed.shipping.name);
+    const address = toOptionalString(parsed.shipping.address);
+    const city = toOptionalString(parsed.shipping.city);
+    const state = toOptionalString(parsed.shipping.state);
+    const zip = toOptionalString(parsed.shipping.zip);
+    const country = toOptionalString(parsed.shipping.country);
+
+    if (
+      name === null ||
+      address === null ||
+      city === null ||
+      state === null ||
+      zip === null ||
+      country === null
+    ) {
+      return null;
+    }
+
+    return {
+      type: "zapsnag_order",
+      orderId: parsed.orderId,
+      shipping: { name, address, city, state, zip, country },
+    };
+  } catch {
+    return null;
+  }
+}
+
 function isDecodableNpub(value: string): boolean {
   try {
     const decoded = nip19.decode(value);
@@ -115,15 +184,7 @@ const ChatMessage = ({
     ? messageEvent.content.split(cashuPrefix)[0]
     : messageEvent.content;
 
-  let orderData = null;
-  try {
-    if (messageEvent.content.trim().startsWith("{")) {
-      const parsed = JSON.parse(messageEvent.content);
-      if (parsed.type === "zapsnag_order" && parsed.shipping) {
-        orderData = parsed;
-      }
-    }
-  } catch {}
+  const orderData = parseZapsnagOrderData(messageEvent.content);
 
   const handleCopyToken = (token: string) => {
     void copyToClipboard(token);

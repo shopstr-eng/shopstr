@@ -234,6 +234,107 @@ describe("ChatMessage", () => {
         screen.getByText(`This is fake: ${invalidToken}`)
       ).toBeInTheDocument();
     });
+
+    test("renders a Zapsnag order card for a valid zapsnag_order JSON payload", () => {
+      const payload = JSON.stringify({
+        type: "zapsnag_order",
+        orderId: "12345678-abcd-efgh",
+        item: "item-1",
+        shipping: {
+          name: "Alice Satoshi",
+          address: "123 Nostr Way",
+          city: "Austin",
+          state: "TX",
+          zip: "78701",
+          country: "US",
+        },
+      });
+      renderComponent({ messageEvent: { content: payload } });
+
+      expect(screen.getByText(/Zapsnag Order/i)).toBeInTheDocument();
+      expect(screen.getByText("Alice Satoshi")).toBeInTheDocument();
+      expect(screen.getByText("123 Nostr Way")).toBeInTheDocument();
+      expect(screen.getByText("Austin, TX 78701")).toBeInTheDocument();
+      expect(screen.getByText("US")).toBeInTheDocument();
+      expect(screen.getByText("Order ID: 12345678...")).toBeInTheDocument();
+    });
+
+    test("renders a Zapsnag order card when optional shipping fields are omitted", () => {
+      const payload = JSON.stringify({
+        type: "zapsnag_order",
+        orderId: "87654321-wxyz",
+        shipping: {
+          name: "Bob",
+          address: "456 Lightning Blvd",
+        },
+      });
+      renderComponent({ messageEvent: { content: payload } });
+
+      expect(screen.getByText(/Zapsnag Order/i)).toBeInTheDocument();
+      expect(screen.getByText("Bob")).toBeInTheDocument();
+      expect(screen.getByText("456 Lightning Blvd")).toBeInTheDocument();
+      expect(screen.getByText("Order ID: 87654321...")).toBeInTheDocument();
+    });
+
+    test.each([
+      [
+        "missing orderId",
+        JSON.stringify({ type: "zapsnag_order", shipping: { name: "Alice" } }),
+      ],
+      [
+        "non-string orderId",
+        JSON.stringify({
+          type: "zapsnag_order",
+          orderId: 12345678,
+          shipping: { name: "Alice" },
+        }),
+      ],
+      [
+        "blank orderId",
+        JSON.stringify({
+          type: "zapsnag_order",
+          orderId: "   ",
+          shipping: { name: "Alice" },
+        }),
+      ],
+      [
+        "non-object shipping",
+        JSON.stringify({
+          type: "zapsnag_order",
+          orderId: "12345678-abcd",
+          shipping: true,
+        }),
+      ],
+      [
+        "array shipping",
+        JSON.stringify({
+          type: "zapsnag_order",
+          orderId: "12345678-abcd",
+          shipping: ["Alice"],
+        }),
+      ],
+      [
+        "nested object in shipping field",
+        JSON.stringify({
+          type: "zapsnag_order",
+          orderId: "12345678-abcd",
+          shipping: {
+            name: { bad: "object" },
+            address: "123 Main",
+          },
+        }),
+      ],
+    ])(
+      "falls back to plain text without crashing for malformed zapsnag_order (%s)",
+      (_label, content) => {
+        const { container } = renderComponent({ messageEvent: { content } });
+
+        expect(screen.queryByText(/Zapsnag Order/i)).not.toBeInTheDocument();
+        expect(container).toHaveTextContent(content, {
+          normalizeWhitespace: false,
+        });
+      }
+    );
   });
 
   describe("User Interactions", () => {
