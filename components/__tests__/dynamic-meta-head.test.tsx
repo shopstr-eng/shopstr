@@ -169,6 +169,40 @@ describe("DynamicHead", () => {
         )
       );
     });
+
+    test("should use fallback image for a shop saved without ui settings", async () => {
+      const shopNpub = nip19.npubEncode(shopPubkey);
+      const shopEvents = new Map<string, ShopProfile>([
+        [
+          shopPubkey,
+          {
+            pubkey: shopPubkey,
+            content: {
+              name: "Test Shop",
+              about: "",
+              merchants: [],
+            },
+            created_at: 0,
+          } as unknown as ShopProfile,
+        ],
+      ]);
+      mockUseRouter.mockReturnValue({
+        pathname: `/marketplace/${shopNpub}`,
+        asPath: `/marketplace/${shopNpub}`,
+        query: { npub: [shopNpub] },
+      });
+      render(
+        <DynamicHead
+          productEvents={[]}
+          shopEvents={shopEvents}
+          profileData={new Map()}
+        />
+      );
+      await waitFor(() => expect(document.title).toBe("Test Shop Shop"));
+      expect(getMetaContent("og:image")).toBe(
+        "https://shopstr.market/shopstr-2000x2000.png"
+      );
+    });
   });
 
   describe("Listing Pages", () => {

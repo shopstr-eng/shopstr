@@ -29,7 +29,7 @@ const MyListingsPage = () => {
   const shopProfile: ShopProfile | undefined = usersPubkey
     ? shopMapContext.shopData.get(usersPubkey)
     : undefined;
-  const shopBanner = shopProfile?.content.ui.banner ?? "";
+  const shopBanner = shopProfile?.content.ui?.banner ?? "";
   const shopAboutContent = shopProfile?.content.about ?? "";
 
   const menuRef = useRef<HTMLDivElement>(null);

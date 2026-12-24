@@ -236,6 +236,32 @@ describe("MyListingsPage", () => {
       });
     });
 
+    describe("and has a shop profile saved without ui settings", () => {
+      test("shows the about info without a banner", () => {
+        const shopContextWithoutUi = {
+          ...mockShopDataContextWithProfile,
+          shopData: new Map([
+            [
+              loggedInUser.pubkey,
+              {
+                ...shopProfile,
+                content: {
+                  name: shopProfile.content.name,
+                  about: shopProfile.content.about,
+                  merchants: [],
+                },
+              } as unknown as ShopProfile,
+            ],
+          ]),
+        };
+        renderComponent(loggedInUser, shopContextWithoutUi);
+
+        expect(screen.queryByAltText("Shop Banner")).not.toBeInTheDocument();
+        fireEvent.click(screen.getAllByRole("button", { name: "About" })[0]!);
+        expect(screen.getByText(shopProfile.content.about)).toBeInTheDocument();
+      });
+    });
+
     describe("and has no shop profile", () => {
       beforeEach(() => {
         renderComponent(loggedInUser, mockShopDataContextEmpty);
