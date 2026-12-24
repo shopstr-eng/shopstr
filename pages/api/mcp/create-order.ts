@@ -543,7 +543,7 @@ async function handleCreateOrder(
       subtotal = unitPrice * quantity;
     }
 
-    let shippingCost = product.shippingCost || 0;
+    let shippingCost = (product.shippingCost || 0) * quantity;
 
     if (
       product.shippingType === "Free" ||
