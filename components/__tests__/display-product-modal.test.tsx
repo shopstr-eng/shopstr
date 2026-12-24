@@ -5,29 +5,23 @@ import { ProductData } from "@/utils/parsers/product-parser-functions";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
 
-jest.mock(
-  "@heroui/react",
-  () => {
-    const React = require("react");
-    const passthrough = ({ children }: any) =>
-      React.createElement("div", null, children);
-    return {
-      Modal: ({ isOpen, children }: any) =>
-        isOpen
-          ? React.createElement("div", { role: "dialog" }, children)
-          : null,
-      ModalContent: passthrough,
-      ModalHeader: passthrough,
-      ModalBody: passthrough,
-      ModalFooter: passthrough,
-      Button: ({ children, onClick }: any) =>
-        React.createElement("button", { onClick }, children),
-      Chip: passthrough,
-      Divider: () => React.createElement("hr"),
-    };
-  },
-  { virtual: true }
-);
+jest.mock("@heroui/react", () => {
+  const React = require("react");
+  const passthrough = ({ children }: any) =>
+    React.createElement("div", null, children);
+  return {
+    Modal: ({ isOpen, children }: any) =>
+      isOpen ? React.createElement("div", { role: "dialog" }, children) : null,
+    ModalContent: passthrough,
+    ModalHeader: passthrough,
+    ModalBody: passthrough,
+    ModalFooter: passthrough,
+    Button: ({ children, onClick }: any) =>
+      React.createElement("button", { onClick }, children),
+    Chip: passthrough,
+    Divider: () => React.createElement("hr"),
+  };
+});
 
 jest.mock("@heroicons/react/24/outline", () => ({
   PencilSquareIcon: () => null,

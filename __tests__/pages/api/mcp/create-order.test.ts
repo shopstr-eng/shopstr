@@ -281,7 +281,10 @@ beforeEach(async () => {
   handler = mod.default;
   saveMcpLightningPaymentMock.mockResolvedValue(undefined);
   registerOrderParticipantsMock.mockResolvedValue("created");
-  reserveMcpIdempotencyKeyMock.mockResolvedValue({ state: "reserved" });
+  reserveMcpIdempotencyKeyMock.mockResolvedValue({
+    state: "reserved",
+    leaseUntil: "2026-12-21 15:00:00.123456+00",
+  });
   completeMcpIdempotencyKeyMock.mockResolvedValue(undefined);
   releaseMcpIdempotencyKeyMock.mockResolvedValue(undefined);
   setMcpIdempotencyOrderIdMock.mockResolvedValue(undefined);
@@ -502,6 +505,9 @@ describe("request gating & routing", () => {
       });
       expect(first.statusCode).toBe(503);
       expect(releaseMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(releaseMcpIdempotencyKeyMock.mock.calls[0][3]).toBe(
+        "2026-12-21 15:00:00.123456+00"
+      );
       expect(completeMcpIdempotencyKeyMock).not.toHaveBeenCalled();
 
       const retry = await createOrder(requestBody, {
@@ -510,6 +516,12 @@ describe("request gating & routing", () => {
       expect(retry.statusCode).toBe(402);
       expect(reserveMcpIdempotencyKeyMock).toHaveBeenCalledTimes(2);
       expect(completeMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(setMcpIdempotencyOrderIdMock.mock.calls[0][4]).toBe(
+        "2026-12-21 15:00:00.123456+00"
+      );
+      expect(completeMcpIdempotencyKeyMock.mock.calls[0][5]).toBe(
+        "2026-12-21 15:00:00.123456+00"
+      );
       expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
       expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
     });
@@ -725,6 +737,22 @@ describe("handleCreateOrder validation & pricing", () => {
       expect(res.jsonBody).toMatchObject({
         error: "Failed to create order",
       });
+    });
+
+    it("rejects self-purchase when the buyer pubkey matches the seller pubkey", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]], { pubkey: BUYER_PUBKEY }),
+      ]);
+
+      const res = await createOrder({ productId: "product-1" });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Buyer and seller must be different",
+      });
+      expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
     });
   });
 
@@ -1987,6 +2015,28 @@ describe("handleCashuPayment", () => {
   });
 
   describe("seller checks", () => {
+    it("rejects Cashu self-purchase before registering participants or swapping", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent(
+          [
+            ["d", "listing-1"],
+            ["price", "1000", "sats"],
+          ],
+          { pubkey: BUYER_PUBKEY }
+        ),
+      ]);
+
+      const res = await createCashuOrder();
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Buyer and seller must be different",
+      });
+      expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+      expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
+
     it("refuses sellers with dispute escrow before taking any funds", async () => {
       fetchAllProfilesFromDbMock.mockResolvedValue([
         {

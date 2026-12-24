@@ -29,6 +29,7 @@ export interface LndPaymentStream {
 interface SendPaymentV2Request {
   payment_request: string;
   fee_limit_sat: number;
+  timeout_seconds: number;
 }
 
 interface TrackPaymentV2Request {
@@ -58,6 +59,10 @@ export interface LndPaymentClientOptions {
 }
 
 const DEFAULT_STREAM_TIMEOUT_MS = 60_000;
+
+// LND rejects SendPaymentV2 without a timeout. Kept under the stream timeout
+// so LND usually reports a final outcome before the stream gives up.
+const PAYMENT_TIMEOUT_SECONDS = 50;
 
 const LOADER_OPTIONS = {
   keepCase: true,
@@ -121,6 +126,7 @@ export class LndPaymentClient {
       stream = client.SendPaymentV2({
         payment_request: params.paymentRequest,
         fee_limit_sat: params.feeLimitSat,
+        timeout_seconds: PAYMENT_TIMEOUT_SECONDS,
       });
     } catch (error) {
       throw translatePaymentError(error, "SendPaymentV2");
