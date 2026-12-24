@@ -808,4 +808,95 @@ describe("ZapsnagButton Component", () => {
       expect.stringContaining("No wallet connected")
     );
   });
+
+  test("does not send order DM when Lightning payment fails", async () => {
+    (LightningAddress as unknown as jest.Mock).mockImplementationOnce(() => ({
+      nostrPubkey: LNURL_NOSTR_PUBKEY,
+      fetch: jest.fn().mockResolvedValue(true),
+      zap: jest.fn().mockRejectedValue(new Error("User rejected payment")),
+    }));
+
+    mockNostrManager.fetch.mockResolvedValueOnce([
+      {
+        created_at: 100,
+        content: JSON.stringify({ lud16: "seller@alby.com" }),
+      },
+    ]);
+
+    renderComponent();
+    fireEvent.click(screen.getByText(/Zap to Buy/i));
+
+    fireEvent.change(screen.getByLabelText("Full Name"), {
+      target: { value: "Buyer" },
+    });
+    fireEvent.change(screen.getByLabelText("Street Address"), {
+      target: { value: "Road" },
+    });
+    fireEvent.change(screen.getByLabelText("City"), {
+      target: { value: "Town" },
+    });
+    fireEvent.change(screen.getByLabelText("Postal / Zip Code"), {
+      target: { value: "123" },
+    });
+    fireEvent.change(screen.getByLabelText("Country"), {
+      target: { value: "US" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Confirm & Zap"));
+    });
+
+    expect(giftWrapHelpers.constructGiftWrappedEvent).not.toHaveBeenCalled();
+    expect(giftWrapHelpers.sendGiftWrappedMessageEvent).not.toHaveBeenCalled();
+    expect(zapValidator.validateZapReceipt).not.toHaveBeenCalled();
+    expect(localStorage.setItem).not.toHaveBeenCalled();
+    expect(window.alert).toHaveBeenCalledWith(
+      "Order failed: User rejected payment"
+    );
+  });
+
+  test("shows error and does not send order DM when zap resolves without preimage", async () => {
+    (LightningAddress as unknown as jest.Mock).mockImplementationOnce(() => ({
+      nostrPubkey: LNURL_NOSTR_PUBKEY,
+      fetch: jest.fn().mockResolvedValue(true),
+      zap: jest.fn().mockResolvedValue({}),
+    }));
+
+    mockNostrManager.fetch.mockResolvedValueOnce([
+      {
+        created_at: 100,
+        content: JSON.stringify({ lud16: "seller@alby.com" }),
+      },
+    ]);
+
+    renderComponent();
+    fireEvent.click(screen.getByText(/Zap to Buy/i));
+
+    fireEvent.change(screen.getByLabelText("Full Name"), {
+      target: { value: "Buyer" },
+    });
+    fireEvent.change(screen.getByLabelText("Street Address"), {
+      target: { value: "Road" },
+    });
+    fireEvent.change(screen.getByLabelText("City"), {
+      target: { value: "Town" },
+    });
+    fireEvent.change(screen.getByLabelText("Postal / Zip Code"), {
+      target: { value: "123" },
+    });
+    fireEvent.change(screen.getByLabelText("Country"), {
+      target: { value: "US" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Confirm & Zap"));
+    });
+
+    expect(giftWrapHelpers.constructGiftWrappedEvent).not.toHaveBeenCalled();
+    expect(giftWrapHelpers.sendGiftWrappedMessageEvent).not.toHaveBeenCalled();
+    expect(zapValidator.validateZapReceipt).not.toHaveBeenCalled();
+    expect(window.alert).toHaveBeenCalledWith(
+      "Order failed: Payment was not confirmed (missing preimage). Please try again."
+    );
+  });
 });
