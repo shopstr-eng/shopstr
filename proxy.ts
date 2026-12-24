@@ -54,7 +54,6 @@ export function proxy(request: NextRequest) {
         "/api/nostr/",
         "/api/lightning/",
         "/api/cashu/",
-        "/api/stripe/checkout",
       ];
       const isAllowed = allowedApiPrefixes.some((prefix) =>
         pathname.startsWith(prefix)

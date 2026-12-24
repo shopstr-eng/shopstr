@@ -551,6 +551,190 @@ describe("db-service helpers", () => {
     }
   );
 
+  maybeItTc(
+    "HODL: lease expiration allows worker takeover and blocks stale worker writes and cleanup",
+    async () => {
+      const previous = process.env.ARBITER_NOSTR_PUBKEY;
+      process.env.ARBITER_NOSTR_PUBKEY = "a".repeat(64);
+      try {
+        await withPostgresDbService(async (db) => {
+          const pool = await db.getInitializedDbPool();
+          const { withHodlPayout, listOwedHodlPayouts } =
+            await import("../hodl-payout-store");
+          type PayoutRecord = import("../hodl-payout-store").PayoutRecord;
+
+          const registerSettled = async (paymentHash: string) => {
+            await db.registerHodlEscrowOrder({
+              paymentHash,
+              preimage: "c".repeat(64),
+              buyerNostrPubkey: "1".repeat(64),
+              sellerNostrPubkey: "2".repeat(64),
+              invoice: "lnbcrt420n1test",
+              amountSats: 42,
+              expiresAt: new Date(Date.now() + 3_600_000),
+            });
+            await db.updateHodlEscrowOrderStatusIfAdvancing(
+              paymentHash,
+              "settled"
+            );
+          };
+
+          const startPausedWorker = async <R>(
+            paymentHash: string,
+            onResume: (row: PayoutRecord) => Promise<R>
+          ) => {
+            let row!: PayoutRecord;
+            let markEntered!: () => void;
+            let release!: () => void;
+            const entered = new Promise<void>((resolve) => {
+              markEntered = resolve;
+            });
+            const gate = new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            const done = withHodlPayout(paymentHash, async (claimed) => {
+              row = claimed!;
+              markEntered();
+              await gate;
+              return onResume(row);
+            });
+            await entered;
+            return { row, release, done };
+          };
+
+          // Case 1: lease expires -> Worker B claims -> stale Worker A cannot write or clear B's lease.
+          const hash1 = "d".repeat(64);
+          await registerSettled(hash1);
+          const a1 = await startPausedWorker(hash1, async () => undefined);
+          let b1:
+            Awaited<ReturnType<typeof startPausedWorker<string>>> | undefined;
+          try {
+            expect(await withHodlPayout(hash1, async () => "busy")).toBeNull();
+
+            await pool.query(
+              "UPDATE hodl_escrow_payouts SET claimed_at = clock_timestamp() - INTERVAL '181 seconds', updated_at = clock_timestamp() - INTERVAL '31 seconds' WHERE payment_hash = $1",
+              [hash1]
+            );
+            expect(await listOwedHodlPayouts()).toContain(hash1);
+
+            b1 = await startPausedWorker(hash1, async (row) => {
+              await row.saveInvoice("winner-invoice-1");
+              await row.recordAttempt();
+              await row.finish("paid", null);
+              return "paid";
+            });
+
+            const tokenB1 = (
+              await pool.query(
+                "SELECT claimed_at::text AS token FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash1]
+              )
+            ).rows[0]?.token;
+            expect(tokenB1).toBeTruthy();
+
+            await expect(a1.row.saveInvoice("stale-invoice")).rejects.toThrow(
+              "already recorded"
+            );
+            await expect(a1.row.recordAttempt()).rejects.toThrow("lease lost");
+
+            a1.release();
+            await a1.done;
+
+            const afterA1Exit = (
+              await pool.query(
+                "SELECT status, payout_invoice, attempt_count, claimed_at::text AS token FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash1]
+              )
+            ).rows[0];
+            expect(afterA1Exit).toMatchObject({
+              status: "pending",
+              payout_invoice: null,
+              attempt_count: 0,
+              token: tokenB1,
+            });
+
+            b1.release();
+            expect(await b1.done).toBe("paid");
+
+            const afterB1 = (
+              await pool.query(
+                "SELECT status, payout_invoice, attempt_count, claimed_at FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash1]
+              )
+            ).rows[0];
+            expect(afterB1).toMatchObject({
+              status: "paid",
+              payout_invoice: "winner-invoice-1",
+              attempt_count: 1,
+              claimed_at: null,
+            });
+          } finally {
+            a1.release();
+            b1?.release();
+            await Promise.allSettled([a1.done, b1?.done].filter(Boolean));
+          }
+
+          // Case 2: stale Worker A calls finish() after Worker B took over -> rejects without updating status or clearing B's lease.
+          const hash2 = "e".repeat(64);
+          await registerSettled(hash2);
+          const a2 = await startPausedWorker(hash2, async () => undefined);
+          let b2:
+            Awaited<ReturnType<typeof startPausedWorker<string>>> | undefined;
+          try {
+            await pool.query(
+              "UPDATE hodl_escrow_payouts SET claimed_at = clock_timestamp() - INTERVAL '181 seconds' WHERE payment_hash = $1",
+              [hash2]
+            );
+
+            b2 = await startPausedWorker(hash2, async (row) => {
+              await row.finish("paid", null);
+              return "paid";
+            });
+
+            const tokenB2 = (
+              await pool.query(
+                "SELECT claimed_at::text AS token FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash2]
+              )
+            ).rows[0]?.token;
+            expect(tokenB2).toBeTruthy();
+
+            await expect(a2.row.finish("paid", null)).rejects.toThrow(
+              "lease lost"
+            );
+
+            const duringB2 = (
+              await pool.query(
+                "SELECT status, claimed_at::text AS token FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash2]
+              )
+            ).rows[0];
+            expect(duringB2).toEqual({ status: "pending", token: tokenB2 });
+
+            a2.release();
+            await a2.done;
+            b2.release();
+            expect(await b2.done).toBe("paid");
+
+            const finalRow2 = (
+              await pool.query(
+                "SELECT status, claimed_at FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash2]
+              )
+            ).rows[0];
+            expect(finalRow2).toEqual({ status: "paid", claimed_at: null });
+          } finally {
+            a2.release();
+            b2?.release();
+            await Promise.allSettled([a2.done, b2?.done].filter(Boolean));
+          }
+        });
+      } finally {
+        restoreEnv("ARBITER_NOSTR_PUBKEY", previous);
+      }
+    }
+  );
+
   maybeItTc("testcontainers: initialize + failed publish flow", async () => {
     await withPostgresTestContainer(async (databaseUrl) => {
       const prev = process.env.DATABASE_URL;
@@ -1351,10 +1535,103 @@ describe("db-service helpers", () => {
       });
     });
 
+    test.each([
+      [
+        "a direct Neon host",
+        "postgres://test@ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "a direct Neon host without credentials",
+        "postgres://ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "a direct Neon host with a port, password and query",
+        "postgresql://u:secret@ep-test-1234.us-east-2.aws.neon.tech:5432/testdb?sslmode=require",
+        "postgresql://u:secret@ep-test-1234-pooler.us-east-2.aws.neon.tech:5432/testdb?sslmode=require",
+      ],
+      [
+        "a direct Neon host with an unencoded @ in the password",
+        "postgres://u:p@ss@ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://u:p@ss@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "an already pooled Neon host",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "an AWS RDS host in us-east-2",
+        "postgres://test@db.abc123.us-east-2.rds.amazonaws.com:5432/testdb",
+        "postgres://test@db.abc123.us-east-2.rds.amazonaws.com:5432/testdb",
+      ],
+      [
+        "a local host with a Neon host in a query value",
+        "postgres://u@localhost/db?application_name=worker@ep-demo.us-east-2.aws.neon.tech",
+        "postgres://u@localhost/db?application_name=worker@ep-demo.us-east-2.aws.neon.tech",
+      ],
+      [
+        "a local host with a Neon host in the path",
+        "postgres://u@localhost/ep-demo.us-east-2.aws.neon.tech",
+        "postgres://u@localhost/ep-demo.us-east-2.aws.neon.tech",
+      ],
+      [
+        "a local host with a Neon host as the password",
+        "postgres://u:ep-demo.us-east-2.aws.neon.tech@localhost/db",
+        "postgres://u:ep-demo.us-east-2.aws.neon.tech@localhost/db",
+      ],
+      [
+        "a Neon host in another region",
+        "postgres://u@ep-demo.eu-west-2.aws.neon.tech/db",
+        "postgres://u@ep-demo.eu-west-2.aws.neon.tech/db",
+      ],
+      [
+        "a host that only ends in the Neon domain",
+        "postgres://u@ep-demo.us-east-2.aws.neon.tech.example.com/db",
+        "postgres://u@ep-demo.us-east-2.aws.neon.tech.example.com/db",
+      ],
+    ])(
+      "getDbPool uses the right host for %s",
+      async (_, databaseUrl, expected) => {
+        await jest.isolateModulesAsync(async () => {
+          const prev = process.env.DATABASE_URL;
+          process.env.DATABASE_URL = databaseUrl;
+          const connectionStrings: string[] = [];
+
+          try {
+            jest.doMock("pg", () => ({
+              Pool: class {
+                on = jest.fn();
+                end = jest.fn(async () => undefined);
+                connect = jest.fn(async () => ({
+                  query: jest.fn(async () => ({ rows: [], rowCount: 1 })),
+                  release: jest.fn(),
+                }));
+                constructor(options: FakePoolOptions) {
+                  connectionStrings.push(options.connectionString);
+                }
+              },
+            }));
+
+            const mod = await import("../db-service");
+            mod.getDbPool();
+
+            expect(connectionStrings).toEqual([expected]);
+
+            await mod.closeDbPool();
+          } finally {
+            process.env.DATABASE_URL = prev;
+          }
+        });
+      }
+    );
+
     test("getDbPool registers and logs idle pool errors", async () => {
       await jest.isolateModulesAsync(async () => {
         const prev = process.env.DATABASE_URL;
-        process.env.DATABASE_URL = "postgres://test@db.us-east-2/testdb";
+        process.env.DATABASE_URL =
+          "postgres://test@ep-test-1234.us-east-2.aws.neon.tech/testdb";
         const errorSpy = jest
           .spyOn(console, "error")
           .mockImplementation(() => undefined);
@@ -1379,7 +1656,7 @@ describe("db-service helpers", () => {
             Pool: class {
               constructor(options: FakePoolOptions) {
                 expect(options.connectionString).toBe(
-                  "postgres://test@db-pooler.us-east-2/testdb"
+                  "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb"
                 );
                 return pool;
               }

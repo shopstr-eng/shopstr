@@ -775,6 +775,190 @@ describe("payInvoiceFromAgentWallet", () => {
       expect(safeSwap).not.toHaveBeenCalled();
     });
 
+    it("preserves quarantined proofs across subsequent payments and recovers them when the earlier melt settles UNPAID", async () => {
+      const oldEntry = {
+        quote: "old-quote",
+        keysetId: "keyset-1",
+        inputs: ["send-old"],
+        outputs: [{ fake: "output-data" }],
+      };
+      seed(
+        storedEvent(
+          "staged-old",
+          MINT,
+          [proof("keep-old", 5000), proof("send-old", 1010)],
+          7375,
+          [oldEntry]
+        )
+      );
+      walletMock.checkMeltQuoteBolt11.mockResolvedValueOnce({
+        quote: "old-quote",
+        state: "PENDING",
+      });
+      jest.mocked(safeSwap).mockResolvedValueOnce({
+        status: "swapped",
+        keep: [proof("keep1", 2000)],
+        send: [proof("send1", 1010)],
+      } as never);
+
+      await payInvoiceFromAgentWallet(signer, INVOICE, MINT);
+
+      const staged = publishedProofEvents()[0]!;
+      expect(staged.body.proofs.map((p: TestProof) => p.secret)).toEqual([
+        "send-old",
+        "keep1",
+        "send1",
+      ]);
+      const final = publishedProofEvents().at(-1)!;
+      expect(final.body.proofs.map((p: TestProof) => p.secret)).toEqual([
+        "send-old",
+        "keep1",
+        "change1",
+      ]);
+      expect(final.body.pendingChange).toEqual([oldEntry]);
+
+      // Next payment: the old melt settles UNPAID, so send-old is spendable again.
+      seed(storedEvent("final-2", MINT, final.body.proofs, 7375, [oldEntry]));
+      walletMock.checkMeltQuoteBolt11.mockResolvedValueOnce({
+        quote: "old-quote",
+        state: "UNPAID",
+      });
+
+      await payInvoiceFromAgentWallet(signer, INVOICE, MINT);
+
+      const swapInputs = jest.mocked(safeSwap).mock.calls[1]![2] as TestProof[];
+      expect(swapInputs.map((p) => p.secret)).toEqual([
+        "send-old",
+        "keep1",
+        "change1",
+      ]);
+    });
+
+    it("preserves quarantined proofs across subsequent payments and drops them once the earlier melt settles PAID", async () => {
+      const oldEntry = {
+        quote: "old-quote",
+        keysetId: "keyset-1",
+        inputs: ["send-old"],
+        outputs: [{ fake: "output-data" }],
+      };
+      seed(
+        storedEvent(
+          "staged-old",
+          MINT,
+          [proof("keep-old", 5000), proof("send-old", 1010)],
+          7375,
+          [oldEntry]
+        )
+      );
+      walletMock.checkMeltQuoteBolt11.mockResolvedValueOnce({
+        quote: "old-quote",
+        state: "PENDING",
+      });
+      jest.mocked(safeSwap).mockResolvedValueOnce({
+        status: "swapped",
+        keep: [proof("keep1", 2000)],
+        send: [proof("send1", 1010)],
+      } as never);
+
+      await payInvoiceFromAgentWallet(signer, INVOICE, MINT);
+
+      const final = publishedProofEvents().at(-1)!;
+      seed(storedEvent("final-2", MINT, final.body.proofs, 7375, [oldEntry]));
+      walletMock.checkMeltQuoteBolt11.mockResolvedValueOnce({
+        quote: "old-quote",
+        state: "PAID",
+        change: [{ blinded: "sig-old" }],
+      });
+      walletMock.createMeltChangeProofs.mockReturnValueOnce([
+        proof("change-old", 8),
+      ]);
+
+      await payInvoiceFromAgentWallet(signer, INVOICE, MINT);
+
+      const swapInputs = jest.mocked(safeSwap).mock.calls[1]![2] as TestProof[];
+      expect(swapInputs.map((p) => p.secret)).toEqual([
+        "keep1",
+        "change1",
+        "change-old",
+      ]);
+    });
+
+    it("quarantines and reconciles exact-excess unresolved melts", async () => {
+      walletMock.createMeltQuoteBolt11.mockResolvedValue({
+        quote: "exact-quote",
+        amount: { toNumber: () => 1000 },
+        fee_reserve: { toNumber: () => 0 },
+      });
+      jest.mocked(safeSwap).mockResolvedValueOnce({
+        status: "swapped",
+        keep: [proof("keep1", 500)],
+        send: [proof("send-exact", 1000)],
+      } as never);
+      jest.mocked(safeMeltProofs).mockResolvedValueOnce({
+        status: "pending",
+        meltQuote: { quote: "exact-quote", state: "PENDING" },
+        changeProofs: [],
+        errorMessage: "still pending",
+      } as never);
+
+      await expect(
+        payInvoiceFromAgentWallet(signer, INVOICE, MINT)
+      ).rejects.toMatchObject({ title: "Mint payment pending" });
+
+      expect(OutputData.createRandomData).not.toHaveBeenCalled();
+      expect(safeMeltProofs).toHaveBeenCalledWith(
+        walletMock,
+        expect.anything(),
+        [expect.objectContaining({ secret: "send-exact" })],
+        { changeOutputType: undefined }
+      );
+      const staged = publishedProofEvents().at(-1)!;
+      expect(staged.body.pendingChange).toEqual([
+        {
+          quote: "exact-quote",
+          keysetId: "keyset-1",
+          inputs: ["send-exact"],
+          outputs: [],
+        },
+      ]);
+
+      // While PENDING, a second payment must not feed send-exact to safeSwap.
+      seed(
+        storedEvent(
+          "staged-exact",
+          MINT,
+          staged.body.proofs,
+          7375,
+          staged.body.pendingChange
+        )
+      );
+      walletMock.checkMeltQuoteBolt11.mockResolvedValueOnce({
+        quote: "exact-quote",
+        state: "PENDING",
+      });
+
+      await expect(
+        payInvoiceFromAgentWallet(signer, INVOICE, MINT)
+      ).rejects.toMatchObject({ title: "Insufficient balance" });
+      expect(safeSwap).toHaveBeenCalledTimes(1);
+
+      // Once PAID, send-exact is pruned without calling createMeltChangeProofs.
+      walletMock.checkMeltQuoteBolt11.mockResolvedValueOnce({
+        quote: "exact-quote",
+        state: "PAID",
+        change: [],
+      });
+      await expect(
+        payInvoiceFromAgentWallet(signer, INVOICE, MINT)
+      ).rejects.toMatchObject({ title: "Insufficient balance" });
+      expect(walletMock.createMeltChangeProofs).not.toHaveBeenCalled();
+      expect(
+        publishedProofEvents()
+          .at(-1)!
+          .body.proofs.map((p: TestProof) => p.secret)
+      ).toEqual(["keep1"]);
+    });
+
     it("counts proofs only once when a failed retirement leaves duplicates", async () => {
       // Simulates: the final save succeeded but the staged event's deletion
       // failed, so both events remain holding some of the same proofs.

@@ -19,6 +19,17 @@ import {
   Button,
 } from "@heroui/react";
 import {
+  ArrowDownTrayIcon,
+  MagnifyingGlassIcon,
+} from "@heroicons/react/24/outline";
+import {
+  buildOrdersCsv,
+  filterDashboardOrders,
+  getOrderStatusCounts,
+  ORDER_STATUS_FILTER_OPTIONS,
+  type OrderStatusFilter,
+} from "@/utils/orders/order-dashboard-helpers";
+import {
   ChatsContext,
   ProductContext,
   ReviewsContext,
@@ -223,6 +234,8 @@ const OrdersDashboard = ({
   const [displayCurrency, setDisplayCurrency] = useState<"sats" | "USD">(
     "sats"
   );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>("all");
   // null means rates are still loading; an empty map means no quote succeeded.
   const [currencyRates, setCurrencyRates] = useState<Record<
     string,
@@ -1024,6 +1037,40 @@ const OrdersDashboard = ({
     buyerOnly,
   ]);
 
+  const filteredOrders = useMemo(
+    () =>
+      filterDashboardOrders(orders, {
+        query: searchQuery,
+        status: statusFilter,
+      }),
+    [orders, searchQuery, statusFilter]
+  );
+
+  const statusCounts = useMemo(() => getOrderStatusCounts(orders), [orders]);
+  const hasActiveFilters = searchQuery.trim() !== "" || statusFilter !== "all";
+
+  const handleClearFilters = () => {
+    setSearchQuery("");
+    setStatusFilter("all");
+  };
+
+  const handleExportCsv = () => {
+    if (filteredOrders.length === 0) return;
+    const csv = buildOrdersCsv(filteredOrders, {
+      includeTypeColumn: !sellerOnly,
+    });
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.setAttribute("download", `shopstr-orders-${dateStamp}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   const isSats = (currency: string) =>
     currency === "sats" || currency === "sat" || currency === "satoshi";
 
@@ -1755,6 +1802,71 @@ const OrdersDashboard = ({
           </div>
         )}
 
+        <div className="mb-4 flex flex-col gap-3 rounded-lg bg-white p-4 shadow-md dark:bg-gray-800">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <Input
+              aria-label="Search orders"
+              isClearable
+              placeholder="Search by Order ID, product, pubkey/npub, or tracking..."
+              startContent={
+                <MagnifyingGlassIcon className="h-4 w-4 text-gray-400" />
+              }
+              value={searchQuery}
+              onValueChange={setSearchQuery}
+              onClear={() => setSearchQuery("")}
+              className="w-full md:max-w-md"
+              classNames={{
+                input: "text-light-text dark:text-dark-text",
+              }}
+            />
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm text-gray-600 dark:text-gray-400">
+                Showing {filteredOrders.length} of {orders.length}{" "}
+                {orders.length === 1 ? "order" : "orders"}
+              </span>
+              {hasActiveFilters && (
+                <Button size="sm" variant="light" onPress={handleClearFilters}>
+                  Clear filters
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="flat"
+                startContent={<ArrowDownTrayIcon className="h-4 w-4" />}
+                isDisabled={filteredOrders.length === 0}
+                onPress={handleExportCsv}
+              >
+                Export CSV
+              </Button>
+            </div>
+          </div>
+          <div
+            role="group"
+            aria-label="Filter orders by status"
+            className="flex flex-wrap gap-2"
+          >
+            {ORDER_STATUS_FILTER_OPTIONS.map((option) => {
+              const isSelected = statusFilter === option.value;
+              const count = statusCounts[option.value];
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setStatusFilter(option.value)}
+                  className={`cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    isSelected
+                      ? "bg-purple-600 text-white shadow-sm"
+                      : "bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+                  }`}
+                >
+                  {option.label} ({count})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="w-full overflow-hidden rounded-lg shadow-md">
           <div className="max-h-[70vh] overflow-x-auto">
             <table className="min-w-full text-left text-sm text-gray-500 dark:text-gray-400">
@@ -1804,14 +1916,34 @@ const OrdersDashboard = ({
                 {orders.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={13}
+                      colSpan={sellerOnly ? 11 : 12}
                       className="px-6 py-4 text-center text-gray-500 dark:text-gray-400"
                     >
                       No orders yet
                     </td>
                   </tr>
+                ) : filteredOrders.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={sellerOnly ? 11 : 12}
+                      className="px-6 py-6 text-center text-gray-500 dark:text-gray-400"
+                    >
+                      <div className="flex flex-col items-center gap-2">
+                        <span>No orders match your filters</span>
+                        {hasActiveFilters && (
+                          <Button
+                            size="sm"
+                            variant="flat"
+                            onPress={handleClearFilters}
+                          >
+                            Clear filters
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
                 ) : (
-                  orders.map((order) => {
+                  filteredOrders.map((order) => {
                     const isNewOrder =
                       order.messageEvent &&
                       chatsContext?.newOrderIds.has(order.messageEvent.id);
