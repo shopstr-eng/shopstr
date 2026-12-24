@@ -594,6 +594,21 @@ export default function Component() {
     }
   };
 
+  const handleQuantityChange = (productId: string, quantity: number) => {
+    // The visible cart can exclude other shops or lag behind another tab.
+    const cart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, [], {
+      validate: Array.isArray,
+    });
+    const item = cart.find((product) => product.id === productId);
+    if (!item) {
+      updateVisibleCart(cart);
+      return;
+    }
+    item.selectedQuantity = quantity;
+    storage.setJson(STORAGE_KEYS.CART, cart);
+    setQuantities((previous) => ({ ...previous, [productId]: quantity }));
+  };
+
   const handleRemoveFromCart = (productId: string) => {
     const cartContent = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
     if (cartContent.length > 0) {
@@ -893,10 +908,7 @@ export default function Component() {
                                     product={product}
                                     value={quantities[product.id] || 1}
                                     onChange={(quantity) =>
-                                      setQuantities((previous) => ({
-                                        ...previous,
-                                        [product.id]: quantity,
-                                      }))
+                                      handleQuantityChange(product.id, quantity)
                                     }
                                   />
                                   {renderP2pkCartBadge(product.pubkey)}
