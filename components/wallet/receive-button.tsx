@@ -51,7 +51,6 @@ const ReceiveButton = () => {
   const { signer } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
   const { cashuPubkey, cashuPrivkey } = useContext(CashuWalletContext);
-  const { mints, tokens, history } = getLocalStorageData();
 
   const {
     handleSubmit: handleReceiveSubmit,
@@ -78,15 +77,25 @@ const ReceiveButton = () => {
     receivedProofs: Proof[],
     transactionAmount: number
   ) => {
+    const { mints, tokens } = getLocalStorageData();
+    const existingTokens = tokens as Proof[];
     const uniqueProofs = receivedProofs.filter(
-      (proof: Proof) => !tokens.some((token: Proof) => token.C === proof.C)
+      (proof: Proof) =>
+        !existingTokens.some(
+          (token: Proof) =>
+            (Boolean(proof.secret) && token.secret === proof.secret) ||
+            (Boolean(proof.C) && token.C === proof.C)
+        )
     );
-    if (JSON.stringify(uniqueProofs) != JSON.stringify(receivedProofs)) {
+    if (
+      uniqueProofs.length === 0 ||
+      uniqueProofs.length !== receivedProofs.length
+    ) {
       setIsDuplicateToken(true);
       return false;
     }
 
-    const tokenArray = [...tokens, ...uniqueProofs];
+    const tokenArray = [...existingTokens, ...uniqueProofs];
     storage.setJson(STORAGE_KEYS.TOKENS, tokenArray);
     if (!mints.includes(tokenMint)) {
       const updatedMints = [...mints, tokenMint];
@@ -102,6 +111,7 @@ const ReceiveButton = () => {
     }
     setIsClaimed(true);
     handleToggleReceiveModal();
+    const { history } = getLocalStorageData();
     storage.setJson(STORAGE_KEYS.HISTORY, [
       {
         type: TRANSACTION_TYPES.RECEIVE,
