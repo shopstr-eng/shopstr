@@ -496,6 +496,42 @@ describe("canonical NIP-05 verifier", () => {
     expect(isPrivateOrLocalIp(address)).toBe(true);
   });
 
+  // These addresses reach a private IPv4 address or a non-public range through
+  // an embedded IPv4 address or a special-use prefix.
+  it.each([
+    "0:0:0:0:0:ffff:7f00:1",
+    "::ffff:198.18.0.1",
+    "::127.0.0.1",
+    "::7f00:1",
+    "64:ff9b::7f00:1",
+    "64:ff9b::a00:1",
+    "64:ff9b:1::1",
+    "2002:7f00:1::",
+    "2002:a00:1::",
+    "100::1",
+    "fec0::1",
+    "ff02::1",
+    "198.19.255.254",
+  ])("classifies %s as blocked", (address) => {
+    expect(isPrivateOrLocalIp(address)).toBe(true);
+  });
+
+  it.each([
+    "8.8.8.8",
+    "93.184.216.34",
+    "198.20.0.1",
+    "2606:4700:4700::1111",
+    "2001:4860:4860::8888",
+    "::ffff:8.8.8.8",
+    "64:ff9b::808:808",
+  ])("classifies public address %s as allowed", (address) => {
+    expect(isPrivateOrLocalIp(address)).toBe(false);
+  });
+
+  it("treats a value that is not an IP address as blocked", () => {
+    expect(isPrivateOrLocalIp("example.com")).toBe(true);
+  });
+
   it("pins a single resolved public address for the actual request", async () => {
     const resolveHostname = jest.fn().mockResolvedValue([
       {

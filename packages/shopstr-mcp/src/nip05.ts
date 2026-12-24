@@ -7,4 +7,4 @@ export {
   type Nip05Verification,
   type Nip05VerificationOptions,
   type ResolvedPublicAddress,
-} from "./generated/canonical-nip05.js";
+} from "./generated/nostr/canonical-nip05.js";
