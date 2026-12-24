@@ -3,6 +3,7 @@ import { useRouter } from "next/router";
 import type { ComponentProps } from "react";
 import CustomDomainPage from "@/pages/shop/_custom-domain";
 import { ShopMapContext } from "@/utils/context/context";
+import { sanitizeStorefrontConfigLinks } from "@/utils/storefront-links";
 import type { ShopProfile, StorefrontConfig } from "@/utils/types/types";
 
 jest.mock("next/router", () => ({ useRouter: jest.fn() }));
@@ -127,6 +128,27 @@ describe("public pages on a custom storefront domain", () => {
     mockLookup({ ...shopConfig, storefront: { ...storefront, sections: [] } });
     mockSetRoute("/faq");
     render(<CustomDomainPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Shipping FAQ" })
+    ).toBeInTheDocument();
+  });
+
+  it("opens a custom page from a saved page link in the storefront navigation", async () => {
+    mockLookup({
+      ...shopConfig,
+      storefront: sanitizeStorefrontConfigLinks({
+        ...storefront,
+        navLinks: [{ label: "FAQ", href: "faq", isPage: true }],
+      }),
+    });
+    mockSetRoute("/");
+    const view = render(<CustomDomainPage />);
+
+    const link = await screen.findByRole("link", { name: "FAQ" });
+    expect(link).toHaveAttribute("href", "/shop/farm/faq");
+    fireEvent.click(link);
+    view.rerender(<CustomDomainPage />);
 
     expect(
       await screen.findByRole("heading", { name: "Shipping FAQ" })

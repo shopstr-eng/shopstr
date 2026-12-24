@@ -592,6 +592,35 @@ describe("/api/db/register-hodl-order", () => {
       }
     });
 
+    it("rejects bundles whose units are more than the stock and creates no invoice or row", async () => {
+      setListing(
+        makeProductEvent({
+          extraTags: [
+            ["quantity", "5"],
+            ["bulk", "3", "100"],
+          ],
+        })
+      );
+      const res = createResponse();
+
+      await handler(
+        createRequest({
+          ...validBody,
+          amountSats: 200,
+          quantity: 2,
+          selectedBulkOption: 3,
+        }),
+        res as unknown as Parameters<typeof handler>[1]
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Insufficient stock for this quantity",
+      });
+      expect(createHoldInvoiceMock).not.toHaveBeenCalled();
+      expect(registerHodlEscrowOrderMock).not.toHaveBeenCalled();
+    });
+
     it("rejects a tampered amount and creates no invoice or row", async () => {
       const res = createResponse();
 

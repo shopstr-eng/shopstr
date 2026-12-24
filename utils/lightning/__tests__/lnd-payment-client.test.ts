@@ -13,6 +13,8 @@
  * `failure_reason` as a `PaymentFailureReason` enum name.
  */
 
+import path from "node:path";
+import { loadSync, type ServiceDefinition } from "@grpc/proto-loader";
 import {
   LndPaymentClient,
   LndPaymentConfigError,
@@ -124,7 +126,7 @@ function flush(): Promise<void> {
 }
 
 describe("LndPaymentClient.sendPayment", () => {
-  it("calls SendPaymentV2 with only payment_request and fee_limit_sat", async () => {
+  it("calls SendPaymentV2 with the payment request, fee limit and timeout", async () => {
     const fake = new FakeRouterClient();
     const client = clientWith(fake);
 
@@ -141,8 +143,40 @@ describe("LndPaymentClient.sendPayment", () => {
     await pending;
 
     expect(fake.sendRequests).toEqual([
-      { payment_request: PAYMENT_REQUEST, fee_limit_sat: 42 },
+      {
+        payment_request: PAYMENT_REQUEST,
+        fee_limit_sat: 42,
+        timeout_seconds: 50,
+      },
     ]);
+  });
+
+  it("sends only fields the bundled router.proto can encode", async () => {
+    const fake = new FakeRouterClient();
+    const client = clientWith(fake);
+
+    const pending = client.sendPayment({
+      paymentRequest: PAYMENT_REQUEST,
+      feeLimitSat: 42,
+    });
+    await flush();
+    fake.sendStream!.emitData({ status: "SUCCEEDED" });
+    await pending;
+
+    // gRPC silently drops fields missing from the proto, so LND never sees them.
+    const router = loadSync("router.proto", {
+      keepCase: true,
+      longs: String,
+      includeDirs: [path.join(__dirname, "../lnd-proto")],
+    })["routerrpc.Router"] as ServiceDefinition;
+    const { requestSerialize, requestDeserialize } = router.SendPaymentV2!;
+
+    const sent = fake.sendRequests[0] as object;
+    expect(requestDeserialize(requestSerialize(sent))).toEqual({
+      payment_request: PAYMENT_REQUEST,
+      fee_limit_sat: "42",
+      timeout_seconds: 50,
+    });
   });
 
   it("resolves succeeded with the payment hash and preimage on SUCCEEDED", async () => {

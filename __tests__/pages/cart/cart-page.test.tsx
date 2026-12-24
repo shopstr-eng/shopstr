@@ -289,3 +289,81 @@ it("refreshes the size stock when the buyer reviews a new listing version", asyn
   expect(screen.getByText("4 in stock")).toBeInTheDocument();
   expect((await openCheckout()).products[0]?.id).toBe("updated-shirt");
 });
+
+it.each([
+  ["25", "2", "2 bundles in stock"],
+  ["10", "1", "1 bundle in stock"],
+])(
+  "counts a bundle's units against a stock of %s",
+  async (stock, max, text) => {
+    const product = parseTags(
+      listing([
+        ["quantity", stock],
+        ["bulk", "10", "900"],
+      ])
+    )!;
+    storage.setJson(STORAGE_KEYS.CART, [
+      { ...product, selectedBulkOption: 10, bulkPrice: 900 },
+    ]);
+    render(<CartPage />);
+
+    expect(await screen.findByRole("spinbutton")).toHaveAttribute("max", max);
+    expect(screen.getByText(text)).toBeInTheDocument();
+  }
+);
+
+it.each([
+  ["25", "Cart updated. Review the new details before paying."],
+  ["15", "Check the items marked below before continuing."],
+])(
+  "checks two bundles of 10 against a new listing version with %s in stock",
+  async (stock, message) => {
+    const product = parseTags(
+      listing([
+        ["quantity", "30"],
+        ["bulk", "10", "900"],
+      ])
+    )!;
+    storage.setJson(STORAGE_KEYS.CART, [
+      { ...product, selectedBulkOption: 10, bulkPrice: 900 },
+    ]);
+    render(<CartPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Increase quantity" })
+    );
+    expect(screen.getByRole("spinbutton")).toHaveValue(2);
+    const checkout = await openCheckout();
+    const updated = {
+      ...listing([
+        ["quantity", stock],
+        ["bulk", "10", "900"],
+      ]),
+      id: "updated-shirt",
+      created_at: 2,
+    };
+    act(() =>
+      checkout.onListingsChanged?.([{ productId: "shirt", event: updated }])
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Review listing updates" })
+    );
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  }
+);
+
+it("shows a bundle with more units than the stock as out of stock", async () => {
+  const product = parseTags(
+    listing([
+      ["quantity", "5"],
+      ["bulk", "10", "900"],
+    ])
+  )!;
+  storage.setJson(STORAGE_KEYS.CART, [
+    { ...product, selectedBulkOption: 10, bulkPrice: 900 },
+  ]);
+  render(<CartPage />);
+
+  expect(await screen.findByText("Out of stock")).toBeInTheDocument();
+  expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+});

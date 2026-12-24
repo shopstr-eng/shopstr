@@ -1,3 +1,6 @@
+// Also copied into packages/shopstr-mcp/src/generated/ at build time (see
+// packages/shopstr-mcp/scripts/sync-canonical-parser.mjs), so keep it free of
+// "@/" imports.
 import { lookup } from "dns/promises";
 import net from "net";
 
@@ -23,6 +26,7 @@ function isPrivateIPv4Octets(a: number, b: number): boolean {
   if (a === 192 && b === 168) return true;
   if (a === 0) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
   if (a >= 224) return true;
   return false;
 }
