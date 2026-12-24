@@ -17,6 +17,7 @@ import {
 } from "@/utils/cart-totals";
 import {
   computeListingUnitPricing,
+  getAllowedFormTypes,
   getAvailableStock,
   getStockUnits,
   parseSelectedBulkOption,
@@ -117,6 +118,35 @@ function normalizeCartItems(items: unknown): NormalizedCartItem[] {
 }
 
 /**
+ * Validates `formType` after stale-listing checks (`409` precedes `400`).
+ * "contact" suppresses shipping cart-wide so every item must allow it;
+ * "shipping" only needs one shippable item (untagged/pickup companions ship free);
+ * "combined" always charges shippable items via `getCartShippingPredicate`.
+ */
+function validateCartOrderType(
+  formType: CartOrderFormType,
+  listings: ReadonlyArray<{ product: Pick<ProductData, "shippingType"> }>
+): void {
+  if (
+    formType === "contact" &&
+    listings.some(
+      ({ product }) => !getAllowedFormTypes(product).includes("contact")
+    )
+  ) {
+    throw new PricingValidationError("Invalid order type for cart");
+  }
+
+  if (
+    formType === "shipping" &&
+    !listings.some(({ product }) =>
+      getAllowedFormTypes(product).includes("shipping")
+    )
+  ) {
+    throw new PricingValidationError("Invalid order type for cart");
+  }
+}
+
+/**
  * Server-side source of truth for cart checkout pricing. Resolves every
  * listing to its latest event, validates selections/quantities/discount
  * codes, and reuses the exact same pure pricing functions the cart UI uses
@@ -158,6 +188,8 @@ export async function computeCartPricing(
     });
     if (updates.length > 0) throw new CartListingsChangedError(updates);
   }
+
+  validateCartOrderType(request.formType, listings);
 
   const resolved = listings.map(({ item, product }) => {
     const unitPricing = computeListingUnitPricing(product, item);
