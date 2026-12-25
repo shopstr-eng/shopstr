@@ -26,6 +26,11 @@ import {
 } from "@/utils/nostr/gift-wrap";
 import { recoverProofsToBuyerWallet } from "@/utils/cashu/wallet-recovery";
 import { getPendingSellerLightningPayouts } from "@/utils/payments/pending-lightning-payouts";
+import {
+  getPendingMintQuotes,
+  markMintQuotePaid,
+  removePendingMintQuote,
+} from "@/utils/cashu/pending-mint-operations";
 import { NostrWebLNProvider } from "@getalby/sdk";
 import QRCode from "qrcode";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
@@ -160,6 +165,7 @@ jest.mock("@/utils/cashu/mint-retry-service", () =>
 jest.mock("@/utils/cashu/pending-mint-operations", () => ({
   recordPendingMintQuote: jest.fn(),
   markMintQuoteClaimed: jest.fn(),
+  markMintQuotePaid: jest.fn(),
   updatePendingMintQuote: jest.fn(),
   getPendingMintQuotes: jest.fn().mockReturnValue([]),
   removePendingMintQuote: jest.fn(),
@@ -992,14 +998,14 @@ describe("invoiceHasBeenPaid polling", () => {
     });
   }, 10000);
 
-  it("retries on an unrecognized quote state up to maxRetries=42 with a 2100ms delay", async () => {
+  it("polls with progressive backoff until invoice expiry and shows the expired state", async () => {
     jest.useFakeTimers();
     try {
       renderLightningReadyToPay();
       mockFetchJsonOnce(makeMintQuoteResponse());
       mockCashuWalletCtor.mockImplementation(() => ({
         loadMint: jest.fn().mockResolvedValue(undefined),
-        checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state: "WEIRD" }),
+        checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state: "UNPAID" }),
         mintProofsBolt11: jest.fn(),
         keyChain: { getKeysets: jest.fn() },
       }));
@@ -1012,13 +1018,155 @@ describe("invoiceHasBeenPaid polling", () => {
       const wallet = mockCashuWalletCtor.mock.results[0]!.value;
       expect(wallet.checkMintQuoteBolt11).toHaveBeenCalledTimes(1);
 
-      await jest.advanceTimersByTimeAsync(2100 * 41);
-      expect(wallet.checkMintQuoteBolt11).toHaveBeenCalledTimes(42);
+      // Still polling past the old 88.2s cutoff (42 * 2100ms).
+      await jest.advanceTimersByTimeAsync(100_000);
+      expect(wallet.checkMintQuoteBolt11.mock.calls.length).toBeGreaterThan(35);
 
-      // maxRetries reached — loop exits without further polling.
-      await jest.advanceTimersByTimeAsync(2100 * 5);
-      expect(wallet.checkMintQuoteBolt11).toHaveBeenCalledTimes(42);
+      // Advance past the 1-hour default invoice expiry.
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(await screen.findByText("Invoice expired")).toBeInTheDocument();
+      const callsAtExpiry = wallet.checkMintQuoteBolt11.mock.calls.length;
+
+      // No further polling after expiry.
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(wallet.checkMintQuoteBolt11).toHaveBeenCalledTimes(callsAtExpiry);
     } finally {
+      jest.useRealTimers();
+    }
+  }, 15000);
+
+  it("claims payment when mint returns UNPAID 43 times and then PAID", async () => {
+    jest.useFakeTimers();
+    try {
+      const { setInvoiceIsPaid } = renderLightningReadyToPay();
+      mockFetchJsonOnce(makeMintQuoteResponse());
+      const checkMintQuoteBolt11 = jest.fn();
+      for (let i = 0; i < 43; i++) {
+        checkMintQuoteBolt11.mockResolvedValueOnce({ state: "UNPAID" });
+      }
+      checkMintQuoteBolt11.mockResolvedValueOnce({ state: "PAID" });
+
+      const mintProofsBolt11 = jest
+        .fn()
+        .mockResolvedValue([{ id: "ks1", amount: 1000, secret: "s1" }]);
+
+      mockCashuWalletCtor.mockImplementation(() => ({
+        loadMint: jest.fn().mockResolvedValue(undefined),
+        checkMintQuoteBolt11,
+        mintProofsBolt11,
+        keyChain: { getKeysets: jest.fn().mockResolvedValue([]) },
+      }));
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /Pay with Lightning/ })
+      );
+
+      await jest.advanceTimersByTimeAsync(0);
+      // Advance enough time for 43 UNPAID polls (30 * 2s + 13 * 5s = 125s).
+      await jest.advanceTimersByTimeAsync(150_000);
+
+      await waitFor(() => expect(setInvoiceIsPaid).toHaveBeenCalledWith(true));
+      expect(mintProofsBolt11).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  }, 15000);
+
+  it("verifies UNPAID on cancel after 43 UNPAID polls, removes local record, and never calls mintProofsBolt11", async () => {
+    jest.useFakeTimers();
+    try {
+      (getPendingMintQuotes as jest.Mock).mockReturnValue([
+        {
+          quoteId: "q-cancel-unpaid",
+          mintUrl: "https://mint.example.com",
+          amount: 500,
+          invoice: "lnbc5000n1mockinvoice",
+          createdAt: Date.now(),
+          attempts: 0,
+          status: "awaiting_payment",
+        },
+      ]);
+      renderLightningReadyToPay();
+      mockFetchJsonOnce(makeMintQuoteResponse({ quote: "q-cancel-unpaid" }));
+      const checkMintQuoteBolt11 = jest
+        .fn()
+        .mockResolvedValue({ state: "UNPAID" });
+      const mintProofsBolt11 = jest.fn();
+
+      mockCashuWalletCtor.mockImplementation(() => ({
+        loadMint: jest.fn().mockResolvedValue(undefined),
+        checkMintQuoteBolt11,
+        mintProofsBolt11,
+        keyChain: { getKeysets: jest.fn().mockResolvedValue([]) },
+      }));
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /Pay with Lightning/ })
+      );
+
+      await jest.advanceTimersByTimeAsync(130_000);
+      expect(checkMintQuoteBolt11.mock.calls.length).toBeGreaterThanOrEqual(43);
+
+      fireEvent.click(screen.getByRole("button", { name: /Back to product/i }));
+      await jest.advanceTimersByTimeAsync(0);
+
+      await waitFor(() => {
+        expect(removePendingMintQuote).toHaveBeenCalledWith("q-cancel-unpaid");
+      });
+      expect(markMintQuotePaid).not.toHaveBeenCalled();
+      expect(mintProofsBolt11).not.toHaveBeenCalled();
+    } finally {
+      (getPendingMintQuotes as jest.Mock).mockReturnValue([]);
+      jest.useRealTimers();
+    }
+  }, 15000);
+
+  it("preserves the pending quote as paid_unclaimed when cancel sees PAID on the mint", async () => {
+    jest.useFakeTimers();
+    try {
+      (getPendingMintQuotes as jest.Mock).mockReturnValue([
+        {
+          quoteId: "q-cancel-paid",
+          mintUrl: "https://mint.example.com",
+          amount: 500,
+          invoice: "lnbc5000n1mockinvoice",
+          createdAt: Date.now(),
+          attempts: 0,
+          status: "awaiting_payment",
+        },
+      ]);
+      renderLightningReadyToPay();
+      mockFetchJsonOnce(makeMintQuoteResponse({ quote: "q-cancel-paid" }));
+      const checkMintQuoteBolt11 = jest
+        .fn()
+        .mockResolvedValueOnce({ state: "UNPAID" })
+        .mockResolvedValueOnce({ state: "PAID" });
+      const mintProofsBolt11 = jest.fn();
+
+      mockCashuWalletCtor.mockImplementation(() => ({
+        loadMint: jest.fn().mockResolvedValue(undefined),
+        checkMintQuoteBolt11,
+        mintProofsBolt11,
+        keyChain: { getKeysets: jest.fn().mockResolvedValue([]) },
+      }));
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /Pay with Lightning/ })
+      );
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(checkMintQuoteBolt11).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole("button", { name: /Back to product/i }));
+      await jest.advanceTimersByTimeAsync(0);
+
+      await waitFor(() => {
+        expect(markMintQuotePaid).toHaveBeenCalledWith("q-cancel-paid");
+      });
+      expect(removePendingMintQuote).not.toHaveBeenCalled();
+      expect(mintProofsBolt11).not.toHaveBeenCalled();
+    } finally {
+      (getPendingMintQuotes as jest.Mock).mockReturnValue([]);
       jest.useRealTimers();
     }
   }, 15000);

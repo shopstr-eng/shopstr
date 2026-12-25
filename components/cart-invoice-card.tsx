@@ -81,8 +81,14 @@ import {
   markMintQuoteClaimed,
   updatePendingMintQuote,
   getPendingMintQuotes,
-  removePendingMintQuote,
 } from "@/utils/cashu/pending-mint-operations";
+import {
+  formatInvoiceCountdown,
+  getInvoiceExpiresAtMs,
+  getInvoicePollDelayMs,
+  verifyAndCleanupCancelledMintQuote,
+  waitForPollInterval,
+} from "@/utils/cashu/invoice-polling";
 import {
   recoverProofsToBuyerWallet,
   withDeadline,
@@ -255,6 +261,9 @@ export default function CartInvoiceCard({
   >(null);
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [invoice, setInvoice] = useState("");
+  const [invoiceExpiresAt, setInvoiceExpiresAt] = useState<number | null>(null);
+  const [invoiceExpired, setInvoiceExpired] = useState(false);
+  const [remainingMs, setRemainingMs] = useState<number | null>(null);
   const { copied: copiedToClipboard, copy: copyToClipboard } =
     useCopyToClipboard();
 
@@ -264,23 +273,57 @@ export default function CartInvoiceCard({
   const invoicePollRef = useRef<{
     cancelled: boolean;
     activeQuoteId: string | null;
-  }>({ cancelled: false, activeQuoteId: null });
+    mintUrl: string | null;
+    wallet: CashuWallet | null;
+    abortController: AbortController | null;
+  }>({
+    cancelled: false,
+    activeQuoteId: null,
+    mintUrl: null,
+    wallet: null,
+    abortController: null,
+  });
   const sellerHandoffRef = useRef<AbortController | null>(null);
 
-  // Cancels any in-flight invoice polling. If the quote is still awaiting
-  // payment we drop the durable record (no money has moved). If the mint
-  // has already moved to PAID, the durable record stays so MintRecoveryBoot
-  // can claim the proofs back to the buyer's wallet on next boot.
+  useEffect(() => {
+    if (
+      !showInvoiceCard ||
+      !invoiceExpiresAt ||
+      paymentConfirmed ||
+      invoiceExpired
+    ) {
+      return;
+    }
+    const updateRemaining = () => {
+      const next = Math.max(0, invoiceExpiresAt - Date.now());
+      setRemainingMs(next);
+    };
+    updateRemaining();
+    const id = setInterval(updateRemaining, 1000);
+    return () => clearInterval(id);
+  }, [showInvoiceCard, invoiceExpiresAt, paymentConfirmed, invoiceExpired]);
+
+  // Cancels any in-flight invoice polling. Verifies the quote state with the
+  // mint before deleting the local record so a late payment made right as the
+  // buyer backs out is promoted to paid_unclaimed for MintRecoveryBoot.
   const cancelInvoicePolling = useCallback(() => {
     sellerHandoffRef.current?.abort();
     const state = invoicePollRef.current;
     state.cancelled = true;
+    state.abortController?.abort();
     const quoteId = state.activeQuoteId;
+    const mintUrl = state.mintUrl;
+    const wallet = state.wallet;
+    state.activeQuoteId = null;
+    state.mintUrl = null;
+    state.wallet = null;
+    state.abortController = null;
     if (!quoteId) return;
-    const existing = getPendingMintQuotes().find((q) => q.quoteId === quoteId);
-    if (existing && existing.status === "awaiting_payment") {
-      removePendingMintQuote(quoteId);
-    }
+    void verifyAndCleanupCancelledMintQuote({
+      quoteId,
+      mintUrl: mintUrl ?? undefined,
+      wallet: wallet ?? undefined,
+    });
   }, []);
 
   // Defensive: if the user navigates away mid-polling (route change, modal
@@ -1279,13 +1322,22 @@ export default function CartInvoiceCard({
       const hash = cartQuote.quote!;
       const wallet = new CashuWallet(new CashuMint(cartQuote.mintUrl));
       await wallet.loadMint();
+      const expiresAtMs = getInvoiceExpiresAtMs(pr);
+      invoicePollRef.current.abortController?.abort();
+      const abortController = new AbortController();
       recordPendingMintQuote({
         quoteId: hash,
         mintUrl: cartQuote.mintUrl,
         amount: serverAmount,
         invoice: pr,
       });
-      invoicePollRef.current = { cancelled: false, activeQuoteId: hash };
+      invoicePollRef.current = {
+        cancelled: false,
+        activeQuoteId: hash,
+        mintUrl: cartQuote.mintUrl,
+        wallet,
+        abortController,
+      };
 
       const nwcString = await ensureUnlocked?.();
       if (!nwcString) throw new Error("NWC connection not found.");
@@ -1300,7 +1352,9 @@ export default function CartInvoiceCard({
         hash,
         data,
         cartQuote.breakdown,
-        cartQuote.mintUrl
+        cartQuote.mintUrl,
+        expiresAtMs,
+        abortController.signal
       );
     } catch (error: any) {
       handleNWCError(error);
@@ -1329,13 +1383,26 @@ export default function CartInvoiceCard({
       const wallet = new CashuWallet(new CashuMint(cartQuote.mintUrl));
       await wallet.loadMint();
 
+      const expiresAtMs = getInvoiceExpiresAtMs(pr);
+      setInvoiceExpired(false);
+      setInvoiceExpiresAt(expiresAtMs);
+      setRemainingMs(Math.max(0, expiresAtMs - Date.now()));
+      invoicePollRef.current.abortController?.abort();
+      const abortController = new AbortController();
+
       recordPendingMintQuote({
         quoteId: hash,
         mintUrl: cartQuote.mintUrl,
         amount: serverAmount,
         invoice: pr,
       });
-      invoicePollRef.current = { cancelled: false, activeQuoteId: hash };
+      invoicePollRef.current = {
+        cancelled: false,
+        activeQuoteId: hash,
+        mintUrl: cartQuote.mintUrl,
+        wallet,
+        abortController,
+      };
 
       setInvoice(pr);
 
@@ -1372,7 +1439,9 @@ export default function CartInvoiceCard({
         hash,
         data,
         cartQuote.breakdown,
-        cartQuote.mintUrl
+        cartQuote.mintUrl,
+        expiresAtMs,
+        abortController.signal
       );
     } catch {
       setInvoiceGenerationFailed(true);
@@ -1389,17 +1458,20 @@ export default function CartInvoiceCard({
     hash: string,
     data: any,
     serverBreakdown: { [productId: string]: number },
-    paymentMintUrl: string
+    paymentMintUrl: string,
+    expiresAtMs?: number,
+    abortSignal?: AbortSignal
   ) {
     const checkoutProductIds = Object.keys(serverBreakdown);
-    let retryCount = 0;
-    const maxRetries = 30; // Maximum 30 retries (about 1 minute)
+    const startedAtMs = Date.now();
+    const deadlineMs = expiresAtMs ?? startedAtMs + 3600_000;
+    let settled = false;
 
-    while (retryCount < maxRetries) {
+    while (Date.now() < deadlineMs) {
       // Honor any cancellation signal from the Back button or component
       // unmount. If we haven't seen PAID yet, leave the loop and let the
-      // cancel handler drop the durable record.
-      if (invoicePollRef.current.cancelled) {
+      // cancel handler verify & clean up the durable record.
+      if (invoicePollRef.current.cancelled || abortSignal?.aborted) {
         return;
       }
       try {
@@ -1507,6 +1579,7 @@ export default function CartInvoiceCard({
                 setPaymentConfirmed(true);
                 setInvoiceIsPaid(true);
                 setQrCodeUrl(null);
+                settled = true;
                 break;
               } catch (handoffError) {
                 const unresolvedPayout =
@@ -1544,6 +1617,11 @@ export default function CartInvoiceCard({
                   getCartHandoffMessage(handoffError, partiallyPaid)
                 );
                 setShowFailureModal(true);
+                console.warn(
+                  "[cart-invoice-card] seller hand-off failed; proofs recovered to buyer wallet:",
+                  handoffError
+                );
+                settled = true;
                 break;
               } finally {
                 sellerHandoffRef.current = null;
@@ -1570,14 +1648,24 @@ export default function CartInvoiceCard({
                 "Payment was received but your connection dropped! Please check your wallet balance."
               );
               setShowFailureModal(true);
+              settled = true;
               break;
             }
             throw mintError;
           }
         } else if (quoteState.state === "UNPAID") {
-          // Quote not paid yet, continue waiting
-          retryCount++;
-          await new Promise((resolve) => setTimeout(resolve, 2100));
+          // Quote not paid yet, continue waiting with backoff until expiry
+          const now = Date.now();
+          const remaining = deadlineMs - now;
+          if (remaining <= 0) break;
+          const delayMs = getInvoicePollDelayMs(now - startedAtMs, remaining);
+          const shouldContinue = await waitForPollInterval(
+            delayMs,
+            abortSignal
+          );
+          if (!shouldContinue || invoicePollRef.current.cancelled) {
+            return;
+          }
           continue;
         } else if (quoteState.state === "ISSUED") {
           // Quote was already processed successfully but we never saw the
@@ -1593,34 +1681,58 @@ export default function CartInvoiceCard({
             "Payment was received but your connection dropped! Please check your wallet balance."
           );
           setShowFailureModal(true);
+          settled = true;
           break;
         } else {
-          retryCount++;
-          await new Promise((resolve) => setTimeout(resolve, 2100));
+          const now = Date.now();
+          const remaining = deadlineMs - now;
+          if (remaining <= 0) break;
+          const delayMs = getInvoicePollDelayMs(now - startedAtMs, remaining);
+          const shouldContinue = await waitForPollInterval(
+            delayMs,
+            abortSignal
+          );
+          if (!shouldContinue || invoicePollRef.current.cancelled) {
+            return;
+          }
           continue;
         }
       } catch (error) {
-        retryCount++;
-
         if (error instanceof TypeError) {
           setShowInvoiceCard(false);
           setInvoice("");
           setQrCodeUrl(null);
           setInvoiceGenerationFailed(true);
+          settled = true;
           break;
         }
 
-        // If we've exceeded max retries, show error
-        if (retryCount >= maxRetries) {
-          setShowInvoiceCard(false);
-          setInvoice("");
-          setQrCodeUrl(null);
-          setInvoiceGenerationFailed(true);
+        const now = Date.now();
+        const remaining = deadlineMs - now;
+        if (remaining <= 0) {
           break;
         }
-
-        await new Promise((resolve) => setTimeout(resolve, 2100));
+        const delayMs = getInvoicePollDelayMs(now - startedAtMs, remaining);
+        const shouldContinue = await waitForPollInterval(delayMs, abortSignal);
+        if (!shouldContinue || invoicePollRef.current.cancelled) {
+          return;
+        }
       }
+    }
+
+    if (
+      !settled &&
+      !invoicePollRef.current.cancelled &&
+      !abortSignal?.aborted
+    ) {
+      setInvoiceExpired(true);
+      setRemainingMs(0);
+      setQrCodeUrl(null);
+      void verifyAndCleanupCancelledMintQuote({
+        quoteId: hash,
+        mintUrl: paymentMintUrl,
+        wallet,
+      });
     }
   }
 
@@ -2950,12 +3062,30 @@ export default function CartInvoiceCard({
               <CardBody className="flex flex-col items-center">
                 {!paymentConfirmed ? (
                   <div className="flex flex-col items-center justify-center">
-                    {qrCodeUrl ? (
+                    {invoiceExpired ? (
+                      <div
+                        role="status"
+                        className="mt-4 flex flex-col items-center text-center"
+                      >
+                        <h3 className="text-light-text dark:text-dark-text text-lg font-medium text-gray-900">
+                          Invoice expired
+                        </h3>
+                        <p className="text-light-text dark:text-dark-text mt-2 text-sm text-gray-600 dark:text-gray-300">
+                          This Lightning invoice expired before payment was
+                          received. Go back to generate a new invoice.
+                        </p>
+                      </div>
+                    ) : qrCodeUrl ? (
                       <>
                         <h3 className="text-light-text dark:text-dark-text mt-3 text-center text-lg leading-6 font-medium text-gray-900">
                           Don&apos;t refresh or close the page until the payment
                           has been confirmed!
                         </h3>
+                        {remainingMs !== null && (
+                          <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
+                            Expires in {formatInvoiceCountdown(remainingMs)}
+                          </p>
+                        )}
                         <Image
                           alt="Lightning invoice"
                           className="object-cover"
