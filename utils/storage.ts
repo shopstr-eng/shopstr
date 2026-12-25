@@ -66,6 +66,7 @@ export const STORAGE_KEY_PREFIXES = {
   QUARANTINED_CART_PAYMENT: "shopstr.quarantinedCartPayment.",
   USER_PROFILE: "shopstr:user-profile:",
   PAYMENT_REQUEST_SENT_AT: "shopstr.escrow.paymentRequestSentAt.",
+  SELLER_WALLET_MATCH: "shopstr.sellerWalletMatch.",
   MARKETPLACE_PAGE: "marketplace-page-",
 } as const;
 

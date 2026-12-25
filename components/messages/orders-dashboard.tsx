@@ -1652,14 +1652,17 @@ const OrdersDashboard = ({
     );
   }
 
-  if (sellerOnly && showPayouts) {
+  if (sellerOnly && showPayouts && userPubkey) {
     return (
       <SellerPayouts
+        key={userPubkey}
+        sellerPubkey={userPubkey}
         orders={orders.filter(
           (order) => order.isSale && order.sellerPubkey === userPubkey
         )}
         isLoading={hodlOrdersLoading || Boolean(chatsContext?.isLoading)}
         loadError={hodlOrdersError}
+        orderMessagesIncomplete={Boolean(chatsContext?.orderMessagesIncomplete)}
         onBack={() => setShowPayouts(false)}
       />
     );
