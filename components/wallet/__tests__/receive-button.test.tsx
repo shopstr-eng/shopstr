@@ -165,6 +165,7 @@ function makeMockWallet(overrides: Record<string, unknown> = {}) {
     loadMint: jest.fn().mockResolvedValue(undefined),
     decodeToken: jest.fn(() => mockGetDecodedToken()),
     checkProofsStates: jest.fn(),
+    receive: jest.fn(async (proofs: unknown[]) => proofs),
     ...overrides,
   };
 }
@@ -345,6 +346,113 @@ describe("ReceiveButton", () => {
         screen.queryByText("Token successfully claimed!")
       ).not.toBeInTheDocument();
     });
+  });
+
+  test("swaps a plain token at the mint and stores only the fresh proofs", async () => {
+    const user = userEvent.setup();
+    const senderProof = {
+      id: "test",
+      amount: { toNumber: () => 10 },
+      secret: "sender-secret",
+      C: "C_sender",
+    };
+    const freshProof = {
+      id: "test",
+      amount: { toNumber: () => 10 },
+      secret: "fresh-secret",
+      C: "C_fresh",
+    };
+    const receive = jest.fn().mockResolvedValue([freshProof]);
+    mockGetDecodedToken.mockReturnValue({
+      mint: "https://testmint.com",
+      proofs: [senderProof],
+    });
+    MockCashuWallet.mockImplementation(() =>
+      makeMockWallet({
+        checkProofsStates: jest
+          .fn()
+          .mockResolvedValue([{ state: "UNSPENT", Y: "Y1" }]),
+        receive,
+      })
+    );
+
+    renderWithProviders(<ReceiveButton />);
+    fireEvent.click(screen.getByRole("button", { name: /Receive/i }));
+
+    const receiveModal = await screen.findByRole("dialog");
+    await user.type(
+      within(receiveModal).getByLabelText(/Cashu token string/i),
+      VALID_TOKEN
+    );
+    fireEvent.click(
+      within(receiveModal).getByRole("button", { name: /Receive/i })
+    );
+
+    expect(
+      await screen.findByText("Token successfully claimed!")
+    ).toBeInTheDocument();
+    // The sender still knows the token's secrets, so the wallet must swap
+    // them at the mint and keep only the new proofs.
+    expect(receive).toHaveBeenCalledWith([senderProof]);
+    expect(Storage.prototype.setItem).toHaveBeenCalledWith(
+      "tokens",
+      JSON.stringify([freshProof])
+    );
+    expect(Storage.prototype.setItem).not.toHaveBeenCalledWith(
+      "tokens",
+      JSON.stringify([senderProof])
+    );
+    expect(mockPublishProofEvent).toHaveBeenCalledWith(
+      mockNostr,
+      mockSigner,
+      "https://testmint.com",
+      [freshProof],
+      "in",
+      "10"
+    );
+  });
+
+  test("stores nothing when the mint refuses the swap", async () => {
+    const user = userEvent.setup();
+    const senderProof = {
+      id: "test",
+      amount: { toNumber: () => 10 },
+      secret: "sender-secret",
+      C: "C_sender",
+    };
+    mockGetDecodedToken.mockReturnValue({
+      mint: "https://testmint.com",
+      proofs: [senderProof],
+    });
+    MockCashuWallet.mockImplementation(() =>
+      makeMockWallet({
+        checkProofsStates: jest
+          .fn()
+          .mockResolvedValue([{ state: "UNSPENT", Y: "Y1" }]),
+        receive: jest.fn().mockRejectedValue(new Error("Token already spent")),
+      })
+    );
+
+    renderWithProviders(<ReceiveButton />);
+    fireEvent.click(screen.getByRole("button", { name: /Receive/i }));
+
+    const receiveModal = await screen.findByRole("dialog");
+    await user.type(
+      within(receiveModal).getByLabelText(/Cashu token string/i),
+      VALID_TOKEN
+    );
+    fireEvent.click(
+      within(receiveModal).getByRole("button", { name: /Receive/i })
+    );
+
+    expect(
+      await screen.findByText(/invalid|spent/i, { exact: false })
+    ).toBeInTheDocument();
+    expect(mockPublishProofEvent).not.toHaveBeenCalled();
+    expect(Storage.prototype.setItem).not.toHaveBeenCalledWith(
+      "tokens",
+      expect.stringContaining("C_sender")
+    );
   });
 
   test("swaps P2PK tokens through wallet.receive before storing fresh proofs", async () => {
