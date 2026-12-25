@@ -137,6 +137,22 @@ function errorResponse(
 const AMOUNT_RE = /^\d+(\.\d+)?$/;
 const AMOUNT_MESSAGE = "Use a plain number, for example 12.50";
 
+// Same minimum as the seller form: the site hides listings priced below 1, and a volume or
+// weight price replaces the main price at checkout.
+const listingPrice = z
+  .string()
+  .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+  .refine((price) => Number(price) >= 1, "Price must be at least 1");
+
+// The seller form leaves out bulk tiers without units or a price.
+const bulkTier = z.object({
+  units: z.string().regex(/^[1-9]\d*$/, "Use a whole number of 1 or more"),
+  price: z
+    .string()
+    .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+    .refine((price) => Number(price) > 0, "Price must be more than 0"),
+});
+
 // The earlier tools published one tag per subscription frequency and per required field, and
 // "subscription_enabled" instead of "subscription". Readers only look at the first tag of
 // each name, so an update merges them while it carries the old tags over.
@@ -903,10 +919,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
     {
       title: z.string().describe("Product title/name"),
       description: z.string().describe("Product description"),
-      price: z
-        .string()
-        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
-        .describe("Price amount as string"),
+      price: listingPrice.describe("Price amount as string (at least 1)"),
       currency: z.string().describe("Currency (e.g. 'USD', 'sats', 'BTC')"),
       images: z
         .array(z.string())
@@ -942,11 +955,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Size options with quantities"),
       volumes: z
-        .array(z.object({ volume: z.string(), price: z.string() }))
+        .array(z.object({ volume: z.string(), price: listingPrice }))
         .optional()
         .describe("Volume/variant options with prices"),
       bulk: z
-        .array(z.object({ units: z.string(), price: z.string() }))
+        .array(bulkTier)
         .optional()
         .describe("Bulk/bundle pricing tiers (e.g. 5 units for $100)"),
       pickupLocations: z
@@ -964,7 +977,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           "Custom d-tag identifier. If omitted, one is generated from the title."
         ),
       weights: z
-        .array(z.object({ weight: z.string(), price: z.string() }))
+        .array(z.object({ weight: z.string(), price: listingPrice }))
         .optional()
         .describe("Weight/portion options with prices (e.g. '1 lb' for '$12')"),
       herdshareAgreement: z
@@ -1196,11 +1209,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .string()
         .optional()
         .describe("Updated product description"),
-      price: z
-        .string()
-        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
-        .optional()
-        .describe("Updated price"),
+      price: listingPrice.optional().describe("Updated price (at least 1)"),
       currency: z.string().optional().describe("Updated currency"),
       images: z.array(z.string()).optional().describe("Updated image URLs"),
       categories: z.array(z.string()).optional().describe("Updated categories"),
@@ -1222,11 +1231,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Updated size options with quantities"),
       volumes: z
-        .array(z.object({ volume: z.string(), price: z.string() }))
+        .array(z.object({ volume: z.string(), price: listingPrice }))
         .optional()
         .describe("Updated volume/variant options with prices"),
       bulk: z
-        .array(z.object({ units: z.string(), price: z.string() }))
+        .array(bulkTier)
         .optional()
         .describe("Updated bulk/bundle pricing tiers"),
       pickupLocations: z
@@ -1238,7 +1247,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Updated expiration date (ISO 8601 format)"),
       weights: z
-        .array(z.object({ weight: z.string(), price: z.string() }))
+        .array(z.object({ weight: z.string(), price: listingPrice }))
         .optional()
         .describe("Updated weight/portion options with prices"),
       herdshareAgreement: z
