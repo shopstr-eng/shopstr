@@ -5,6 +5,7 @@ import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
+import useListingReportSignal from "@/components/utility-components/use-listing-report-signal";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
 import {
@@ -21,6 +22,7 @@ export default function StorefrontMyListings({
   shopPubkey,
   colors,
 }: StorefrontMyListingsProps) {
+  const reportSignalFor = useListingReportSignal();
   const productContext = useContext(ProductContext);
   const { pubkey: viewerPubkey, isLoggedIn } = useContext(SignerContext);
 
@@ -62,6 +64,7 @@ export default function StorefrontMyListings({
                   productData={product}
                   href={`/listing/${slug}`}
                   showListingVisibility={isOwner}
+                  reportSignal={isOwner ? undefined : reportSignalFor(product)}
                 />
               );
             })}
