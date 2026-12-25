@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import ProductForm from "../product-form";
 import {
   makeProductData,
@@ -23,8 +23,18 @@ jest.mock("@heroui/react", () => {
     ModalHeader: content,
     ModalBody: content,
     ModalFooter: content,
-    Button: ({ children, onClick, type }: ComponentProps<"button">) => (
-      <button type={type ?? "button"} onClick={onClick}>
+    Button: ({
+      children,
+      onClick,
+      type,
+      disabled,
+      isDisabled,
+    }: ComponentProps<"button"> & { isDisabled?: boolean }) => (
+      <button
+        type={type ?? "button"}
+        disabled={disabled || isDisabled}
+        onClick={onClick}
+      >
         {children}
       </button>
     ),
@@ -52,7 +62,14 @@ jest.mock("@heroui/react", () => {
         {errorMessage && <span role="alert">{errorMessage}</span>}
       </>
     ),
-    Select: () => null,
+    Select: ({
+      "aria-label": ariaLabel,
+      onChange,
+    }: {
+      "aria-label"?: string;
+      onChange?: ComponentProps<"input">["onChange"];
+    }) =>
+      ariaLabel ? <input aria-label={ariaLabel} onChange={onChange} /> : null,
     SelectSection: content,
     SelectItem: () => null,
     Textarea: ({
@@ -90,14 +107,32 @@ jest.mock("react-responsive-carousel", () => ({
 }));
 jest.mock(
   "../utility-components/dropdowns/location-dropdown",
-  () => () => null
+  () =>
+    function MockLocationDropdown({
+      onChange,
+    }: {
+      onChange?: ComponentProps<"input">["onChange"];
+    }) {
+      return <input aria-label="Location" onChange={onChange} />;
+    }
 );
 jest.mock(
   "../utility-components/modals/confirm-action-modal",
   () => () => null
 );
 jest.mock("../utility-components/file-uploader", () => ({
-  FileUploaderButton: () => null,
+  FileUploaderButton: ({
+    imgCallbackOnUpload,
+  }: {
+    imgCallbackOnUpload?: (url: string) => void;
+  }) => (
+    <button
+      type="button"
+      onClick={() => imgCallbackOnUpload?.("https://example.com/product.png")}
+    >
+      Mock Upload Image
+    </button>
+  ),
 }));
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   getStoredRelays: () => ["wss://relay.example"],
@@ -381,6 +416,93 @@ it("blocks flash sale publication while stock is zero", async () => {
   fireEvent.click(flashSale);
   submitEdit();
   await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+});
+
+it("creates a new listing with untouched Size Quantities and priced Volumes and Weights without crashing", async () => {
+  const newEvent = { ...previousEvent, id: "created-event" };
+  const addNewlyCreatedProductEvent = jest.fn();
+  jest.mocked(PostListing).mockResolvedValue(newEvent);
+
+  renderWithCheckoutContext(
+    <ProductForm showModal handleModalToggle={jest.fn()} />,
+    {
+      signer: { pubkey: "seller_pubkey" },
+      product: {
+        productEvents: [],
+        addNewlyCreatedProductEvent,
+        removeDeletedProductEvent: jest.fn(),
+      },
+    }
+  );
+
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Mock Upload Image" })[0]!
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Product name" }), {
+    target: { value: "Cotton T-Shirt" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Description" }), {
+    target: { value: "Soft organic cotton tee" },
+  });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Price" }), {
+    target: { value: "500" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Location" }), {
+    target: { value: "Worldwide" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Category" }), {
+    target: { value: "Clothing" },
+  });
+
+  toggleAdditionalOptions();
+  fireEvent.change(screen.getByRole("textbox", { name: "Sizes" }), {
+    target: { value: "SM,MD" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Volumes" }), {
+    target: { value: "Pint" },
+  });
+  fireEvent.change(
+    within(screen.getByText("Pint:").parentElement!).getByRole("spinbutton"),
+    { target: { value: "1500" } }
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Weights" }), {
+    target: { value: "1 lb" },
+  });
+  fireEvent.change(
+    within(screen.getByText("1 lb:").parentElement!).getByRole("spinbutton"),
+    { target: { value: "2000" } }
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "List Product" }));
+
+  await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+  const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+  expect(tags).toEqual(
+    expect.arrayContaining([
+      ["size", "SM", "0"],
+      ["size", "MD", "0"],
+      ["volume", "Pint", "1500"],
+      ["weight", "1 lb", "2000"],
+    ])
+  );
+  expect(addNewlyCreatedProductEvent).toHaveBeenCalledWith(newEvent);
+});
+
+it("re-enables the submit button and shows an error message when PostListing fails", async () => {
+  const consoleErrorSpy = jest
+    .spyOn(console, "error")
+    .mockImplementation(() => {});
+  renderEdit(previousEvent, "my-listing");
+  jest.mocked(PostListing).mockRejectedValueOnce(new Error("Signer rejected"));
+
+  const editButton = screen.getByRole("button", { name: "Edit Product" });
+  fireEvent.click(editButton);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Failed to publish listing. Please try again."
+  );
+  expect(editButton).toBeEnabled();
+  consoleErrorSpy.mockRestore();
 });
 
 it.each([
