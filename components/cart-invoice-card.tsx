@@ -466,7 +466,9 @@ export default function CartInvoiceCard({
     [shippingTypes]
   );
 
-  const [requiredInfo, setRequiredInfo] = useState("");
+  const productsRequiringInfo = products.filter((product) =>
+    product.required?.trim()
+  );
   const defaultSavedAddress = useMemo(
     () =>
       savedAddresses.find((address) => address.isDefault) ||
@@ -479,16 +481,6 @@ export default function CartInvoiceCard({
     setCurrentProductTotalsInSats(productTotalsInSats);
     setTotalCost(subtotalCost);
   }, [productTotalsInSats, subtotalCost]);
-
-  useEffect(() => {
-    if (products && products.length > 0) {
-      const requiredFields = products
-        .map((product) => product.required)
-        .filter((field) => field)
-        .join(", ");
-      setRequiredInfo(requiredFields);
-    }
-  }, [products]);
 
   useEffect(() => {
     const loadSavedAddresses = () => {
@@ -544,6 +536,9 @@ export default function CartInvoiceCard({
   }
 
   const isFormValid =
+    productsRequiringInfo.every((product) =>
+      watchedValues[`required_${product.id}`]?.trim()
+    ) &&
     Object.keys(selectedPickupLocations).length ===
       productsWithPickupLocations.length &&
     (formType === "contact" ||
@@ -558,8 +553,7 @@ export default function CartInvoiceCard({
           ) &&
           watchedValues["State/Province"]?.trim() &&
           watchedValues.Country?.trim() &&
-          (!saveDetails || saveAddressLabel.trim()) &&
-          (!requiredInfo || watchedValues.Required?.trim())
+          (!saveDetails || saveAddressLabel.trim())
         )));
 
   const generateNewKeys = async () => {
@@ -859,11 +853,6 @@ export default function CartInvoiceCard({
           throw new Error("Required contact fields are missing");
         }
       }
-      if ("Required" in data && data["Required"] !== "") {
-        if (!data["Required"]?.trim()) {
-          throw new Error("Required fields are missing");
-        }
-      }
     }
   };
 
@@ -1024,11 +1013,13 @@ export default function CartInvoiceCard({
       if (price < 1) {
         throw new Error("Total price is less than 1 sat.");
       }
-      const commonData = {
-        additionalInfo: data["Required"],
-      };
-
-      let paymentData: any = commonData;
+      const answers = new Map(
+        productsRequiringInfo.map((product) => [
+          product.id,
+          data[`required_${product.id}`]?.trim(),
+        ])
+      );
+      let paymentData: any = { answers };
 
       if (formType === "shipping" || formType === "combined") {
         paymentData = {
@@ -1126,7 +1117,7 @@ export default function CartInvoiceCard({
                   ]
                     .filter(Boolean)
                     .join("\n"),
-                  additionalInfo: data.Required,
+                  additionalInfo: answers.get(product.id),
                 },
               },
             };
@@ -1704,7 +1695,7 @@ export default function CartInvoiceCard({
       });
       const title = product.title;
       const pubkey = product.pubkey;
-      const required = product.required;
+      const additionalInfo = data.answers.get(product.id);
       const tokenAmount = productTotals[product.id] || 0;
       if (tokenAmount < 1) {
         throw new Error("Failed to calculate cart totals for payment.");
@@ -2020,12 +2011,12 @@ export default function CartInvoiceCard({
       }
 
       // Step 3: Send additional info message
-      if (required && required !== "" && data.additionalInfo) {
+      if (additionalInfo) {
         // Add delay before additional info message
         await new Promise((resolve) => setTimeout(resolve, 500));
 
         const additionalMessage =
-          "Additional customer information: " + data.additionalInfo;
+          "Additional customer information: " + additionalInfo;
         try {
           await sendPaymentAndContactMessage({
             pubkeyToReceiveMessage: pubkey,
@@ -2740,11 +2731,17 @@ export default function CartInvoiceCard({
           </div>
         ))}
 
-        {formType !== "contact" && requiredInfo && (
+        {productsRequiringInfo.map((product) => (
           <Controller
-            name="Required"
+            key={product.id}
+            name={`required_${product.id}`}
             control={formControl}
-            rules={{ required: "Additional information is required." }}
+            defaultValue=""
+            shouldUnregister
+            rules={{
+              validate: (value) =>
+                !!value?.trim() || "Additional information is required.",
+            }}
             render={({
               field: { onChange, onBlur, value },
               fieldState: { error },
@@ -2752,11 +2749,8 @@ export default function CartInvoiceCard({
               <Input
                 variant="bordered"
                 fullWidth={true}
-                label={
-                  <span>
-                    Enter {requiredInfo} <span className="text-red-500">*</span>
-                  </span>
-                }
+                label={`${product.title} - ${product.required}`}
+                isRequired
                 labelPlacement="inside"
                 isInvalid={!!error}
                 errorMessage={error?.message}
@@ -2766,7 +2760,7 @@ export default function CartInvoiceCard({
               />
             )}
           />
-        )}
+        ))}
       </div>
     );
   };
