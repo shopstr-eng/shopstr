@@ -48,4 +48,15 @@ describe("timeSinceMessageDisplayText", () => {
     expect(result.short).toBe("0m");
     expect(result.long).toBe("0 minutes ago");
   });
+
+  test.each([5, 60, 60 * 60])(
+    "should display 0 minutes when the sender's clock is %i seconds ahead",
+    (secondsAhead) => {
+      const timeSent = MOCK_CURRENT_TIMESTAMP_SECONDS + secondsAhead;
+      const result = timeSinceMessageDisplayText(timeSent);
+      expect(result.short).toBe("0m");
+      expect(result.long).toBe("0 minutes ago");
+      expect(result.dateTime).toBe(new Date(timeSent * 1000).toLocaleString());
+    }
+  );
 });
