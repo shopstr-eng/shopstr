@@ -8,7 +8,7 @@ import { SignerContext } from "@/components/utility-components/nostr-context-pro
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
 import {
-  isProductDiscoverable,
+  isPubliclyDiscoverableProduct,
   productSatisfiesPriceFilter,
 } from "@/utils/parsers/product-filter-helpers";
 
@@ -36,7 +36,7 @@ export default function StorefrontMyListings({
   const isOwner = isLoggedIn && viewerPubkey === shopPubkey;
   const visibleProducts = isOwner
     ? sellerProducts
-    : sellerProducts.filter(isProductDiscoverable);
+    : sellerProducts.filter(isPubliclyDiscoverableProduct);
 
   return (
     <div

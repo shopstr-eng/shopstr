@@ -36,7 +36,7 @@ import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
 import {
-  isProductDiscoverable,
+  isPubliclyDiscoverableProduct,
   productSatisfiesPriceFilter,
 } from "@/utils/parsers/product-filter-helpers";
 import Link from "next/link";
@@ -226,7 +226,9 @@ export default function StorefrontLayout({
       .filter(productSatisfiesPriceFilter);
   }, [shopPubkey, productContext.productEvents]);
 
-  const productCount = sellerProducts.filter(isProductDiscoverable).length;
+  const productCount = sellerProducts.filter(
+    isPubliclyDiscoverableProduct
+  ).length;
   const profile = profileContext.profileData.get(shopPubkey);
   const shopName = shop?.content?.name || profile?.content?.name || "Shop";
   const shopAbout = shop?.content?.about || profile?.content?.about || "";
