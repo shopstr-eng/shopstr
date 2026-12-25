@@ -77,6 +77,7 @@ import {
   NostrContext,
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
+import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import { getOwnReviewScore } from "@/utils/parsers/product-reviews";
 import ReviewStars from "@/components/utility-components/review-stars";
@@ -185,7 +186,8 @@ const OrdersDashboard = ({
 }) => {
   const [showPayouts, setShowPayouts] = useState(false);
   const chatsContext = useContext(ChatsContext);
-  const { productEvents } = useContext(ProductContext);
+  const { productEvents, removeDeletedProductEvent } =
+    useContext(ProductContext);
   const listingsByAddress = useMemo(() => {
     const listings = new Map<string, NostrEvent>();
     for (const event of productEvents ?? []) {
@@ -1178,8 +1180,18 @@ const OrdersDashboard = ({
     setShowProductModal(!showProductModal);
   };
 
-  const handleDelete = () => {
-    setShowProductModal(false);
+  const handleDelete = async (productId: string) => {
+    const product = productEvents.find((event) => event.id === productId);
+    const identifier = product && getProductDTag(product);
+    if (!product || !identifier) return;
+    try {
+      await deleteEvent(nostr!, signer!, [productId], product.kind, [
+        buildProductAddress(product.pubkey, identifier),
+      ]);
+      removeDeletedProductEvent(productId);
+    } catch (error) {
+      console.error("Failed to delete listing", error);
+    }
   };
 
   const handleOpenShippingModal = (order: OrderData) => {
