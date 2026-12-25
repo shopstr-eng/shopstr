@@ -66,7 +66,7 @@ const MintButton = () => {
   const [showFailureModal, setShowFailureModal] = useState(false);
   const [failureText, setFailureText] = useState("");
 
-  const { signer } = useContext(SignerContext);
+  const { signer, pubkey: userPubkey } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
 
   const { mints } = getLocalStorageData();
@@ -121,6 +121,7 @@ const MintButton = () => {
       mintUrl: mints[0]!,
       amount: invoiceAmount,
       invoice: pr,
+      ...(userPubkey ? { ownerPubkey: userPubkey } : {}),
     });
 
     setInvoice(pr);

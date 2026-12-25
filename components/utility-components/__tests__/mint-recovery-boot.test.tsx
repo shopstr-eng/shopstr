@@ -61,13 +61,15 @@ function renderWithContexts(
   overrides?: {
     signer?: NostrSigner;
     nostr?: NostrManager;
+    pubkey?: string;
     isAuthStateResolved?: boolean;
     isLoggedIn?: boolean;
     strictMode?: boolean;
   }
 ) {
+  const pubkey = overrides?.pubkey ?? "a".repeat(64);
   const signer = (overrides?.signer ?? {
-    getPubKey: jest.fn().mockResolvedValue("a".repeat(64)),
+    getPubKey: jest.fn().mockResolvedValue(pubkey),
   }) as unknown as NostrSigner;
   const nostr = (overrides?.nostr ?? {}) as unknown as NostrManager;
 
@@ -78,7 +80,7 @@ function renderWithContexts(
           signer,
           isAuthStateResolved: overrides?.isAuthStateResolved ?? true,
           isLoggedIn: overrides?.isLoggedIn ?? true,
-          pubkey: "a".repeat(64),
+          pubkey,
           npub: "npub1test",
           newSigner: jest.fn(),
         }}
@@ -105,6 +107,7 @@ describe("MintRecoveryBoot", () => {
       mintUrl: "https://mint.example",
       amount: 100,
       invoice: "lnbc100n1...",
+      ownerPubkey: "a".repeat(64),
       status: "paid_unclaimed",
     });
 
@@ -150,6 +153,7 @@ describe("MintRecoveryBoot", () => {
       mintUrl: "https://mint.example",
       amount: 250,
       invoice: "lnbc250n1...",
+      ownerPubkey: "a".repeat(64),
       status: "paid_unclaimed",
     });
 
@@ -192,6 +196,7 @@ describe("MintRecoveryBoot", () => {
       mintUrl: "https://mint.example",
       amount: 50,
       invoice: "lnbc50n1...",
+      ownerPubkey: "a".repeat(64),
       status: "paid_unclaimed",
     });
 
@@ -253,6 +258,7 @@ describe("MintRecoveryBoot", () => {
       mintUrl: "https://mint.example",
       amount: 75,
       invoice: "lnbc75n1...",
+      ownerPubkey: "a".repeat(64),
       status: "paid_unclaimed",
     });
 
@@ -284,6 +290,7 @@ describe("MintRecoveryBoot", () => {
       mintUrl: "https://mint.example",
       amount: 100,
       invoice: "lnbc100n1...",
+      ownerPubkey: "a".repeat(64),
       status: "paid_unclaimed",
     });
 
@@ -306,6 +313,7 @@ describe("MintRecoveryBoot", () => {
       mintUrl: "https://mint.example",
       amount: 120,
       invoice: "lnbc120n1...",
+      ownerPubkey: "a".repeat(64),
       status: "paid_unclaimed",
     });
 
@@ -342,6 +350,7 @@ describe("MintRecoveryBoot", () => {
       mintUrl: "https://mint.example",
       amount: 50,
       invoice: "lnbc50n1...",
+      ownerPubkey: "a".repeat(64),
       status: "paid_unclaimed",
     });
 
@@ -353,5 +362,90 @@ describe("MintRecoveryBoot", () => {
     await Promise.resolve();
     expect(mockMintProofsBolt11).not.toHaveBeenCalled();
     expect(getPendingMintQuotes()).toHaveLength(1);
+  });
+
+  it("refuses to claim another account's quote or a legacy unbound quote after LogOut", async () => {
+    const userA = "a".repeat(64);
+    const userB = "b".repeat(64);
+
+    recordPendingMintQuote({
+      quoteId: "quote-user-a",
+      mintUrl: "https://mint.example",
+      amount: 500,
+      invoice: "lnbc5u1usera",
+      ownerPubkey: userA,
+      status: "paid_unclaimed",
+    });
+    recordPendingMintQuote({
+      quoteId: "quote-legacy-unbound",
+      mintUrl: "https://mint.example",
+      amount: 200,
+      invoice: "lnbc2u1legacy",
+      status: "paid_unclaimed",
+    });
+
+    const proofA = makeProof(500, "secret-user-a", "02aaa");
+    mockMintProofsBolt11.mockResolvedValue([proofA]);
+
+    // Account B signs in on the same browser: neither User A's quote nor the legacy unbound quote is claimed
+    const { unmount } = renderWithContexts(<MintRecoveryBoot />, {
+      pubkey: userB,
+    });
+    await Promise.resolve();
+    expect(mockMintProofsBolt11).not.toHaveBeenCalled();
+    expect(storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, [])).toEqual([]);
+    expect(getPendingMintQuotes()).toHaveLength(2);
+    unmount();
+
+    // Account A signs back in: recovers ONLY User A's quote, leaving legacy unbound quote untouched
+    renderWithContexts(<MintRecoveryBoot />, { pubkey: userA });
+    await waitFor(() => {
+      expect(storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, [])).toEqual([
+        proofA,
+      ]);
+    });
+    expect(getPendingMintQuotes().map((q) => q.quoteId)).toEqual([
+      "quote-legacy-unbound",
+    ]);
+  });
+
+  it("preserves pending quote if wallet storage write fails read-back verification", async () => {
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    recordPendingMintQuote({
+      quoteId: "quote-write-fail",
+      mintUrl: "https://mint.example",
+      amount: 300,
+      invoice: "lnbc3u1fail",
+      ownerPubkey: "a".repeat(64),
+      status: "paid_unclaimed",
+    });
+
+    const claimedProofs: Proof[] = [makeProof(300, "secret-fail", "02fail")];
+    mockMintProofsBolt11.mockResolvedValue(claimedProofs);
+
+    const origSetJson = storage.setJson.bind(storage);
+    const setJsonSpy = jest
+      .spyOn(storage, "setJson")
+      .mockImplementation((key, value) => {
+        if (key === STORAGE_KEYS.TOKENS) return;
+        origSetJson(key, value);
+      });
+
+    renderWithContexts(<MintRecoveryBoot />);
+
+    await waitFor(() => {
+      expect(mockMintProofsBolt11).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(getPendingMintQuotes()[0]?.attempts).toBe(1);
+    });
+
+    setJsonSpy.mockRestore();
+    warnSpy.mockRestore();
+
+    const remaining = getPendingMintQuotes();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.status).toBe("paid_unclaimed");
+    expect(storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, [])).toEqual([]);
   });
 });
