@@ -3048,6 +3048,17 @@ describe("registerWriteTools — (community & messaging)", () => {
       return getTool(registerToolsForTest(fullAccessApiKey), "list_messages");
     }
 
+    it("accepts only positive integers when a limit is supplied", () => {
+      registerToolsForTest(fullAccessApiKey);
+      const limit =
+        toolRegistry.get("list_messages")!.options.inputSchema.limit;
+      expect(limit.safeParse(undefined).success).toBe(true);
+      expect(limit.safeParse(1).success).toBe(true);
+      for (const invalid of [0, -1, 1.5]) {
+        expect(limit.safeParse(invalid).success).toBe(false);
+      }
+    });
+
     it("filters to unreadOnly when requested", async () => {
       jest
         .mocked(fetchAllMessagesFromDb)

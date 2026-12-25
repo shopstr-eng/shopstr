@@ -2413,6 +2413,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         ),
       limit: z
         .number()
+        .int()
+        .positive()
         .optional()
         .describe("Max number of messages to return (default 20)"),
       senderPubkey: z
