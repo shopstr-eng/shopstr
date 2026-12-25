@@ -343,3 +343,97 @@ describe("fetchAllPosts zapsnag notes", () => {
     ]);
   });
 });
+
+describe("fetchCashuWallet wallet key", () => {
+  const PRIVKEY = "11".repeat(32);
+  const walletConfig = (id: string, content: string) =>
+    makeEvent({ id, kind: 17375, content });
+
+  const runWallet = async ({
+    dbEvents = [],
+    relayEvents = [],
+  }: {
+    dbEvents?: unknown[];
+    relayEvents?: unknown[];
+  }) => {
+    const publishWalletEvent = jest.fn().mockResolvedValue(undefined);
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: jest.fn(() => ({ tokens: [] })),
+      deleteEvent: jest.fn().mockResolvedValue(undefined),
+      verifyNip05Identifier: jest.fn(),
+      publishWalletEvent,
+    }));
+    jest.doMock("@/utils/db/db-client", () => ({
+      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+    }));
+    const { fetchCashuWallet } = await import("../fetch-service");
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue(dbResponse(dbEvents)) as typeof global.fetch;
+    const editCashuWalletContext = jest.fn();
+    const result = await fetchCashuWallet(
+      {
+        fetch: jest.fn(async (filters: { kinds: number[] }[]) =>
+          filters[0]!.kinds.includes(17375) ? relayEvents : []
+        ),
+      } as any,
+      {
+        getPubKey: jest.fn().mockResolvedValue(USER_PUBKEY),
+        decrypt: jest.fn(async (_pubkey: string, content: string) => {
+          if (content === "locked") throw new Error("decrypt rejected");
+          return content;
+        }),
+      } as any,
+      ["wss://default.example"],
+      editCashuWalletContext
+    );
+    return {
+      result,
+      publishWalletEvent,
+      keys: editCashuWalletContext.mock.lastCall![4],
+    };
+  };
+
+  beforeEach(() => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    ["database", { dbEvents: [walletConfig("saved", "locked")] }],
+    ["relays", { relayEvents: [walletConfig("saved", "locked")] }],
+  ])(
+    "does not replace a saved wallet config from the %s that can't be decrypted",
+    async (_source, events) => {
+      const { result, publishWalletEvent, keys } = await runWallet(events);
+
+      expect(publishWalletEvent).not.toHaveBeenCalled();
+      expect(result.cashuPrivkey).toBeUndefined();
+      expect(keys.walletIdentityUnavailable).toBe(true);
+    }
+  );
+
+  it("uses the readable copy when another copy can't be decrypted", async () => {
+    const { result, publishWalletEvent, keys } = await runWallet({
+      dbEvents: [walletConfig("unreadable", "locked")],
+      relayEvents: [
+        walletConfig("readable", JSON.stringify([["privkey", PRIVKEY]])),
+      ],
+    });
+
+    expect(publishWalletEvent).not.toHaveBeenCalled();
+    expect(result.cashuPrivkey).toBe(PRIVKEY);
+    expect(keys.walletIdentityUnavailable).toBeUndefined();
+  });
+
+  it("still creates a key for a wallet config that has none", async () => {
+    const { result, publishWalletEvent } = await runWallet({
+      dbEvents: [walletConfig("mints-only", JSON.stringify([]))],
+    });
+
+    expect(publishWalletEvent).toHaveBeenCalledTimes(1);
+    expect(result.cashuPrivkey).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
