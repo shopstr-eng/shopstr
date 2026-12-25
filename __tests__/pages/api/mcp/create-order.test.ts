@@ -1240,6 +1240,27 @@ describe("handleCreateOrder validation & pricing", () => {
         total: 1300,
       });
     });
+
+    it("charges the listing's shippingCost for every unit, as the cart does", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["shipping", "Added Cost", "300", "sats"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        quantity: 2,
+        shippingAddress: address,
+      });
+
+      expect(res.statusCode).toBe(402);
+      expect(pricingOf(res)).toMatchObject({
+        shippingCost: 600,
+        total: 2600,
+      });
+    });
   });
 
   describe("discount code", () => {
