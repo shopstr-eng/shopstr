@@ -410,6 +410,9 @@ function MarketplacePage({
           <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div ref={searchBarRef} className="w-full sm:order-2 sm:w-auto">
               <Input
+                type="search"
+                name="marketplace-search"
+                autoComplete="off"
                 className="text-light-text dark:text-dark-text"
                 isClearable
                 placeholder="Search by name, price, or seller"
@@ -515,6 +518,9 @@ function MarketplacePage({
               className="my-auto flex w-full items-center justify-center self-center"
             >
               <Input
+                type="search"
+                name="marketplace-search"
+                autoComplete="off"
                 className="text-light-text dark:text-dark-text"
                 isClearable
                 placeholder="Search by name, price, or seller"
