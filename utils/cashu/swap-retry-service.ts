@@ -80,10 +80,27 @@ export async function safeSwap(
     outputConfig?: OutputConfig;
     swapRetry?: MintRetryOptions;
     checkRetry?: MintRetryOptions;
+    signal?: AbortSignal;
   } = {}
 ): Promise<SwapOutcome> {
-  const swapOpts = { ...DEFAULT_SWAP_OPTS, ...options.swapRetry };
-  const checkOpts = { ...DEFAULT_CHECK_OPTS, ...options.checkRetry };
+  if (options.signal?.aborted) {
+    return {
+      status: "unswapped",
+      keep: [],
+      send: [],
+      errorMessage: "Swap aborted before starting",
+    };
+  }
+  const swapOpts = {
+    ...DEFAULT_SWAP_OPTS,
+    signal: options.signal,
+    ...options.swapRetry,
+  };
+  const checkOpts = {
+    ...DEFAULT_CHECK_OPTS,
+    signal: options.signal,
+    ...options.checkRetry,
+  };
 
   let originalError: unknown;
   try {
@@ -129,6 +146,14 @@ export async function safeSwap(
   }
 
   // Ambiguous: ask the mint whether the inputs are still spendable.
+  if (options.signal?.aborted) {
+    return {
+      status: "unknown",
+      keep: [],
+      send: [],
+      errorMessage: `Swap aborted after failure. Inputs may be spent. Original: ${originalMessage}`,
+    };
+  }
   let states: { state: CheckStateEnum }[];
   try {
     states = await withMintRetry(

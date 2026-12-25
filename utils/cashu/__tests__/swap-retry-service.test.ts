@@ -161,4 +161,20 @@ describe("safeSwap", () => {
       outputConfig
     );
   });
+
+  it("returns unswapped immediately without calling wallet.send when signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const wallet = {
+      send: jest.fn(),
+      checkProofsStates: jest.fn(),
+    } as any;
+
+    const out = await safeSwap(wallet, 10, [mkProof("a")], {
+      signal: controller.signal,
+    });
+    expect(out.status).toBe("unswapped");
+    expect(wallet.send).not.toHaveBeenCalled();
+    expect(wallet.checkProofsStates).not.toHaveBeenCalled();
+  });
 });

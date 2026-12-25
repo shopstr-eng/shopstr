@@ -3,6 +3,8 @@ import {
   recoverProofsToBuyerWallet,
   withDeadline,
   isTimeoutError,
+  filterUnspentProofs,
+  createCheckoutProofTracker,
 } from "../wallet-recovery";
 
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
@@ -119,5 +121,94 @@ describe("withDeadline", () => {
     await expect(
       withDeadline(() => Promise.reject(boom), 100, "test")
     ).rejects.toBe(boom);
+  });
+
+  it("aborts the AbortSignal passed to work when the deadline expires", async () => {
+    let observedSignal: AbortSignal | undefined;
+    await expect(
+      withDeadline(
+        (signal) => {
+          observedSignal = signal;
+          expect(signal.aborted).toBe(false);
+          return new Promise<never>(() => {});
+        },
+        20,
+        "abortable"
+      )
+    ).rejects.toThrow(/timed out/);
+    expect(observedSignal?.aborted).toBe(true);
+  });
+});
+
+describe("filterUnspentProofs", () => {
+  it("keeps only proofs confirmed UNSPENT by checkProofsStates", async () => {
+    const p1 = mkProof("s1", 10);
+    const p2 = mkProof("s2", 20);
+    const p3 = mkProof("s3", 30);
+    const wallet = {
+      checkProofsStates: jest
+        .fn()
+        .mockResolvedValue([
+          { state: "SPENT" },
+          { state: "UNSPENT" },
+          { state: "PENDING" },
+        ]),
+    } as any;
+
+    const result = await filterUnspentProofs(wallet, [p1, p2, p3, p2]);
+    expect(wallet.checkProofsStates).toHaveBeenCalledWith([p1, p2, p3]);
+    expect(result).toEqual([p2]);
+  });
+
+  it("respects fallbackOnCheckFailure when checkProofsStates throws", async () => {
+    const p1 = mkProof("s1", 10);
+    const wallet = {
+      checkProofsStates: jest.fn().mockRejectedValue(new Error("mint down")),
+    } as any;
+
+    await expect(filterUnspentProofs(wallet, [p1], false)).resolves.toEqual([]);
+    await expect(filterUnspentProofs(wallet, [p1], true)).resolves.toEqual([
+      p1,
+    ]);
+  });
+});
+
+describe("createCheckoutProofTracker", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("tracks keep and unsent send proofs across swaps and clears on completion", () => {
+    const orig = [mkProof("orig", 100)];
+    const keep1 = [mkProof("keep1", 40)];
+    const send1 = [mkProof("send1", 60)];
+    const keep2 = [mkProof("keep2", 10)];
+    const send2 = [mkProof("send2", 30)];
+
+    const tracker = createCheckoutProofTracker(orig, "test_checkpoint");
+    expect(tracker.getCandidateRecoverableProofs()).toEqual(orig);
+
+    tracker.recordSellerSwap(keep1, send1);
+    expect(tracker.getCandidateRecoverableProofs()).toEqual([
+      ...keep1,
+      ...send1,
+    ]);
+    expect(window.localStorage.getItem("test_checkpoint")).not.toBeNull();
+
+    tracker.markSellerHandedOff();
+    expect(tracker.getSellersPaidCount()).toBe(1);
+    expect(tracker.getCandidateRecoverableProofs()).toEqual(keep1);
+
+    tracker.recordDonationSwap(keep2, send2);
+    expect(tracker.getCandidateRecoverableProofs()).toEqual([
+      ...keep2,
+      ...send2,
+    ]);
+
+    tracker.markDonationHandedOff();
+    expect(tracker.getCandidateRecoverableProofs()).toEqual(keep2);
+
+    tracker.clear();
+    expect(window.localStorage.getItem("test_checkpoint")).toBeNull();
   });
 });

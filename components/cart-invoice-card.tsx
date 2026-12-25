@@ -87,6 +87,7 @@ import {
   recoverProofsToBuyerWallet,
   withDeadline,
   isTimeoutError,
+  filterUnspentProofs,
 } from "@/utils/cashu/wallet-recovery";
 import {
   createBuyerP2pkEscrowRecord,
@@ -1486,7 +1487,18 @@ export default function CartInvoiceCard({
                 );
                 try {
                   await withDeadline(
-                    () => handoff,
+                    (deadlineSignal) => {
+                      if (deadlineSignal.aborted) {
+                        controller.abort();
+                      } else {
+                        deadlineSignal.addEventListener(
+                          "abort",
+                          () => controller.abort(),
+                          { once: true }
+                        );
+                      }
+                      return handoff;
+                    },
                     45000,
                     "seller payment hand-off"
                   );
@@ -1515,10 +1527,13 @@ export default function CartInvoiceCard({
                 const needsMintCheck =
                   handoffError instanceof CartHandoffError &&
                   handoffError.needsMintCheck;
-                const proofsToRecover =
+                const candidateProofs =
                   unresolvedPayout || handoffError instanceof CartHandoffError
                     ? handoffError.recoverableProofs
                     : [];
+                const proofsToRecover = unresolvedPayout
+                  ? candidateProofs
+                  : await filterUnspentProofs(wallet, candidateProofs, true);
                 if (proofsToRecover.length > 0) {
                   await recoverProofsToBuyerWallet(
                     nostr!,
@@ -1651,6 +1666,7 @@ export default function CartInvoiceCard({
       const outcome = await safeSwap(wallet, amount, inputs, {
         sendConfig: { includeFees: true },
         outputConfig,
+        signal,
       });
       if (outcome.status === "swapped") {
         remainingProofs = outcome.keep;

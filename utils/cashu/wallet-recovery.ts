@@ -1,7 +1,8 @@
-import { Proof } from "@cashu/cashu-ts";
+import { Proof, Wallet as CashuWallet } from "@cashu/cashu-ts";
 import { publishProofEvent } from "@/utils/nostr/nostr-helper-functions";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { TRANSACTION_TYPES } from "@/utils/types/types";
+import { withMintRetry } from "./mint-retry-service";
 
 type Nostr = Parameters<typeof publishProofEvent>[0];
 type Signer = Parameters<typeof publishProofEvent>[1];
@@ -62,12 +63,9 @@ export async function recoverProofsToBuyerWallet(
 
 /**
  * Race a promise against a deadline. On timeout the returned promise rejects
- * with a Error tagged `__timeout = true`, which callers can branch on to
- * distinguish a genuine throw from an unbounded hang.
- *
- * The original work is NOT cancelled (JS has no general cancellation) — but
- * the caller's UI is unblocked and any in-flight proofs have already been
- * captured by the caller before the race begins.
+ * with an Error tagged `__timeout = true` and aborts the supplied
+ * `AbortSignal` so cooperative callers (`safeSwap`, `withMintRetry`,
+ * multi-step hand-offs) stop retrying or advancing once the deadline passes.
  */
 export interface TimeoutError extends Error {
   __timeout: true;
@@ -82,13 +80,15 @@ export function isTimeoutError(err: unknown): err is TimeoutError {
 }
 
 export async function withDeadline<T>(
-  work: () => Promise<T>,
+  work: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   label = "operation"
 ): Promise<T> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
+      controller.abort();
       const err = new Error(
         `${label} timed out after ${timeoutMs}ms`
       ) as TimeoutError;
@@ -97,8 +97,161 @@ export async function withDeadline<T>(
     }, timeoutMs);
   });
   try {
-    return await Promise.race([work(), timeoutPromise]);
+    return await Promise.race([work(controller.signal), timeoutPromise]);
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/**
+ * Deduplicate candidate proofs by secret and filter them to only proofs
+ * confirmed `UNSPENT` by the mint via `checkProofsStates`. Prevents crediting
+ * already-spent proofs when a downstream step fails after an earlier swap.
+ */
+export async function filterUnspentProofs(
+  wallet: CashuWallet,
+  candidateProofs: Proof[],
+  fallbackOnCheckFailure = false
+): Promise<Proof[]> {
+  if (!candidateProofs || candidateProofs.length === 0) return [];
+  const seen = new Set<string>();
+  const uniqueProofs: Proof[] = [];
+  for (const proof of candidateProofs) {
+    if (!seen.has(proof.secret)) {
+      seen.add(proof.secret);
+      uniqueProofs.push(proof);
+    }
+  }
+  try {
+    const states = await withMintRetry(
+      () => wallet.checkProofsStates(uniqueProofs),
+      {
+        maxAttempts: 3,
+        perAttemptTimeoutMs: 10000,
+        totalTimeoutMs: 25000,
+      }
+    );
+    if (!Array.isArray(states) || states.length !== uniqueProofs.length) {
+      return fallbackOnCheckFailure ? uniqueProofs : [];
+    }
+    return uniqueProofs.filter((_, idx) => states[idx]?.state === "UNSPENT");
+  } catch (err) {
+    console.warn(
+      "[wallet-recovery] checkProofsStates failed during recovery:",
+      err
+    );
+    return fallbackOnCheckFailure ? uniqueProofs : [];
+  }
+}
+
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const err = new Error("Operation aborted due to deadline timeout");
+    err.name = "AbortError";
+    throw err;
+  }
+}
+
+export interface CheckoutProofTracker {
+  recordSellerSwap: (keep: Proof[], send: Proof[]) => void;
+  recordDonationSwap: (keep: Proof[], send: Proof[]) => void;
+  markSellerHandedOff: () => void;
+  markDonationHandedOff: () => void;
+  markUnknownSwap: () => void;
+  getCandidateRecoverableProofs: () => Proof[];
+  getSellersPaidCount: () => number;
+  hadUnknownSwap: () => boolean;
+  hasSwapped: () => boolean;
+  clear: () => void;
+}
+
+/**
+ * Tracks live unspent proofs (`keep` and unsent `send` outputs) across
+ * multi-step checkout swaps and persists a durable checkpoint in localStorage
+ * after every swap so a subsequent failure never falls back to already-spent
+ * input proofs.
+ */
+export function createCheckoutProofTracker(
+  initialProofs: Proof[],
+  checkpointKey?: string
+): CheckoutProofTracker {
+  let workingProofs: Proof[] = [...initialProofs];
+  let pendingSellerProofs: Proof[] = [];
+  let pendingDonationProofs: Proof[] = [];
+  let sellersPaid = 0;
+  let unknownSwap = false;
+  let swapped = false;
+
+  const persist = () => {
+    if (!checkpointKey || typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(
+        checkpointKey,
+        JSON.stringify({
+          workingProofs,
+          pendingSellerProofs,
+          pendingDonationProofs,
+          sellersPaid,
+          unknownSwap,
+          updatedAt: Date.now(),
+        })
+      );
+    } catch {
+      // Best-effort checkpoint; in-memory state still tracks live proofs.
+    }
+  };
+
+  persist();
+
+  return {
+    recordSellerSwap(keep: Proof[], send: Proof[]) {
+      swapped = true;
+      workingProofs = [...keep];
+      pendingSellerProofs = [...send];
+      persist();
+    },
+    recordDonationSwap(keep: Proof[], send: Proof[]) {
+      swapped = true;
+      workingProofs = [...keep];
+      pendingDonationProofs = [...send];
+      persist();
+    },
+    markSellerHandedOff() {
+      pendingSellerProofs = [];
+      sellersPaid += 1;
+      persist();
+    },
+    markDonationHandedOff() {
+      pendingDonationProofs = [];
+      persist();
+    },
+    markUnknownSwap() {
+      unknownSwap = true;
+      persist();
+    },
+    getCandidateRecoverableProofs() {
+      return [
+        ...workingProofs,
+        ...pendingSellerProofs,
+        ...pendingDonationProofs,
+      ];
+    },
+    getSellersPaidCount() {
+      return sellersPaid;
+    },
+    hadUnknownSwap() {
+      return unknownSwap;
+    },
+    hasSwapped() {
+      return swapped;
+    },
+    clear() {
+      if (!checkpointKey || typeof window === "undefined") return;
+      try {
+        window.localStorage.removeItem(checkpointKey);
+      } catch {
+        // Ignore storage cleanup errors
+      }
+    },
+  };
 }
