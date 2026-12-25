@@ -280,8 +280,10 @@ describe("/api/lightning/resolve-hodl-dispute", () => {
       expect(fetchHodlReleaseEventsMock).toHaveBeenCalledTimes(1);
       const [args] = fetchHodlReleaseEventsMock.mock.calls[0];
       expect(args.paymentHash).toBe(PAYMENT_HASH);
-      // No event, decision, or pubkey claim is forwarded from the caller.
+      expect(args.authors).toEqual([ARBITER_PUBKEY]);
+      // No untrusted event, decision, or pubkey claim is forwarded from the caller.
       expect(Object.keys(args).sort()).toEqual([
+        "authors",
         "nostr",
         "paymentHash",
         "timeoutMs",

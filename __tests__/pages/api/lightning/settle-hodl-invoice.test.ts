@@ -193,8 +193,10 @@ describe("/api/lightning/settle-hodl-invoice", () => {
       expect(fetchHodlConfirmEventsMock).toHaveBeenCalledTimes(1);
       const [args] = fetchHodlConfirmEventsMock.mock.calls[0];
       expect(args.paymentHash).toBe(PAYMENT_HASH);
-      // No event, pubkey, or confirmation claim is forwarded from the caller.
+      expect(args.authors).toEqual([BUYER_PUBKEY]);
+      // No untrusted event, pubkey, or confirmation claim is forwarded from the caller.
       expect(Object.keys(args).sort()).toEqual([
+        "authors",
         "nostr",
         "paymentHash",
         "timeoutMs",
