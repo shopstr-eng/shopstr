@@ -11,6 +11,8 @@ import {
   useRef,
 } from "react";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
+import Link from "next/link";
+import type { QuarantinedCartPayment } from "@/utils/payments/quarantined-cart-payments";
 import {
   hasValidShippingPostcode,
   isShippingPostcodeRequired,
@@ -167,6 +169,7 @@ class CartHandoffError extends Error {
     readonly recoverableProofs: Proof[],
     readonly inputsChanged: boolean,
     readonly needsMintCheck: boolean,
+    readonly savedSellerToken: boolean,
     cause: unknown
   ) {
     super("Cart payment hand-off failed.", { cause });
@@ -175,6 +178,18 @@ class CartHandoffError extends Error {
 
 function getCartHandoffMessage(error: unknown, hasPaidItems: boolean) {
   if (isUnresolvedSellerLightningPayoutError(error)) return error.message;
+  if (error instanceof CartHandoffError && error.savedSellerToken) {
+    return (
+      <p>
+        A seller payment could not be confirmed. The seller may already have the
+        token.{" "}
+        <Link href="/wallet" className="font-medium underline">
+          Review in Wallet
+        </Link>{" "}
+        before paying again.
+      </p>
+    );
+  }
   if (error instanceof CartHandoffError && error.needsMintCheck) {
     return "A seller payment could not be confirmed. Check Orders and Wallet before trying again.";
   }
@@ -430,7 +445,7 @@ export default function CartInvoiceCard({
   const [showFailureModal, setShowFailureModal] = useState(false);
 
   const [isNwcLoading, setIsNwcLoading] = useState(false);
-  const [failureText, setFailureText] = useState("");
+  const [failureText, setFailureText] = useState<React.ReactNode>("");
 
   const [shippingPickupPreference, setShippingPickupPreference] = useState<
     "shipping" | "contact"
@@ -1636,6 +1651,7 @@ export default function CartInvoiceCard({
     let unsentSellerProofs: Proof[] = [];
     let unsentDonationProofs: Proof[] = [];
     let needsMintCheck = false;
+    let savedSellerToken = false;
 
     const swapFor = async (
       amount: number,
@@ -1952,7 +1968,7 @@ export default function CartInvoiceCard({
             amountSats: ecashPayoutAmount,
             encryptedToken: await signer.encrypt(userPubkey, sellerToken),
             createdAt: Date.now(),
-          });
+          } satisfies QuarantinedCartPayment);
           const paymentMessage = buildEcashPaymentMessage({
             buyerNpub: userNPub,
             title,
@@ -1984,12 +2000,14 @@ export default function CartInvoiceCard({
               // setItem propagates storage failures. Never publish a token
               // unless we have saved it for reconciliation first.
               storage.setItem(quarantineKey, quarantineRecord);
+              savedSellerToken = true;
               // Once the wrap can be cached, it may reach the seller even if
               // this or a later attempt throws.
               unsentSellerProofs = [];
               needsMintCheck = true;
             },
           });
+          savedSellerToken = false;
           needsMintCheck = false;
           completeCartItem(product.id);
           try {
@@ -2154,6 +2172,7 @@ export default function CartInvoiceCard({
         [...remainingProofs, ...unsentSellerProofs, ...unsentDonationProofs],
         remainingProofs !== proofs,
         needsMintCheck,
+        savedSellerToken,
         error
       );
     }
@@ -2370,7 +2389,10 @@ export default function CartInvoiceCard({
         );
         setShowFailureModal(true);
       }
-      setCashuPaymentFailed(true);
+      // The generic failure dialog would cover the link and suggest a retry.
+      if (!(error instanceof CartHandoffError && error.savedSellerToken)) {
+        setCashuPaymentFailed(true);
+      }
     }
   };
 
