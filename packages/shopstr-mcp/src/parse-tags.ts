@@ -1,6 +1,7 @@
 import {
   buildPricingBlock,
   getEffectiveShippingCost,
+  normalizeCurrency,
   parseProductEventWithLimits,
   parseProfileEvent,
   parseReviewEvent as parseCanonicalReviewEvent,
@@ -13,6 +14,7 @@ import type { ReviewResponse } from "./types.js";
 export {
   buildPricingBlock,
   getEffectiveShippingCost,
+  normalizeCurrency,
   parseProfileEvent,
   parseShippingFromTags,
   parseShippingTag,

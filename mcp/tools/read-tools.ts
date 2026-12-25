@@ -6,7 +6,10 @@ import {
   getDbPool,
 } from "@/utils/db/db-service";
 import { normalizeDiscountCode } from "@/utils/discount-code";
-import { buildPricingBlock } from "@/utils/parsers/product-tag-helpers";
+import {
+  buildPricingBlock,
+  normalizeCurrency,
+} from "@/utils/parsers/product-tag-helpers";
 import {
   parseProductEvent,
   parseProfileEvent,
@@ -242,14 +245,15 @@ function isVisibleTo(product: ProductResponse, viewerPubkey?: string): boolean {
 }
 
 // Prices in different currencies can't share one range, so `priceRange` is only
-// set when every priced listing uses the same currency. "USD" and "usd" count as
-// one currency, reported as the first listing spells it.
+// set when every priced listing uses the same currency. "USD" and "usd", or
+// "SAT" and "sats", count as one currency, reported as the first listing spells
+// it.
 function buildPriceRanges(products: ProductResponse[]) {
   const byCurrency = new Map<string, { currency: string; prices: number[] }>();
   for (const { price, currency } of products) {
     if (price === undefined || price <= 0) continue;
     const name = currency || "sats";
-    const key = name.toLowerCase();
+    const key = normalizeCurrency(name);
     const group = byCurrency.get(key) ?? { currency: name, prices: [] };
     group.prices.push(price);
     byCurrency.set(key, group);
@@ -307,7 +311,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
       currency: z
         .string()
         .optional()
-        .describe("Filter by currency (e.g. 'USD', 'BTC')"),
+        .describe("Filter by currency (e.g. 'USD', 'BTC', 'sats')"),
       limit: resultLimit,
     },
     async ({
@@ -320,6 +324,23 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
       limit,
     }) => {
       const startTime = Date.now();
+      if (currency && !currency.trim()) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                error: "currency must not be blank",
+                _meta: {
+                  responseTimeMs: Date.now() - startTime,
+                  dataSource: "cached_db",
+                },
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
       try {
         // A filter can match a listing older than the newest page, so a
         // filtered search reads them all in one query. Paging would re-run
@@ -364,8 +385,10 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         }
 
         if (currency) {
-          const cur = currency.toLowerCase();
-          products = products.filter((p) => p.currency?.toLowerCase() === cur);
+          const cur = normalizeCurrency(currency);
+          products = products.filter(
+            (p) => normalizeCurrency(p.currency) === cur
+          );
         }
 
         if (minPrice !== undefined) {

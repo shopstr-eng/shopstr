@@ -9,6 +9,10 @@ All notable changes to `@shopstr/mcp` are documented in this file.
 - NIP-05 verification now uses the same address check as the app's other
   server-side fetches, so more special-use IPv6 ranges (NAT64, 6to4,
   IPv4-compatible, site-local, multicast) and `198.18.0.0/15` are refused.
+- `search_products` treats the currency codes `SAT`, `SATS` and `sats` as one
+  currency. A pagination cursor from a search that used `SAT` before this
+  change no longer matches; restart that search without the cursor. `sats`
+  cursors keep working, and the spelling can now change between pages.
 - Internal API: `NostrManager.fetch()` no longer rejects with `TimeoutError`
   when a relay fetch times out. It now resolves with the events received
   before the timeout. The internal `fetchWithStatus()` method distinguishes a
