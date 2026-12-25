@@ -1900,6 +1900,7 @@ export async function markMessagesAsRead(
     );
   } catch (error) {
     console.error("Failed to mark messages as read:", error);
+    throw error;
   } finally {
     if (client) {
       client.release();
@@ -3058,6 +3059,7 @@ export async function updateOrderStatus(
     );
   } catch (error) {
     console.error("Failed to update order status:", error);
+    throw error;
   } finally {
     if (client) {
       client.release();

@@ -35,8 +35,13 @@ export default async function handler(
   try {
     const { messageIds } = req.body;
 
-    if (!Array.isArray(messageIds)) {
-      return res.status(400).json({ error: "messageIds must be an array" });
+    if (
+      !Array.isArray(messageIds) ||
+      messageIds.some((id) => typeof id !== "string")
+    ) {
+      return res
+        .status(400)
+        .json({ error: "messageIds must be a string array" });
     }
 
     await markMessagesAsRead(messageIds, authResult.pubkey);
