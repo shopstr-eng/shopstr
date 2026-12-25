@@ -10,6 +10,7 @@ const recordRequestMock = jest.fn();
 // The cached listing rows, newest first.
 const listingRowsMock = jest.fn();
 const fetchAllProfilesFromDbMock = jest.fn();
+const fetchShopProfileByPubkeyFromDbMock = jest.fn();
 const validateDiscountCodeMock = jest.fn();
 
 const createMcpOrderMock = jest.fn();
@@ -62,6 +63,8 @@ jest.mock("@/utils/db/db-service", () => ({
   DatabaseUnavailableError: class DatabaseUnavailableError extends Error {},
   fetchAllProfilesFromDb: (...args: unknown[]) =>
     fetchAllProfilesFromDbMock(...args),
+  fetchShopProfileByPubkeyFromDb: (...args: unknown[]) =>
+    fetchShopProfileByPubkeyFromDbMock(...args),
   validateDiscountCode: (...args: unknown[]) =>
     validateDiscountCodeMock(...args),
   registerOrderParticipants: (...args: unknown[]) =>
@@ -230,6 +233,7 @@ beforeEach(async () => {
 
   listingRowsMock.mockResolvedValue([]);
   fetchAllProfilesFromDbMock.mockResolvedValue([]);
+  fetchShopProfileByPubkeyFromDbMock.mockResolvedValue(null);
   validateDiscountCodeMock.mockResolvedValue({ valid: false });
 
   getMcpOrderMock.mockResolvedValue(null);
@@ -1239,6 +1243,133 @@ describe("handleCreateOrder validation & pricing", () => {
         shippingCost: 300,
         total: 1300,
       });
+    });
+  });
+
+  describe("seller free-shipping threshold", () => {
+    const address = {
+      name: "Buyer",
+      address: "1 Main St",
+      city: "Austin",
+      stateProvince: "TX",
+      postalCode: "78701",
+      country: "United States of America",
+    };
+
+    function withListing(price: string, currency: string, ...tags: string[][]) {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", price, currency],
+          ["shipping", "Added Cost", "300", currency],
+          ...tags,
+        ]),
+      ]);
+    }
+
+    function withThreshold(threshold: number, currency: string) {
+      fetchShopProfileByPubkeyFromDbMock.mockResolvedValue({
+        content: JSON.stringify({
+          freeShippingThreshold: threshold,
+          freeShippingCurrency: currency,
+        }),
+      });
+    }
+
+    const order = (body: Record<string, unknown> = {}) =>
+      createOrder({
+        productId: "product-1",
+        shippingAddress: address,
+        ...body,
+      });
+
+    it.each([
+      ["below", 1, 300, 1300],
+      ["at", 2, 0, 2000],
+      ["above", 3, 0, 3000],
+    ])(
+      "charges the right shipping when the subtotal is %s the threshold",
+      async (_position, quantity, shippingCost, total) => {
+        withListing("1000", "sats");
+        withThreshold(2000, "sats");
+
+        const res = await order({ quantity });
+
+        expect(res.statusCode).toBe(402);
+        expect(pricingOf(res)).toMatchObject({ shippingCost, total });
+        expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledWith(total);
+      }
+    );
+
+    it("compares the subtotal after the discount code", async () => {
+      withListing("1000", "sats");
+      withThreshold(1000, "sats");
+      validateDiscountCodeMock.mockResolvedValue({
+        valid: true,
+        discount_percentage: 10,
+      });
+
+      const res = await order({ discountCode: "SAVE10" });
+
+      expect(pricingOf(res)).toMatchObject({ shippingCost: 300, total: 1200 });
+    });
+
+    it("uses the bundle price for a bulk order", async () => {
+      withListing("1000", "sats", ["bulk", "5", "4000"]);
+      withThreshold(8000, "sats");
+
+      const oneBundle = await order({ selectedBulkUnits: 5 });
+      expect(pricingOf(oneBundle)).toMatchObject({
+        shippingCost: 300,
+        total: 4300,
+      });
+
+      const twoBundles = await order({ selectedBulkUnits: 5, quantity: 2 });
+      expect(pricingOf(twoBundles)).toMatchObject({
+        shippingCost: 0,
+        total: 8000,
+      });
+    });
+
+    it("converts a threshold in another currency", async () => {
+      withListing("20000", "sats");
+      withThreshold(10, "USD");
+      getSatoshiValueMock.mockResolvedValue(15000);
+
+      const res = await order();
+
+      expect(getSatoshiValueMock).toHaveBeenCalledWith({
+        amount: 10,
+        currency: "USD",
+      });
+      expect(pricingOf(res)).toMatchObject({ shippingCost: 0, total: 20000 });
+    });
+
+    it("returns 502 without creating a quote when the listing price cannot be converted", async () => {
+      withListing("20", "USD");
+      withThreshold(1000, "sats");
+      getSatoshiValueMock.mockRejectedValue(new Error("rate unavailable"));
+
+      const res = await order();
+
+      expect(res.statusCode).toBe(502);
+      expect(res.jsonBody).toEqual({
+        error: "Could not convert USD to sats: rate unavailable",
+      });
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    });
+
+    it("returns 503 when the shop profile cannot be read", async () => {
+      withListing("1000", "sats");
+      const { DatabaseUnavailableError } =
+        await import("@/utils/db/db-service");
+      fetchShopProfileByPubkeyFromDbMock.mockRejectedValue(
+        new DatabaseUnavailableError("down")
+      );
+
+      const res = await order();
+
+      expect(res.statusCode).toBe(503);
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
     });
   });
 

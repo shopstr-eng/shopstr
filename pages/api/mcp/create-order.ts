@@ -47,6 +47,7 @@ import {
   requireAvailableListing,
   requiresShippingAddress,
 } from "@/utils/payments/listing-pricing";
+import { qualifiesForFreeShipping } from "@/utils/payments/listing-order-amount";
 import { hasValidShippingPostcode } from "@/utils/payments/shipping-postcode";
 import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { applyRateLimit } from "@/utils/rate-limit";
@@ -569,6 +570,26 @@ async function handleCreateOrder(
       }
     }
 
+    // Same waiver as the web checkout, which compares the subtotal after the
+    // discount code with the seller's threshold.
+    const orderUnitPrice = selectedBulkUnits
+      ? product.bulkPrices?.get(selectedBulkUnits)
+      : unitPrice;
+    if (
+      shippingCost > 0 &&
+      orderUnitPrice !== undefined &&
+      (await withPriceLookup(currency, () =>
+        qualifiesForFreeShipping(
+          product,
+          { currency, unitPrice: orderUnitPrice },
+          discountPercentage,
+          quantity
+        )
+      ))
+    ) {
+      shippingCost = 0;
+    }
+
     const shopProfile = await getSellerProfile(product.pubkey, 30019);
     if (
       shopProfile?.paymentMethodDiscounts &&
@@ -642,6 +663,9 @@ async function handleCreateOrder(
         error: "Service temporarily unavailable. Please try again.",
       });
     }
+    if (error instanceof PriceConversionError) {
+      return res.status(502).json({ error: error.message });
+    }
     console.error("Failed to create MCP order:", error);
     return res.status(500).json({
       error: "Failed to create order",
@@ -656,6 +680,35 @@ async function handleCreateOrder(
  */
 class PriceConversionError extends Error {}
 
+// The fiat conversion depends on an external price API; bound it so a stalled
+// API cannot hang the order request.
+async function withPriceLookup<T>(
+  currency: string,
+  lookup: () => Promise<T>
+): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      lookup(),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error("price conversion timed out")),
+          10_000
+        );
+      }),
+    ]);
+  } catch (error) {
+    if (error instanceof DatabaseUnavailableError) throw error;
+    throw new PriceConversionError(
+      `Could not convert ${currency} to sats: ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+  }
+}
+
 async function convertOrderTotalToSats(
   total: number,
   currency: string
@@ -666,32 +719,9 @@ async function convertOrderTotalToSats(
     return toCashuMintAmountSats(total);
   }
 
-  // The fiat conversion depends on an external price API; bound it so a
-  // stalled API cannot hang the order request.
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  let sats: number;
-  try {
-    sats = await Promise.race([
-      getSatoshiValue({
-        amount: total,
-        currency,
-      }),
-      new Promise<never>((_, reject) => {
-        timeout = setTimeout(
-          () => reject(new Error("price conversion timed out")),
-          10_000
-        );
-      }),
-    ]);
-  } catch (error) {
-    throw new PriceConversionError(
-      `Could not convert ${currency} to sats: ${
-        error instanceof Error ? error.message : String(error)
-      }`
-    );
-  } finally {
-    if (timeout !== undefined) clearTimeout(timeout);
-  }
+  const sats = await withPriceLookup(currency, () =>
+    getSatoshiValue({ amount: total, currency })
+  );
 
   return toCashuMintAmountSats(sats);
 }
