@@ -52,7 +52,14 @@ jest.mock("@heroui/react", () => {
         {errorMessage && <span role="alert">{errorMessage}</span>}
       </>
     ),
-    Select: () => null,
+    Select: ({
+      label,
+      onChange,
+      value,
+    }: ComponentProps<"input"> & { label: string }) =>
+      label === "Categories" ? (
+        <input aria-label={label} value={value ?? ""} onChange={onChange} />
+      ) : null,
     SelectSection: content,
     SelectItem: () => null,
     Textarea: ({
@@ -90,14 +97,28 @@ jest.mock("react-responsive-carousel", () => ({
 }));
 jest.mock(
   "../utility-components/dropdowns/location-dropdown",
-  () => () => null
+  () =>
+    ({ onChange, value }: ComponentProps<"input">) => (
+      <input aria-label="Location" value={value ?? ""} onChange={onChange} />
+    )
 );
 jest.mock(
   "../utility-components/modals/confirm-action-modal",
   () => () => null
 );
 jest.mock("../utility-components/file-uploader", () => ({
-  FileUploaderButton: () => null,
+  FileUploaderButton: ({
+    imgCallbackOnUpload,
+  }: {
+    imgCallbackOnUpload: (url: string) => void;
+  }) => (
+    <button
+      type="button"
+      onClick={() => imgCallbackOnUpload("https://example.com/mug.png")}
+    >
+      Upload image
+    </button>
+  ),
 }));
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   getStoredRelays: () => ["wss://relay.example"],
@@ -236,6 +257,42 @@ it("turns off flash sale broadcasting when the seller hides a listing", async ()
 
   await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
   expect(finalizeAndSendNostrEvent).not.toHaveBeenCalled();
+});
+
+it("gives separate listings with the same name different addresses", async () => {
+  jest.mocked(PostListing).mockResolvedValue(previousEvent);
+  renderWithCheckoutContext(
+    <ProductForm showModal handleModalToggle={jest.fn()} />,
+    { signer: { pubkey: previousEvent.pubkey } }
+  );
+  for (const description of ["Blue ceramic mug", "Green ceramic mug"]) {
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Upload image" })[0]!
+    );
+    for (const [field, value] of Object.entries({
+      "Product name": "Mug",
+      Description: description,
+      Price: "500",
+      Location: "USA",
+      Categories: "Art",
+    })) {
+      fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "List Product" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Product name")).toHaveValue("")
+    );
+  }
+
+  const addresses = jest.mocked(PostListing).mock.calls.map(([tags]) => {
+    const d = tags.find(([key]) => key === "d")?.[1];
+    expect(d).toBeTruthy();
+    expect(tags.find(([key]) => key === "client")?.[2]).toBe(
+      `31990:${previousEvent.pubkey}:${d}`
+    );
+    return d;
+  });
+  expect(new Set(addresses).size).toBe(2);
 });
 
 it("publishes an edit at the same address and only removes the old card locally", async () => {
