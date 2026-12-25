@@ -1,4 +1,4 @@
-import { render, screen, act } from "@testing-library/react";
+import { render, screen, act, fireEvent } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import Transactions from "../transactions";
 import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
@@ -100,5 +100,65 @@ describe("Transactions", () => {
       "storage",
       expect.any(Function)
     );
+  });
+
+  it("shows distinct empty states for empty history vs no matching filters", () => {
+    render(<Transactions />);
+    expect(screen.getByText("No transactions yet.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
+
+    const mockHistory: Transaction[] = [
+      { type: TRANSACTION_TYPES.RECEIVE, amount: 1000, date: 1721915400 },
+    ];
+    act(() => {
+      storage.setJson(STORAGE_KEYS.HISTORY, mockHistory);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Purchase" }));
+    expect(
+      screen.getByText("No transactions match your filter.")
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear Filters" }));
+    expect(screen.getByText("1000 sats")).toBeInTheDocument();
+  });
+
+  it("filters transactions, updates summary totals, and exports CSV", () => {
+    const mockHistory: Transaction[] = [
+      { type: TRANSACTION_TYPES.RECEIVE, amount: 1000, date: 1721915400 },
+      { type: TRANSACTION_TYPES.SEND, amount: 400, date: 1721915500 },
+    ];
+    storage.setJson(STORAGE_KEYS.HISTORY, mockHistory);
+
+    const createObjectURLMock = jest.fn(() => "blob:mock-csv");
+    const revokeObjectURLMock = jest.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURLMock,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURLMock,
+      writable: true,
+    });
+    const clickSpy = jest
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    render(<Transactions />);
+    expect(screen.getByText("Showing 2 transactions")).toBeInTheDocument();
+    expect(screen.getByText("Net: +600 sats")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.queryByText("1000 sats")).not.toBeInTheDocument();
+    expect(screen.getByText("400 sats")).toBeInTheDocument();
+    expect(screen.getByText("Showing 1 transaction of 2")).toBeInTheDocument();
+    expect(screen.getByText("Net: -400 sats")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    expect(createObjectURLMock).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURLMock).toHaveBeenCalledWith("blob:mock-csv");
+
+    clickSpy.mockRestore();
   });
 });
