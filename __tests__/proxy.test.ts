@@ -89,4 +89,74 @@ describe("proxy host routing", () => {
     const response = run("shop.example.com", "/api/db/fetch-messages");
     expect(response.status).toBe(403);
   });
+
+  describe("Shopstr subdomain storefront routing", () => {
+    it.each([
+      "/_next/static/chunks/main.js",
+      "/_next/image?url=%2Flogo.png&w=256&q=75",
+      "/api/storefront/lookup?slug=farm",
+      "/api/db/fetch-products",
+      "/api/health",
+      "/shopstr.ico",
+      "/manifest.json",
+      "/shopstr-2000x2000.png",
+      "/robots.txt",
+    ])("does not rewrite %s on a Shopstr subdomain", (path) => {
+      const response = run("farm.shopstr.market", path);
+      expect(response.status).toBe(200);
+      expect(rewriteTarget(response)).toBeNull();
+    });
+
+    it("preserves query parameters when rewriting a Shopstr subdomain page", () => {
+      const target = rewriteTarget(
+        run("farm.shopstr.market", "/items?sort=price&category=honey")
+      );
+      const url = new URL(target!);
+      expect(url.hostname).toBe("farm.shopstr.market");
+      expect(url.pathname).toBe("/shop/farm/items");
+      expect(url.search).toBe("?sort=price&category=honey");
+    });
+
+    it("does not double-prefix paths that already start with /shop/<subdomain>", () => {
+      const rootTarget = rewriteTarget(
+        run("farm.shopstr.market", "/shop/farm")
+      );
+      const rootUrl = new URL(rootTarget!);
+      expect(rootUrl.hostname).toBe("farm.shopstr.market");
+      expect(rootUrl.pathname).toBe("/shop/farm");
+
+      const subTarget = rewriteTarget(
+        run("farm.shopstr.market", "/shop/farm/return-policy?tab=details")
+      );
+      const subUrl = new URL(subTarget!);
+      expect(subUrl.hostname).toBe("farm.shopstr.market");
+      expect(subUrl.pathname).toBe("/shop/farm/return-policy");
+      expect(subUrl.search).toBe("?tab=details");
+    });
+
+    it("rewrites the root path of a Shopstr subdomain to /shop/<subdomain>", () => {
+      const target = rewriteTarget(run("farm.shopstr.market", "/"));
+      const url = new URL(target!);
+      expect(url.hostname).toBe("farm.shopstr.market");
+      expect(url.pathname).toBe("/shop/farm");
+    });
+
+    it("leaves reserved api subdomain alone", () => {
+      expect(rewriteTarget(run("api.shopstr.market", "/v1"))).toBeNull();
+    });
+
+    it("handles uppercase and port-qualified Shopstr subdomain and www hosts", () => {
+      const subTarget = rewriteTarget(run("FARM.SHOPSTR.MARKET:443", "/about"));
+      const subUrl = new URL(subTarget!);
+      expect(subUrl.hostname).toBe("farm.shopstr.market");
+      expect(subUrl.pathname).toBe("/shop/farm/about");
+
+      const wwwResponse = run("WWW.SHOPSTR.MARKET:443", "/marketplace?q=btc");
+      expect(wwwResponse.status).toBe(301);
+      const location = new URL(wwwResponse.headers.get("location")!);
+      expect(location.hostname).toBe("shopstr.market");
+      expect(location.pathname).toBe("/marketplace");
+      expect(location.search).toBe("?q=btc");
+    });
+  });
 });
