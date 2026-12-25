@@ -171,6 +171,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   >("idle");
   const [slugMessage, setSlugMessage] = useState("");
   const [storefrontSaveError, setStorefrontSaveError] = useState("");
+  const [shopSaveError, setShopSaveError] = useState("");
   const slugCheckIdRef = useRef(0);
   // The storefront block from the last loaded shop event. Save Shop on the
   // Basic Info tab keeps it, so an empty URL field never drops the design.
@@ -392,6 +393,10 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
 
   const onSubmit = async (data: { [x: string]: string }) => {
     setIsUploadingShopProfile(true);
+    setShopSaveError("");
+    const existingShop = userPubkey
+      ? shopContext.shopData.get(userPubkey)
+      : undefined;
     const thresholdValue = freeShippingThreshold
       ? parseFloat(freeShippingThreshold)
       : undefined;
@@ -401,8 +406,8 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       ui: {
         picture: data.picture || "",
         banner: data.banner || "",
-        theme: "",
-        darkMode: false,
+        theme: existingShop?.content?.ui?.theme || "",
+        darkMode: existingShop?.content?.ui?.darkMode || false,
       },
       merchants: [userPubkey!],
     };
@@ -421,17 +426,24 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
         ...buildStorefrontConfig(shopSlug || loadedStorefront?.shopSlug || ""),
       };
     }
-    await createNostrShopEvent(
-      nostr!,
-      signer!,
-      JSON.stringify(transformedData)
-    );
-    shopContext.updateShopData({
-      pubkey: userPubkey!,
-      content: transformedData,
-      created_at: 0,
-    });
-    setIsUploadingShopProfile(false);
+    try {
+      const published = await createNostrShopEvent(
+        nostr!,
+        signer!,
+        JSON.stringify(transformedData)
+      );
+      shopContext.updateShopData({
+        pubkey: userPubkey!,
+        content: transformedData,
+        created_at: published?.created_at ?? Math.floor(Date.now() / 1000),
+      });
+    } catch (error) {
+      console.error("Failed to publish shop profile:", error);
+      setShopSaveError("Shop profile did not publish. Please try again.");
+      return;
+    } finally {
+      setIsUploadingShopProfile(false);
+    }
     if (isOnboarding) {
       router.push("/marketplace");
     }
@@ -526,7 +538,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       if (shop) {
         const updatedContent = { ...shop.content };
         delete updatedContent.storefront;
-        await createNostrShopEvent(
+        const published = await createNostrShopEvent(
           nostr!,
           signer!,
           JSON.stringify(updatedContent)
@@ -534,7 +546,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
         shopContext.updateShopData({
           pubkey: userPubkey,
           content: updatedContent,
-          created_at: 0,
+          created_at: published?.created_at ?? Math.floor(Date.now() / 1000),
         });
       }
     } catch (error) {
@@ -629,8 +641,9 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
         transformedData.freeShippingCurrency =
           shop.content.freeShippingCurrency;
       }
+      let published;
       try {
-        await createNostrShopEvent(
+        published = await createNostrShopEvent(
           nostr!,
           signer!,
           JSON.stringify(transformedData)
@@ -647,7 +660,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       shopContext.updateShopData({
         pubkey: userPubkey!,
         content: transformedData,
-        created_at: 0,
+        created_at: published?.created_at ?? Math.floor(Date.now() / 1000),
       });
     } finally {
       setIsSavingStorefront(false);
@@ -889,6 +902,11 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
                 )}
             </div>
 
+            {shopSaveError && (
+              <p role="alert" className="mb-3 text-sm text-red-600">
+                {shopSaveError}
+              </p>
+            )}
             <Button
               className={`mb-10 w-full ${SHOPSTRBUTTONCLASSNAMES}`}
               type="submit"
