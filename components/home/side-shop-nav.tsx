@@ -12,7 +12,6 @@ import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import { useRouter } from "next/router";
 import SignInModal from "../sign-in/SignInModal";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
-import { ShopProfile } from "../../utils/types/types";
 
 const SideShopNav = ({
   focusedPubkey,
@@ -32,7 +31,8 @@ const SideShopNav = ({
 
   const shopMapContext = useContext(ShopMapContext);
 
-  const [shopAbout, setShopAbout] = useState("");
+  const shopAbout =
+    shopMapContext.shopData.get(focusedPubkey)?.content.about ?? "";
 
   const [talliedCategories, setTalliedCategories] = useState<
     Record<string, number>
@@ -44,20 +44,6 @@ const SideShopNav = ({
     isLoading: isFollowActionLoading,
     toggle: handleFollowToggle,
   } = useFollowToggle(focusedPubkey, { onRequireSignIn: onOpen });
-
-  useEffect(() => {
-    if (
-      focusedPubkey &&
-      shopMapContext.shopData.has(focusedPubkey) &&
-      typeof shopMapContext.shopData.get(focusedPubkey) != "undefined"
-    ) {
-      const shopProfile: ShopProfile | undefined =
-        shopMapContext.shopData.get(focusedPubkey);
-      if (shopProfile) {
-        setShopAbout(shopProfile.content.about);
-      }
-    }
-  }, [shopMapContext, focusedPubkey]);
 
   useEffect(() => {
     if (categories) {

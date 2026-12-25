@@ -16,7 +16,6 @@ import {
 import { useTheme } from "next-themes";
 import {
   ProfileMapContext,
-  ChatsContext,
   CashuWalletContext,
 } from "../../utils/context/context";
 import { generateKeys } from "@/utils/nostr/key-utilities";
@@ -39,10 +38,13 @@ import {
   Wallet as CashuWallet,
   Proof,
   getTokenMetadata,
-  getEncodedToken,
 } from "@cashu/cashu-ts";
 import { safeMeltProofs } from "@/utils/cashu/melt-retry-service";
 import { safeSwap } from "@/utils/cashu/swap-retry-service";
+import {
+  clearPendingWalletMelt,
+  recordPendingWalletMelt,
+} from "@/utils/payments/pending-wallet-melts";
 import { TRANSACTION_TYPES } from "@/utils/types/types";
 import { formatWithCommas } from "./display-monetary-info";
 import {
@@ -98,13 +100,15 @@ export default function ClaimButton({
 }) {
   const [lnurl, setLnurl] = useState("");
   const profileContext = useContext(ProfileMapContext);
-  const chatsContext = useContext(ChatsContext);
   const { signer, pubkey: userPubkey } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
   const { cashuPubkey, cashuPrivkey } = useContext(CashuWalletContext);
 
   const [openClaimTypeModal, setOpenClaimTypeModal] = useState(false);
   const [openRedemptionModal, setOpenRedemptionModal] = useState(false);
+  const [redemptionFailureMessage, setRedemptionFailureMessage] = useState<
+    string | null
+  >(null);
   const [isPaid, setIsPaid] = useState(false);
   const [isRedeemed, setIsRedeemed] = useState(false);
   const [isRedeeming, setIsRedeeming] = useState(false);
@@ -376,16 +380,11 @@ export default function ClaimButton({
     arbiterResolutionAvailable,
   ]);
 
-  const randomNpubForSenderRef = useRef<string>("");
-  const randomNsecForSenderRef = useRef<string>("");
   const randomNpubForReceiverRef = useRef<string>("");
   const randomNsecForReceiverRef = useRef<string>("");
 
   useEffect(() => {
     const fetchKeys = async () => {
-      const { nsec: nsecForSender, npub: npubForSender } = await generateKeys();
-      randomNpubForSenderRef.current = npubForSender;
-      randomNsecForSenderRef.current = nsecForSender;
       const { nsec: nsecForReceiver, npub: npubForReceiver } =
         await generateKeys();
       randomNpubForReceiverRef.current = npubForReceiver;
@@ -628,9 +627,106 @@ export default function ClaimButton({
     }
   };
 
+  const dedupeProofsBySecret = (candidates: Proof[]): Proof[] => {
+    const seen = new Set<string>();
+    return candidates.filter((proof) => {
+      if (seen.has(proof.secret)) return false;
+      seen.add(proof.secret);
+      return true;
+    });
+  };
+
+  const verifyWalletProofsPersisted = (
+    requiredProofs: Proof[],
+    excludedProofs: Proof[] = []
+  ): boolean => {
+    const requiredSecrets = new Set(
+      requiredProofs.map((proof) => proof.secret)
+    );
+    const excludedSecrets = new Set(
+      excludedProofs
+        .map((proof) => proof.secret)
+        .filter((secret) => !requiredSecrets.has(secret))
+    );
+    if (requiredSecrets.size === 0 && excludedSecrets.size === 0) {
+      return true;
+    }
+
+    const storedTokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
+    if (!Array.isArray(storedTokens)) {
+      return false;
+    }
+    const counts = new Map<string, number>();
+    for (const token of storedTokens) {
+      if (!token?.secret) continue;
+      if (
+        requiredSecrets.has(token.secret) ||
+        excludedSecrets.has(token.secret)
+      ) {
+        counts.set(token.secret, (counts.get(token.secret) ?? 0) + 1);
+      }
+    }
+
+    return (
+      [...requiredSecrets].every((secret) => counts.get(secret) === 1) &&
+      [...excludedSecrets].every((secret) => (counts.get(secret) ?? 0) === 0)
+    );
+  };
+
+  const persistWalletProofs = async (
+    proofsToSave: Proof[],
+    snapshot = getLocalStorageData(),
+    excludedProofs: Proof[] = []
+  ) => {
+    const existingSecrets = new Set(
+      snapshot.tokens.map((storedProof: Proof) => storedProof.secret)
+    );
+    const uniqueProofs = dedupeProofsBySecret(proofsToSave).filter(
+      (proof) => !existingSecrets.has(proof.secret)
+    );
+    storage.setJson(STORAGE_KEYS.TOKENS, [...snapshot.tokens, ...uniqueProofs]);
+    if (!verifyWalletProofsPersisted(proofsToSave, excludedProofs)) {
+      throw new Error("Failed to persist proofs to local wallet");
+    }
+
+    if (uniqueProofs.length === 0) return;
+
+    if (!snapshot.mints.includes(tokenMint)) {
+      const updatedMints = [...snapshot.mints, tokenMint];
+      storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
+      if (cashuPrivkey) {
+        await publishWalletEvent(
+          nostr!,
+          signer!,
+          { cashuPubkey, cashuPrivkey },
+          { mints: updatedMints }
+        );
+      }
+    }
+
+    const savedAmount = sumProofAmounts(uniqueProofs);
+    storage.setJson(STORAGE_KEYS.HISTORY, [
+      {
+        type: TRANSACTION_TYPES.RECEIVE,
+        amount: savedAmount,
+        date: Math.floor(Date.now() / 1000),
+      },
+      ...snapshot.history,
+    ]);
+    await publishProofEvent(
+      nostr!,
+      signer!,
+      tokenMint,
+      uniqueProofs,
+      "in",
+      savedAmount.toString()
+    );
+  };
+
   const redeem = async () => {
     setOpenClaimTypeModal(false);
     setOpenRedemptionModal(false);
+    setRedemptionFailureMessage(null);
     setIsRedeeming(true);
     const newAmount = Math.floor(tokenAmount * 0.98 - 2);
     const ln = new LightningAddress(lnurl);
@@ -645,6 +741,10 @@ export default function ClaimButton({
           invoicePaymentRequest
         );
         if (meltQuote) {
+          const ownerPubkey = userPubkey || (await signer?.getPubKey?.());
+          if (!ownerPubkey) {
+            throw new Error("Signer returned no pubkey");
+          }
           const meltQuoteTotal =
             meltQuote.amount.toNumber() + meltQuote.fee_reserve.toNumber();
           const swapOutcome = await safeSwap(wallet, meltQuoteTotal, proofs, {
@@ -659,64 +759,152 @@ export default function ClaimButton({
                 `Pre-melt swap did not complete (${swapOutcome.status})`
             );
           }
+          setIsRedeemed(true);
           const { keep, send } = swapOutcome;
+          const snapshot = getLocalStorageData();
+          const existingSecrets = new Set(
+            snapshot.tokens.map((storedProof: Proof) => storedProof.secret)
+          );
+          const uniqueKeep = dedupeProofsBySecret(keep).filter(
+            (proof) => !existingSecrets.has(proof.secret)
+          );
+          const uniqueSend = dedupeProofsBySecret(send).filter(
+            (proof) => !existingSecrets.has(proof.secret)
+          );
+          const pendingMeltQuoteId = meltQuote.quote ?? invoicePaymentRequest;
+          // Persist all swapped proofs before writing the pending melt record
+          // so a storage failure cannot drop proofs.
+          storage.setJson(STORAGE_KEYS.TOKENS, [
+            ...snapshot.tokens,
+            ...uniqueKeep,
+            ...uniqueSend,
+          ]);
+          recordPendingWalletMelt({
+            meltQuoteId: pendingMeltQuoteId,
+            mintUrl: tokenMint,
+            invoice: invoicePaymentRequest,
+            ownerPubkey,
+            status: "pending",
+            recoverableProofs: keep,
+            quarantinedProofs: send,
+            errorMessage: "Melt outcome ambiguous",
+          });
+          // Once the pending melt record is durable, quarantine `send` out
+          // of spendable tokens while persisting spendable `keep` proofs.
+          await persistWalletProofs(keep, snapshot, uniqueSend);
+
           const meltOutcome = await safeMeltProofs(wallet, meltQuote, send);
+          if (meltOutcome.status === "unpaid") {
+            try {
+              await persistWalletProofs(send);
+              if (!verifyWalletProofsPersisted([...keep, ...send])) {
+                throw new Error(
+                  "Failed to verify returned proofs in local wallet"
+                );
+              }
+            } catch (saveError) {
+              try {
+                recordPendingWalletMelt({
+                  meltQuoteId: pendingMeltQuoteId,
+                  mintUrl: tokenMint,
+                  invoice: invoicePaymentRequest,
+                  ownerPubkey,
+                  status: "unknown",
+                  recoverableProofs: keep,
+                  quarantinedProofs: send,
+                  errorMessage:
+                    meltOutcome.errorMessage ??
+                    "Melt failed; returned proofs could not be saved to wallet",
+                });
+              } catch (recordError) {
+                console.warn(
+                  "Failed to update pending wallet melt record:",
+                  recordError
+                );
+              }
+              throw saveError;
+            }
+            try {
+              clearPendingWalletMelt(pendingMeltQuoteId);
+            } catch (clearError) {
+              console.warn(
+                "Failed to clear pending wallet melt record:",
+                clearError
+              );
+            }
+            setRedemptionFailureMessage(
+              "Lightning payout failed, but your sats were saved to your Shopstr wallet."
+            );
+            throw new Error(
+              meltOutcome.errorMessage ?? "Melt failed; payment not sent"
+            );
+          }
+          if (
+            meltOutcome.status === "pending" ||
+            meltOutcome.status === "unknown"
+          ) {
+            recordPendingWalletMelt({
+              meltQuoteId: pendingMeltQuoteId,
+              mintUrl: tokenMint,
+              invoice: invoicePaymentRequest,
+              ownerPubkey,
+              status: meltOutcome.status,
+              recoverableProofs: keep,
+              quarantinedProofs: send,
+              errorMessage:
+                meltOutcome.errorMessage ?? "Melt outcome ambiguous",
+            });
+            throw new Error(
+              meltOutcome.errorMessage ?? "Melt outcome ambiguous"
+            );
+          }
           if (meltOutcome.status !== "paid") {
             throw new Error(
               meltOutcome.errorMessage ??
                 `Melt did not complete (${meltOutcome.status})`
             );
           }
-          const changeProofs = [...keep, ...meltOutcome.changeProofs];
-          const changeAmount =
-            Array.isArray(changeProofs) && changeProofs.length > 0
-              ? sumProofAmounts(changeProofs)
-              : 0;
-          if (changeAmount >= 1 && changeProofs && changeProofs.length > 0) {
-            const decodedRandomPubkeyForSender = nip19.decode(
-              randomNpubForSenderRef.current
+          const expectedPaidWalletProofs = dedupeProofsBySecret([
+            ...keep,
+            ...meltOutcome.changeProofs,
+          ]);
+          try {
+            if (meltOutcome.changeProofs.length > 0) {
+              await persistWalletProofs(meltOutcome.changeProofs);
+            }
+            if (!verifyWalletProofsPersisted(expectedPaidWalletProofs)) {
+              throw new Error("Failed to verify wallet proofs after paid melt");
+            }
+          } catch (saveError) {
+            try {
+              recordPendingWalletMelt({
+                meltQuoteId: pendingMeltQuoteId,
+                mintUrl: tokenMint,
+                invoice: invoicePaymentRequest,
+                ownerPubkey,
+                status: "unknown",
+                recoverableProofs: expectedPaidWalletProofs,
+                quarantinedProofs: [],
+                errorMessage:
+                  "Melt paid, but change proofs could not be saved to wallet",
+              });
+            } catch (recordError) {
+              console.warn(
+                "Failed to update pending wallet melt record:",
+                recordError
+              );
+            }
+            setRedemptionFailureMessage(
+              "Lightning payout succeeded, but overpaid fee change could not be saved to your Shopstr wallet."
             );
-            const decodedRandomPrivkeyForSender = nip19.decode(
-              randomNsecForSenderRef.current
-            );
-            const decodedRandomPubkeyForReceiver = nip19.decode(
-              randomNpubForReceiverRef.current
-            );
-            const decodedRandomPrivkeyForReceiver = nip19.decode(
-              randomNsecForReceiverRef.current
-            );
-            const encodedChange = getEncodedToken({
-              mint: tokenMint,
-              proofs: changeProofs,
-            });
-            const paymentMessage = "Overpaid fee change: " + encodedChange;
-            const giftWrappedMessageEvent = await constructGiftWrappedEvent(
-              decodedRandomPubkeyForSender.data as string,
-              userPubkey!,
-              paymentMessage,
-              "payment-change"
-            );
-            const sealedEvent = await constructMessageSeal(
-              signer!,
-              giftWrappedMessageEvent,
-              decodedRandomPubkeyForSender.data as string,
-              userPubkey!,
-              decodedRandomPrivkeyForSender.data as Uint8Array
-            );
-            const giftWrappedEvent = await constructMessageGiftWrap(
-              sealedEvent,
-              decodedRandomPubkeyForReceiver.data as string,
-              decodedRandomPrivkeyForReceiver.data as Uint8Array,
-              userPubkey!
-            );
-            await sendGiftWrappedMessageEvent(nostr!, giftWrappedEvent, signer);
-            chatsContext.addNewlyCreatedMessageEvent(
-              {
-                ...giftWrappedMessageEvent,
-                sig: "",
-                read: false,
-              },
-              true
+            throw saveError;
+          }
+          try {
+            clearPendingWalletMelt(pendingMeltQuoteId);
+          } catch (clearError) {
+            console.warn(
+              "Failed to clear pending wallet melt record:",
+              clearError
             );
           }
           setIsPaid(true);
@@ -1560,9 +1748,8 @@ export default function ClaimButton({
               </ModalHeader>
               <ModalBody className="text-light-text dark:text-dark-text flex flex-col overflow-hidden">
                 <div className="flex items-center justify-center">
-                  You are attempting to redeem a token that has already been
-                  redeemed, is too small/large, or for which there were no
-                  payment routes found.
+                  {redemptionFailureMessage ??
+                    "You are attempting to redeem a token that has already been redeemed, is too small/large, or for which there were no payment routes found."}
                 </div>
               </ModalBody>
             </ModalContent>

@@ -34,13 +34,27 @@ const MINT_READ_RETRY = {
 
 /** Failure with a stable, agent-facing title and the detail to show. */
 export class AgentWalletError extends Error {
+  readonly recoveryToken?: string;
+
   constructor(
     readonly title: string,
-    readonly details: string
+    readonly details: string,
+    recoveryToken?: string
   ) {
     super(details);
     this.name = "AgentWalletError";
+    if (recoveryToken !== undefined) {
+      this.recoveryToken = recoveryToken;
+    }
   }
+}
+
+function encodeRecoveryToken(mint: string, proofs: Proof[]): string {
+  return getEncodedToken({
+    mint,
+    proofs: normalizeProofAmounts(proofs),
+    memo: "Shopstr wallet recovery — redeem this token to claim the funds",
+  });
 }
 
 // Proofs as persisted: NIP-60 wants numeric amounts, but cashu-ts 4 serializes
@@ -333,7 +347,7 @@ async function reconcilePendingChange(
         proofs = proofs.filter((proof) => !entry.inputs.includes(proof.secret));
         const blinded =
           (quote as { change?: SerializedBlindedSignature[] }).change ?? [];
-        if (blinded.length > 0) {
+        if (blinded.length > 0 && entry.outputs.length > 0) {
           try {
             const changeProofs = wallet.createMeltChangeProofs(
               entry.outputs.map((output) => OutputData.deserialize(output)),
@@ -511,11 +525,7 @@ export async function receiveAgentCashuToken(
         amount: sumProofAmounts(fresh),
         mint,
         proofCount: fresh.length,
-        recoveryToken: getEncodedToken({
-          mint,
-          proofs: normalizeProofAmounts(fresh),
-          memo: "Shopstr wallet recovery — redeem this token to claim the funds",
-        }),
+        recoveryToken: encodeRecoveryToken(mint, fresh),
         warning: `Received ${sumProofAmounts(fresh)} sats at the mint, but saving them to the wallet failed (${errorMessage(error)}). The original token is already spent; redeem the recoveryToken to claim the funds.`,
       };
     }
@@ -557,9 +567,11 @@ export async function payInvoiceFromAgentWallet(
         .flatMap((event) => event.pendingChange ?? [])
         .flatMap((entry) => entry.inputs)
     );
-    const proofs = events
-      .flatMap((event) => event.proofs)
-      .filter((proof) => !quarantined.has(proof.secret));
+    const allProofs = events.flatMap((event) => event.proofs);
+    const proofs = allProofs.filter((proof) => !quarantined.has(proof.secret));
+    const quarantinedProofs = allProofs.filter((proof) =>
+      quarantined.has(proof.secret)
+    );
     if (proofs.length === 0) throw noProofs();
 
     const meltQuote = await withMintRetry(
@@ -611,15 +623,14 @@ export async function payInvoiceFromAgentWallet(
     // earlier unresolved melts ride along so staging this payment cannot
     // retire their recovery data.
     const carriedChange = events.flatMap((event) => event.pendingChange ?? []);
+    const keyset = wallet.keyChain.getKeyset();
     let changeOutputs: OutputData[] | undefined;
-    let thisChange: PendingChange | undefined;
     // Size the NUT-08 blanks from the ACTUAL excess the mint can turn into
     // change: send inputs minus the quote amount. wallet.send can add mint
     // input fees on top of the quoted fee reserve, so feeReserve alone can
     // under-size (or skip) the blanks.
     const excess = sumProofAmounts(swap.send) - amount;
     if (excess > 0) {
-      const keyset = wallet.keyChain.getKeyset();
       // Mirror the wallet's own NUT-08 preparation: ceil(log2(excess))
       // zero-amount blanks.
       const blankCount = Math.ceil(Math.log2(excess)) || 1;
@@ -628,21 +639,56 @@ export async function payInvoiceFromAgentWallet(
         keyset,
         Array(blankCount).fill(0)
       );
-      thisChange = {
-        quote: meltQuote.quote,
-        keysetId: keyset.id,
-        inputs: swap.send.map((proof) => proof.secret),
-        outputs: changeOutputs.map((output) => OutputData.serialize(output)),
-      };
     }
+    // Always record a PendingChange entry when swap.send is non-empty so even
+    // exact-excess melts (excess <= 0) stay quarantined and reconciled if the
+    // melt ends pending or unknown.
+    const thisChange: PendingChange | undefined =
+      swap.send.length > 0
+        ? {
+            quote: meltQuote.quote,
+            keysetId: keyset.id,
+            inputs: swap.send.map((proof) => proof.secret),
+            outputs: changeOutputs
+              ? changeOutputs.map((output) => OutputData.serialize(output))
+              : [],
+          }
+        : undefined;
 
-    const stagedId = await replaceProofEvents(
-      signer,
-      mint,
-      [...swap.keep, ...swap.send],
-      events.map((event) => event.id),
-      thisChange ? [...carriedChange, thisChange] : carriedChange
-    );
+    let stagedId: string | null;
+    try {
+      stagedId = await replaceProofEvents(
+        signer,
+        mint,
+        [...quarantinedProofs, ...swap.keep, ...swap.send],
+        events.map((event) => event.id),
+        thisChange ? [...carriedChange, thisChange] : carriedChange
+      );
+    } catch (error) {
+      // safeSwap already spent the pre-swap proofs at the mint and the old
+      // events were left untouched because replaceProofEvents writes the new
+      // event before deleting anything. Only return newly minted outputs whose
+      // secrets are not already stored in allProofs; untouched proofs (and
+      // exact-match offline selections) stay live in the wallet and would
+      // invalidate the whole recovery token if spent by a retry.
+      const existingSecrets = new Set(allProofs.map((proof) => proof.secret));
+      const swapOutputs = [...swap.keep, ...swap.send].filter(
+        (proof) => !existingSecrets.has(proof.secret)
+      );
+      if (swapOutputs.length > 0) {
+        const recoveryToken = encodeRecoveryToken(mint, swapOutputs);
+        console.error(
+          "[agent-cashu-wallet] swapped proofs could not be staged; returning them as a recovery token:",
+          error
+        );
+        throw new AgentWalletError(
+          "Cashu payment failed",
+          `Swapped ${sumProofAmounts(swapOutputs)} sats at the mint, did not pay the invoice, and saving the swapped proofs to the wallet failed (${errorMessage(error)}). The original proofs are already spent; redeem the recoveryToken via receive_cashu_tokens to recover your funds.`,
+          recoveryToken
+        );
+      }
+      throw error;
+    }
 
     const melt = await safeMeltProofs(wallet, meltQuote, swap.send, {
       changeOutputType: changeOutputs
@@ -674,7 +720,11 @@ export async function payInvoiceFromAgentWallet(
     // to the next payment.
     let changeProofs = melt.changeProofs;
     let retainedChange = carriedChange;
-    if (thisChange && changeProofs.length === 0) {
+    if (
+      thisChange &&
+      thisChange.outputs.length > 0 &&
+      changeProofs.length === 0
+    ) {
       const blinded =
         (
           melt.meltQuote as
@@ -698,7 +748,7 @@ export async function payInvoiceFromAgentWallet(
       eventId = await replaceProofEvents(
         signer,
         mint,
-        [...swap.keep, ...changeProofs],
+        [...quarantinedProofs, ...swap.keep, ...changeProofs],
         stagedId ? [stagedId] : [],
         // This melt's change is now in changeProofs; only entries from
         // earlier, still-unresolved melts carry forward.

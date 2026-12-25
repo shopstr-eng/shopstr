@@ -83,6 +83,14 @@ const nextConfig = {
             key: "X-Frame-Options",
             value: "SAMEORIGIN",
           },
+          // The app uses none of these, so no page or embedded frame may ask
+          // for them. Features the community embed asks for (accelerometer,
+          // gyroscope, autoplay) are left alone.
+          {
+            key: "Permissions-Policy",
+            value:
+              "camera=(), microphone=(), geolocation=(), usb=(), bluetooth=(), serial=(), hid=()",
+          },
         ],
       },
     ];
