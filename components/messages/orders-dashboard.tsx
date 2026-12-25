@@ -1652,9 +1652,11 @@ const OrdersDashboard = ({
     );
   }
 
-  if (sellerOnly && showPayouts) {
+  if (sellerOnly && showPayouts && userPubkey) {
     return (
       <SellerPayouts
+        key={userPubkey}
+        sellerPubkey={userPubkey}
         orders={orders.filter(
           (order) => order.isSale && order.sellerPubkey === userPubkey
         )}
