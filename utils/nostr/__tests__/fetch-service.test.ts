@@ -5822,10 +5822,11 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
         buyer
       );
       expect(editChatContext).toHaveBeenCalledTimes(1);
-      const [chats, isLoading] = editChatContext.mock.calls[0]!;
+      const [chats, isLoading, incomplete] = editChatContext.mock.calls[0]!;
       expect(isLoading).toBe(false);
       return {
         messages: chats.get(seller),
+        incomplete,
         profileSetFromChats,
         cacheEventsToDatabase,
       };
@@ -5842,9 +5843,14 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
           );
         }
 
-        const { messages, profileSetFromChats, cacheEventsToDatabase } =
-          await loadInbox(nostr, [{ ...cached, is_read: true }]);
+        const {
+          messages,
+          incomplete,
+          profileSetFromChats,
+          cacheEventsToDatabase,
+        } = await loadInbox(nostr, [{ ...cached, is_read: true }]);
 
+        expect(incomplete).toBe(true);
         expect(messages).toEqual([
           expect.objectContaining({
             content: "Order paid",

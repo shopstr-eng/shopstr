@@ -82,6 +82,7 @@ import { getOwnReviewScore } from "@/utils/parsers/product-reviews";
 import ReviewStars from "@/components/utility-components/review-stars";
 import ReviewFormModal from "./review-form-modal";
 import SellerPayouts from "./seller-payouts";
+import { linkedSellerCashuToken } from "@/utils/orders/seller-cashu-claims";
 import { createNip98AuthorizationHeader } from "@/utils/nostr/nip98-auth";
 import {
   MAX_ORDER_ID_LENGTH,
@@ -98,6 +99,7 @@ import {
 } from "@/utils/orders/order-status-rules";
 import {
   getHodlSellerPayout,
+  isCheckoutFeeChange,
   mergeReportedPayouts,
   type SellerPayout,
 } from "@/utils/orders/seller-payouts";
@@ -137,6 +139,7 @@ interface OrderData {
   amount: number;
   hasSellerPayout?: boolean;
   sellerPayout?: SellerPayout;
+  sellerCashuPaymentToken?: string;
   // Used to identify the latest message for status updates.
   timestamp: number;
   orderCreatedAt: number;
@@ -635,7 +638,7 @@ const OrdersDashboard = ({
             const isFeeChange =
               subject === "order-payment" &&
               paymentType === "ecash" &&
-              messageEvent.content.startsWith("Overpaid fee change:");
+              isCheckoutFeeChange(messageEvent.content);
             const hasSellerPayout =
               isSellerPayment &&
               !isFeeChange &&
@@ -649,12 +652,13 @@ const OrdersDashboard = ({
             const paymentMethod = resolveExplicitPaymentMethod(
               isFeeChange ? undefined : paymentType
             );
-            // Checkout uses a one-off sender. Match its buyer tag only for
-            // reported amounts, never for status changes or confirmation.
+            // Checkout uses a one-off sender. Match its buyer tag to link
+            // payment messages, never for status changes or confirmation.
             const reportedBuyer = tagsMap.get("b") ?? messageEvent.pubkey;
+            const matchesBuyer =
+              !participants || participants.buyerPubkey === reportedBuyer;
             const sellerPayout: SellerPayout | undefined =
-              hasSellerPayout &&
-              (!participants || participants.buyerPubkey === reportedBuyer)
+              hasSellerPayout && matchesBuyer
                 ? {
                     status: "reported",
                     amountSats: amount,
@@ -673,6 +677,13 @@ const OrdersDashboard = ({
               amount: hasAmount ? amount : productPrice * (quantity ?? 1),
               hasSellerPayout,
               sellerPayout,
+              sellerCashuPaymentToken:
+                isSale && matchesBuyer
+                  ? linkedSellerCashuToken(
+                      messageEvent,
+                      userPubkey ?? undefined
+                    )
+                  : undefined,
               timestamp: messageEvent.created_at,
               status,
               statusTrusted: trustedStatus !== null,
@@ -785,6 +796,8 @@ const OrdersDashboard = ({
             selectedBulkOption:
               order.selectedBulkOption || existing.selectedBulkOption,
             paymentToken: order.paymentToken || existing.paymentToken,
+            sellerCashuPaymentToken:
+              order.sellerCashuPaymentToken || existing.sellerCashuPaymentToken,
             hodlPaymentHash: order.hodlPaymentHash || existing.hodlPaymentHash,
             paymentMethod:
               order.paymentMethod !== "Not specified"
@@ -1652,14 +1665,17 @@ const OrdersDashboard = ({
     );
   }
 
-  if (sellerOnly && showPayouts) {
+  if (sellerOnly && showPayouts && userPubkey) {
     return (
       <SellerPayouts
+        key={userPubkey}
+        sellerPubkey={userPubkey}
         orders={orders.filter(
           (order) => order.isSale && order.sellerPubkey === userPubkey
         )}
         isLoading={hodlOrdersLoading || Boolean(chatsContext?.isLoading)}
         loadError={hodlOrdersError}
+        orderMessagesIncomplete={Boolean(chatsContext?.orderMessagesIncomplete)}
         onBack={() => setShowPayouts(false)}
       />
     );
@@ -2146,6 +2162,11 @@ const OrdersDashboard = ({
                             <ClaimButton
                               token={order.paymentToken}
                               orderId={order.orderId}
+                              recordSellerPayout={
+                                !!order.isSale &&
+                                order.paymentToken ===
+                                  order.sellerCashuPaymentToken
+                              }
                               buyerPubkey={order.buyerPubkey}
                               sellerPubkey={
                                 order.sellerPubkey ??
