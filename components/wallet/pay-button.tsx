@@ -50,6 +50,33 @@ const normalizeInvoice = (invoice: string) =>
     .replace(/^lightning:/i, "")
     .toLowerCase();
 
+const dedupeProofsBySecret = (proofs: Proof[]): Proof[] => {
+  const seen = new Set<string>();
+  return proofs.filter((proof) => {
+    const key = proof.secret || proof.C;
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
+const mergeWalletTokensAfterSpend = (
+  consumedProofs: Proof[],
+  nextProofs: Proof[]
+): Proof[] => {
+  const consumedSecrets = new Set(
+    consumedProofs
+      .map((proof) => proof.secret)
+      .filter((secret): secret is string => Boolean(secret))
+  );
+  const currentTokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
+  const preservedTokens = currentTokens.filter(
+    (proof) => !proof.secret || !consumedSecrets.has(proof.secret)
+  );
+  return dedupeProofsBySecret([...preservedTokens, ...nextProofs]);
+};
+
 const PayButton = () => {
   const [showPayModal, setShowPayModal] = useState(false);
   const [isPaid, setIsPaid] = useState(false);
@@ -64,8 +91,6 @@ const PayButton = () => {
 
   const { signer } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
-
-  const { mints, tokens, history } = getLocalStorageData();
 
   const { theme } = useTheme();
 
@@ -95,18 +120,27 @@ const PayButton = () => {
     const request = ++latestFeeRequest.current;
     setFeeReserveAmount("");
     const invoice = normalizeInvoice(input);
+    const { mints } = getLocalStorageData();
+    const activeMint = mints[0];
+    if (!activeMint) return;
     if (invoice && /^lnbc/.test(invoice)) {
-      const mint = new CashuMint(mints[0]!);
-      const wallet = new CashuWallet(mint);
-      await wallet.loadMint();
-      const meltQuote = await wallet?.createMeltQuoteBolt11(invoice);
-      if (request !== latestFeeRequest.current) return;
-      if (meltQuote) {
-        setFeeReserveAmount(
-          formatWithCommas(meltQuote.fee_reserve.toNumber(), "sats")
-        );
-      } else {
-        setFeeReserveAmount("");
+      try {
+        const mint = new CashuMint(activeMint);
+        const wallet = new CashuWallet(mint);
+        await wallet.loadMint();
+        const meltQuote = await wallet?.createMeltQuoteBolt11(invoice);
+        if (request !== latestFeeRequest.current) return;
+        if (meltQuote) {
+          setFeeReserveAmount(
+            formatWithCommas(meltQuote.fee_reserve.toNumber(), "sats")
+          );
+        } else {
+          setFeeReserveAmount("");
+        }
+      } catch {
+        if (request === latestFeeRequest.current) {
+          setFeeReserveAmount("");
+        }
       }
     }
   };
@@ -116,13 +150,18 @@ const PayButton = () => {
     setPaymentFailed(false);
     setIsRedeeming(true);
     try {
-      const mint = new CashuMint(mints[0]!);
+      const { mints, tokens: currentTokens } = getLocalStorageData();
+      const activeMint = mints[0];
+      if (!activeMint) {
+        throw new Error("No active Cashu mint configured.");
+      }
+      const mint = new CashuMint(activeMint);
       const wallet = new CashuWallet(mint);
       await wallet.loadMint();
       const mintKeySetIds = await wallet.keyChain.getKeysets();
-      const filteredProofs = tokens.filter((p: Proof) =>
+      const filteredProofs = (currentTokens as Proof[]).filter((p: Proof) =>
         mintKeySetIds.some((keyset: MintKeyset) => keyset.id === p.id)
-      ) as Proof[];
+      );
       const meltQuote = await wallet.createMeltQuoteBolt11(invoiceString);
       const meltQuoteTotal =
         meltQuote.amount.toNumber() + meltQuote.fee_reserve.toNumber();
@@ -142,12 +181,8 @@ const PayButton = () => {
       }
       const { keep, send } = swapOutcome;
       // Inputs for this mint are spent at the mint after a successful swap.
-      // Keep proofs for other mints/keysets; never leave the spent inputs in
-      // local storage after this point.
-      const proofsOutsideMint = tokens.filter(
-        (p: Proof) =>
-          !mintKeySetIds.some((keyset: MintKeyset) => keyset.id === p.id)
-      ) as Proof[];
+      // Subtract only the spent `filteredProofs` by secret when merging
+      // outputs so concurrent proofs added on the same mint are preserved.
       const deletedEventIds = [
         ...new Set([
           ...walletContext.proofEvents
@@ -180,12 +215,15 @@ const PayButton = () => {
         // Mint never accepted the melt; swap outputs are still unspent.
         // Persist keep+send over the spent inputs so a later prune cannot
         // wipe the wallet down to empty (#700).
-        const restoredProofs = [...proofsOutsideMint, ...keep, ...send];
+        const restoredProofs = mergeWalletTokensAfterSpend(filteredProofs, [
+          ...keep,
+          ...send,
+        ]);
         storage.setJson(STORAGE_KEYS.TOKENS, restoredProofs);
         await publishProofEvent(
           nostr!,
           signer!,
-          mints[0]!,
+          activeMint,
           [...keep, ...send],
           "in",
           sumProofAmounts([...keep, ...send]).toString(),
@@ -202,14 +240,13 @@ const PayButton = () => {
         // Keep change is spendable; quarantine `send` until the quote
         // resolves. Persist the quarantined proofs before recording the
         // pending melt so a storage failure cannot lose the proof of funds.
-        storage.setJson(STORAGE_KEYS.TOKENS, [
-          ...proofsOutsideMint,
-          ...keep,
-          ...send,
-        ]);
+        storage.setJson(
+          STORAGE_KEYS.TOKENS,
+          mergeWalletTokensAfterSpend(filteredProofs, [...keep, ...send])
+        );
         recordPendingWalletMelt({
           meltQuoteId: meltOutcome.meltQuote.quote,
-          mintUrl: mints[0]!,
+          mintUrl: activeMint,
           invoice: invoiceString,
           ownerPubkey,
           status: meltOutcome.status,
@@ -219,12 +256,15 @@ const PayButton = () => {
         });
         // Once the pending melt record is durable, remove quarantined proofs
         // from the spendable token set while retaining them in the record.
-        storage.setJson(STORAGE_KEYS.TOKENS, [...proofsOutsideMint, ...keep]);
+        storage.setJson(
+          STORAGE_KEYS.TOKENS,
+          mergeWalletTokensAfterSpend([...filteredProofs, ...send], keep)
+        );
         if (keep.length > 0) {
           await publishProofEvent(
             nostr!,
             signer!,
-            mints[0]!,
+            activeMint,
             keep,
             "in",
             sumProofAmounts(keep).toString(),
@@ -238,31 +278,26 @@ const PayButton = () => {
         Array.isArray(changeProofs) && changeProofs.length > 0
           ? sumProofAmounts(changeProofs)
           : 0;
-      const remainingProofs = tokens.filter(
-        (p: Proof) =>
-          !mintKeySetIds?.some((keysetId: MintKeyset) => keysetId.id === p.id)
-      ) as Proof[];
-      let proofArray;
-      if (changeAmount >= 1 && changeProofs) {
-        proofArray = [...remainingProofs, ...changeProofs];
-      } else {
-        proofArray = [...remainingProofs];
-      }
+      const proofArray = mergeWalletTokensAfterSpend(
+        filteredProofs,
+        changeAmount >= 1 && changeProofs ? changeProofs : []
+      );
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
       const filteredTokenAmount = sumProofAmounts(filteredProofs);
       const transactionAmount = filteredTokenAmount - changeAmount;
+      const { history: currentHistory } = getLocalStorageData();
       storage.setJson(STORAGE_KEYS.HISTORY, [
         {
           type: TRANSACTION_TYPES.LIGHTNING_PAY,
           amount: transactionAmount,
           date: Math.floor(Date.now() / 1000),
         },
-        ...history,
+        ...currentHistory,
       ]);
       await publishProofEvent(
         nostr!,
         signer!,
-        mints[0]!,
+        activeMint,
         changeProofs && changeProofs.length >= 1 ? changeProofs : [],
         "out",
         transactionAmount.toString(),
