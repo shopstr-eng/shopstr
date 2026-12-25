@@ -575,7 +575,13 @@ async function handleCreateOrder(
       typeof shopProfile.paymentMethodDiscounts === "object"
     ) {
       const methodDiscount = shopProfile.paymentMethodDiscounts["bitcoin"];
-      if (typeof methodDiscount === "number" && methodDiscount > 0) {
+      // Above 100 the subtotal would go negative; such a value can only come
+      // from a profile published outside set_shop_profile, so ignore it.
+      if (
+        typeof methodDiscount === "number" &&
+        methodDiscount > 0 &&
+        methodDiscount <= 100
+      ) {
         subtotal = subtotal * (1 - methodDiscount / 100);
       }
     }
