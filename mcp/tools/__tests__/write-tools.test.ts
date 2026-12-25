@@ -4635,6 +4635,28 @@ describe("registerWriteTools — (Cashu payments)", () => {
       expect(textPayload(result)).toMatchObject({ error: title, details });
     });
 
+    it("exposes recoveryToken in the error payload when staging swapped proofs fails", async () => {
+      jest
+        .mocked(payInvoiceFromAgentWallet)
+        .mockRejectedValueOnce(
+          new AgentWalletError(
+            "Cashu payment failed",
+            "Swapped 1070 sats at the mint, did not pay the invoice",
+            "cashuBrecoverytoken"
+          )
+        );
+      const tool = getCallback();
+
+      const result = await tool({ invoice: "lnbc1invoice" });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result)).toMatchObject({
+        error: "Cashu payment failed",
+        details: "Swapped 1070 sats at the mint, did not pay the invoice",
+        recoveryToken: "cashuBrecoverytoken",
+      });
+    });
+
     it("returns errorResponse for unexpected failures", async () => {
       jest
         .mocked(payInvoiceFromAgentWallet)

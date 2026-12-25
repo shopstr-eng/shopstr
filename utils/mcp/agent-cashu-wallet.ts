@@ -34,13 +34,27 @@ const MINT_READ_RETRY = {
 
 /** Failure with a stable, agent-facing title and the detail to show. */
 export class AgentWalletError extends Error {
+  readonly recoveryToken?: string;
+
   constructor(
     readonly title: string,
-    readonly details: string
+    readonly details: string,
+    recoveryToken?: string
   ) {
     super(details);
     this.name = "AgentWalletError";
+    if (recoveryToken !== undefined) {
+      this.recoveryToken = recoveryToken;
+    }
   }
+}
+
+function encodeRecoveryToken(mint: string, proofs: Proof[]): string {
+  return getEncodedToken({
+    mint,
+    proofs: normalizeProofAmounts(proofs),
+    memo: "Shopstr wallet recovery — redeem this token to claim the funds",
+  });
 }
 
 // Proofs as persisted: NIP-60 wants numeric amounts, but cashu-ts 4 serializes
@@ -511,11 +525,7 @@ export async function receiveAgentCashuToken(
         amount: sumProofAmounts(fresh),
         mint,
         proofCount: fresh.length,
-        recoveryToken: getEncodedToken({
-          mint,
-          proofs: normalizeProofAmounts(fresh),
-          memo: "Shopstr wallet recovery — redeem this token to claim the funds",
-        }),
+        recoveryToken: encodeRecoveryToken(mint, fresh),
         warning: `Received ${sumProofAmounts(fresh)} sats at the mint, but saving them to the wallet failed (${errorMessage(error)}). The original token is already spent; redeem the recoveryToken to claim the funds.`,
       };
     }
@@ -645,13 +655,40 @@ export async function payInvoiceFromAgentWallet(
           }
         : undefined;
 
-    const stagedId = await replaceProofEvents(
-      signer,
-      mint,
-      [...quarantinedProofs, ...swap.keep, ...swap.send],
-      events.map((event) => event.id),
-      thisChange ? [...carriedChange, thisChange] : carriedChange
-    );
+    let stagedId: string | null;
+    try {
+      stagedId = await replaceProofEvents(
+        signer,
+        mint,
+        [...quarantinedProofs, ...swap.keep, ...swap.send],
+        events.map((event) => event.id),
+        thisChange ? [...carriedChange, thisChange] : carriedChange
+      );
+    } catch (error) {
+      // safeSwap already spent the pre-swap proofs at the mint and the old
+      // events were left untouched because replaceProofEvents writes the new
+      // event before deleting anything. Only return newly minted outputs whose
+      // secrets are not already stored in allProofs; untouched proofs (and
+      // exact-match offline selections) stay live in the wallet and would
+      // invalidate the whole recovery token if spent by a retry.
+      const existingSecrets = new Set(allProofs.map((proof) => proof.secret));
+      const swapOutputs = [...swap.keep, ...swap.send].filter(
+        (proof) => !existingSecrets.has(proof.secret)
+      );
+      if (swapOutputs.length > 0) {
+        const recoveryToken = encodeRecoveryToken(mint, swapOutputs);
+        console.error(
+          "[agent-cashu-wallet] swapped proofs could not be staged; returning them as a recovery token:",
+          error
+        );
+        throw new AgentWalletError(
+          "Cashu payment failed",
+          `Swapped ${sumProofAmounts(swapOutputs)} sats at the mint, did not pay the invoice, and saving the swapped proofs to the wallet failed (${errorMessage(error)}). The original proofs are already spent; redeem the recoveryToken via receive_cashu_tokens to recover your funds.`,
+          recoveryToken
+        );
+      }
+      throw error;
+    }
 
     const melt = await safeMeltProofs(wallet, meltQuote, swap.send, {
       changeOutputType: changeOutputs
