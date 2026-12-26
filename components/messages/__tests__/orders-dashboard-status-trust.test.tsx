@@ -44,10 +44,12 @@ jest.mock("@/utils/nostr/nip98-auth", () => ({
 }));
 
 const publishReviewEventMock = jest.fn();
+const deleteEventMock = jest.fn();
 
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   ...jest.requireActual("@/utils/nostr/nostr-helper-functions"),
   publishReviewEvent: (...args: unknown[]) => publishReviewEventMock(...args),
+  deleteEvent: (...args: unknown[]) => deleteEventMock(...args),
 }));
 
 jest.mock("@/utils/nostr/key-utilities", () => ({
@@ -76,11 +78,20 @@ jest.mock(
     ({
       productData,
       showModal,
+      handleDelete,
     }: {
-      productData: { title: string };
+      productData: { id: string; title: string };
       showModal: boolean;
+      handleDelete: (productId: string) => void;
     }) =>
-      showModal ? <div role="dialog">{productData.title}</div> : null
+      showModal ? (
+        <div role="dialog">
+          {productData.title}
+          <button onClick={() => handleDelete(productData.id)}>
+            Delete Listing
+          </button>
+        </div>
+      ) : null
 );
 jest.mock(
   "@/components/utility-components/address-change-modal",
@@ -156,6 +167,7 @@ function renderDashboard(
     signer = { getPubKey: async () => viewer, sign: jest.fn() },
     nostr = {},
     addNewlyCreatedMessageEvent = jest.fn(),
+    removeDeletedProductEvent = jest.fn(),
   }: {
     productReviewsData?: Map<string, Map<string, Map<string, string[][]>>>;
     productEvents?: NostrEvent[];
@@ -163,6 +175,7 @@ function renderDashboard(
     signer?: Partial<NostrSigner>;
     nostr?: Partial<NostrManager>;
     addNewlyCreatedMessageEvent?: jest.Mock;
+    removeDeletedProductEvent?: jest.Mock;
   } = {}
 ) {
   const chatsMap = new Map<string, NostrMessageEvent[]>([["chat", messages]]);
@@ -188,7 +201,9 @@ function renderDashboard(
             } as any
           }
         >
-          <ProductContext.Provider value={{ productEvents } as any}>
+          <ProductContext.Provider
+            value={{ productEvents, removeDeletedProductEvent } as any}
+          >
             <ChatsContext.Provider
               value={
                 {
@@ -293,6 +308,44 @@ describe("OrdersDashboard listing previews", () => {
     expect(
       screen.queryByRole("button", { name: /Coffee|Unknown Product/ })
     ).not.toBeInTheDocument();
+  });
+
+  async function deleteCoffee() {
+    const coffee = listing("coffee", "Coffee", 1);
+    const removeDeletedProductEvent = jest.fn();
+    renderDashboard(
+      BOB,
+      [orderMessage(ALICE, { productAddress: `30402:${BOB}:coffee` })],
+      { productEvents: [coffee], sellerOnly: true, removeDeletedProductEvent }
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Coffee x 1" })
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Delete Listing" })
+    );
+    expect(deleteEventMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      [coffee.id],
+      30402,
+      [`30402:${BOB}:coffee`]
+    );
+    return { coffee, removeDeletedProductEvent };
+  }
+
+  it("deletes a listing by event id and address", async () => {
+    deleteEventMock.mockResolvedValueOnce(undefined);
+    const { coffee, removeDeletedProductEvent } = await deleteCoffee();
+    expect(removeDeletedProductEvent).toHaveBeenCalledWith(coffee.id);
+  });
+
+  it("keeps the listing when the deletion fails", async () => {
+    const consoleError = jest.spyOn(console, "error").mockImplementation();
+    deleteEventMock.mockRejectedValueOnce(new Error("No relay accepted"));
+    const { removeDeletedProductEvent } = await deleteCoffee();
+    expect(removeDeletedProductEvent).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 });
 
