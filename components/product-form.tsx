@@ -67,6 +67,26 @@ function getOptionNames(options: unknown): string[] {
   return names.map((name) => name.trim()).filter(Boolean);
 }
 
+// Tags the form may leave out. An edit must not bring the old ones back.
+const OPTIONAL_FORM_TAGS = [
+  "visibility",
+  "quantity",
+  "size",
+  "volume",
+  "weight",
+  "bulk",
+  "condition",
+  "status",
+  "required",
+  // Also fills the form's "Required" field, and is saved as "required".
+  "required_customer_info",
+  "restrictions",
+  "valid_until",
+  "pickup_location",
+  // Added by PostListing.
+  "published_at",
+];
+
 // One bulk tier: [units in the bundle, total price for the bundle].
 type BulkTier = [number, number];
 
@@ -261,10 +281,10 @@ export default function ProductForm({
       tags.push(["image", image]);
     });
 
-    (data["Category"] as string).split(",").forEach((category) => {
-      tags.push(["t", category]);
-    });
-    tags.push(["t", "shopstr"]);
+    // An edited listing already has "shopstr" among its categories.
+    new Set([...(data["Category"] as string).split(","), "shopstr"]).forEach(
+      (category) => tags.push(["t", category])
+    );
 
     if (quantity !== undefined) {
       tags.push(["quantity", String(quantity)]);
@@ -346,6 +366,27 @@ export default function ProductForm({
 
     const isListingRevision =
       oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
+    // Other clients and the MCP server write tags the form does not know, such
+    // as a content warning. The new event replaces the old one, so keep them.
+    if (isListingRevision && oldValues.rawEvent) {
+      const replaced = new Set([
+        ...tags.map(([name]) => name),
+        ...OPTIONAL_FORM_TAGS,
+      ]);
+      // These repeat a form field, so they are out of date once it changes.
+      const oldExpiration = oldValues.expiration
+        ? formatUnixTimestampAsDateTimeLocalValue(oldValues.expiration)
+        : "";
+      if (quantity !== oldValues.quantity) replaced.add("stock");
+      if (data["Location"] !== oldValues.location) replaced.add("g");
+      if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
+      tags.push(
+        ...(oldValues.rawEvent.tags as ProductFormValues).filter(
+          ([name]) => !replaced.has(name)
+        )
+      );
+    }
+
     const newListing = await PostListing(
       tags,
       signer!,
