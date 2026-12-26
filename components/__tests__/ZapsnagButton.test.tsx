@@ -846,7 +846,6 @@ describe("ZapsnagButton Component", () => {
       fireEvent.click(screen.getByText("Confirm & Zap"));
     });
 
-    expect(giftWrapHelpers.constructGiftWrappedEvent).not.toHaveBeenCalled();
     expect(giftWrapHelpers.sendGiftWrappedMessageEvent).not.toHaveBeenCalled();
     expect(zapValidator.validateZapReceipt).not.toHaveBeenCalled();
     expect(localStorage.setItem).not.toHaveBeenCalled();
@@ -892,11 +891,105 @@ describe("ZapsnagButton Component", () => {
       fireEvent.click(screen.getByText("Confirm & Zap"));
     });
 
-    expect(giftWrapHelpers.constructGiftWrappedEvent).not.toHaveBeenCalled();
     expect(giftWrapHelpers.sendGiftWrappedMessageEvent).not.toHaveBeenCalled();
     expect(zapValidator.validateZapReceipt).not.toHaveBeenCalled();
     expect(window.alert).toHaveBeenCalledWith(
       "Order failed: Payment was not confirmed (missing preimage). Please try again."
+    );
+  });
+
+  test("aborts before calling ln.zap when constructMessageSeal rejects", async () => {
+    const zapMock = jest.fn().mockResolvedValue({ preimage: "test-preimage" });
+    (LightningAddress as unknown as jest.Mock).mockImplementationOnce(() => ({
+      nostrPubkey: LNURL_NOSTR_PUBKEY,
+      fetch: jest.fn().mockResolvedValue(true),
+      zap: zapMock,
+    }));
+
+    (giftWrapHelpers.constructMessageSeal as jest.Mock).mockRejectedValueOnce(
+      new Error("Signer timed out")
+    );
+
+    mockNostrManager.fetch.mockResolvedValueOnce([
+      {
+        created_at: 100,
+        content: JSON.stringify({ lud16: "seller@alby.com" }),
+      },
+    ]);
+
+    renderComponent();
+    fireEvent.click(screen.getByText(/Zap to Buy/i));
+
+    fireEvent.change(screen.getByLabelText("Full Name"), {
+      target: { value: "Buyer" },
+    });
+    fireEvent.change(screen.getByLabelText("Street Address"), {
+      target: { value: "Road" },
+    });
+    fireEvent.change(screen.getByLabelText("City"), {
+      target: { value: "Town" },
+    });
+    fireEvent.change(screen.getByLabelText("Postal / Zip Code"), {
+      target: { value: "123" },
+    });
+    fireEvent.change(screen.getByLabelText("Country"), {
+      target: { value: "US" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Confirm & Zap"));
+    });
+
+    expect(zapMock).not.toHaveBeenCalled();
+    expect(giftWrapHelpers.sendGiftWrappedMessageEvent).not.toHaveBeenCalled();
+    expect(localStorage.setItem).not.toHaveBeenCalled();
+    expect(window.alert).toHaveBeenCalledWith("Order failed: Signer timed out");
+  });
+
+  test("tells buyer payment went through with order id when sendGiftWrappedMessageEvent rejects", async () => {
+    (
+      giftWrapHelpers.sendGiftWrappedMessageEvent as jest.Mock
+    ).mockRejectedValueOnce(new Error("No relay accepted event"));
+
+    mockNostrManager.fetch.mockResolvedValueOnce([
+      {
+        created_at: 100,
+        content: JSON.stringify({ lud16: "seller@alby.com" }),
+      },
+    ]);
+
+    renderComponent();
+    fireEvent.click(screen.getByText(/Zap to Buy/i));
+
+    fireEvent.change(screen.getByLabelText("Full Name"), {
+      target: { value: "Buyer" },
+    });
+    fireEvent.change(screen.getByLabelText("Street Address"), {
+      target: { value: "Road" },
+    });
+    fireEvent.change(screen.getByLabelText("City"), {
+      target: { value: "Town" },
+    });
+    fireEvent.change(screen.getByLabelText("Postal / Zip Code"), {
+      target: { value: "123" },
+    });
+    fireEvent.change(screen.getByLabelText("Country"), {
+      target: { value: "US" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Confirm & Zap"));
+    });
+
+    expect(localStorage.setItem).toHaveBeenCalledWith(
+      "shopstr_shipping_info",
+      expect.any(String)
+    );
+    expect(window.alert).toHaveBeenCalledWith(
+      expect.stringContaining("Payment went through (Order #1234-order-id)")
+    );
+    expect(window.alert).not.toHaveBeenCalledWith(
+      expect.stringContaining("Order failed:")
     );
   });
 });

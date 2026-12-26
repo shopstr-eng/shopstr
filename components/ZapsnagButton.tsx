@@ -255,39 +255,13 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
         );
       }
 
-      const orderId = crypto.randomUUID();
-
-      setStatus("Paying via Lightning...");
-
-      const userRelays = getStoredRelays();
-      const targetRelays =
-        userRelays.length > 0
-          ? userRelays
-          : ["wss://relay.damus.io", "wss://nos.lol"];
-
-      const zapArgs = {
-        satoshi: productPrice,
-        comment: `Order #${orderId}`,
-        e: product.id,
-        relays: targetRelays,
-      };
-
-      const startTime = Math.floor(Date.now() / 1000);
-      const response = await ln.zap(zapArgs);
-
-      if (!response?.preimage) {
-        throw new Error(
-          "Payment was not confirmed (missing preimage). Please try again."
-        );
-      }
-
-      storage.setJson(STORAGE_KEYS.SHIPPING_INFO, shippingInfo);
-
-      setStatus("Sending encrypted order details...");
+      setStatus("Encrypting shipping info...");
       const ephemeralPrivBytes = generateSecretKey();
       const ephemeralPubHex = getPublicKey(ephemeralPrivBytes);
 
-      // Only register order participants and send shipping PII after payment succeeds.
+      const orderId = crypto.randomUUID();
+      // Build and sign the order event before payment so signer/encryption
+      // failures happen before any sats leave the buyer's wallet.
       await registerOrderParticipantsOnServer(signer, orderId, product);
       const shippingMessage = JSON.stringify({
         type: "zapsnag_order",
@@ -321,7 +295,42 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
         product.pubkey
       );
 
-      await sendGiftWrappedMessageEvent(nostrManager!, finalEvent, signer);
+      setStatus("Paying via Lightning...");
+
+      const userRelays = getStoredRelays();
+      const targetRelays =
+        userRelays.length > 0
+          ? userRelays
+          : ["wss://relay.damus.io", "wss://nos.lol"];
+
+      const zapArgs = {
+        satoshi: productPrice,
+        comment: `Order #${orderId}`,
+        e: product.id,
+        relays: targetRelays,
+      };
+
+      const startTime = Math.floor(Date.now() / 1000);
+      const response = await ln.zap(zapArgs);
+
+      if (!response?.preimage) {
+        throw new Error(
+          "Payment was not confirmed (missing preimage). Please try again."
+        );
+      }
+
+      storage.setJson(STORAGE_KEYS.SHIPPING_INFO, shippingInfo);
+
+      setStatus("Sending order details...");
+      try {
+        await sendGiftWrappedMessageEvent(nostrManager!, finalEvent, signer);
+      } catch (dmError: any) {
+        console.error("Failed to send order DM after payment:", dmError);
+        alert(
+          `Payment went through (Order #${orderId}), but sending your order details failed: ${dmError?.message || "relay error"}. Please contact the seller with this Order ID instead of paying again.`
+        );
+        return;
+      }
 
       setStatus("Verifying receipt...");
       const receiptResult = await validateZapReceipt(nostrManager, {
