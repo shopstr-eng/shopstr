@@ -23,7 +23,8 @@ export function getListingSlug(
   allProducts: ListingSlugCandidate[]
 ): string {
   const baseSlug = titleToSlug(product.title);
-  if (!baseSlug) {
+  // Browsers normalize standalone dot segments before routing the request.
+  if (!baseSlug || baseSlug === "." || baseSlug === "..") {
     return product.id;
   }
 

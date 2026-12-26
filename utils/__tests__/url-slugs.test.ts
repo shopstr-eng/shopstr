@@ -45,6 +45,16 @@ describe("titleToSlug", () => {
 });
 
 describe("getListingSlug", () => {
+  it.each([".", "..", " .? "])(
+    "uses the listing ID when title %j would collapse in a browser URL",
+    (title) => {
+      const product = { id: "prod-a", title, pubkey: PUBKEY_A };
+      const slug = getListingSlug(product, [product]);
+      const url = new URL(`/listing/${slug}`, "https://example.test");
+      expect(url.pathname).toBe("/listing/prod-a");
+    }
+  );
+
   it("returns baseSlug when the product is the only one with that title", () => {
     const product: ListingSlugCandidate = {
       id: "prod-a",
