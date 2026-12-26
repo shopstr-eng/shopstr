@@ -8,7 +8,35 @@ export { calculateTotalCost };
 const compactPriceFormatter = new Intl.NumberFormat("en-GB", {
   notation: "compact",
   compactDisplay: "short",
+  maximumFractionDigits: 2,
 });
+
+const exactPriceFormatter = new Intl.NumberFormat("en-GB", {
+  maximumFractionDigits: 8,
+});
+
+// Compact notation rounds to two significant digits (19.99 became "20", 1,049
+// became "1k"), so a card showed a different price from the one charged. Use
+// it only when no digit is lost ("11.7k", "50k", "1.23m"); otherwise show the
+// full number.
+export function formatCardAmount(amount: number): string {
+  const size = Math.abs(amount);
+  const unit =
+    size >= 1e12
+      ? 1e12
+      : size >= 1e9
+        ? 1e9
+        : size >= 1e6
+          ? 1e6
+          : size >= 1e3
+            ? 1e3
+            : 0;
+  // Two decimals of the unit are kept: 11,710 is "11.71k", 1,049 is not.
+  if (unit && amount % (unit / 100) === 0) {
+    return compactPriceFormatter.format(amount);
+  }
+  return exactPriceFormatter.format(amount);
+}
 
 export default function CompactPriceDisplay({
   monetaryInfo,
@@ -19,7 +47,7 @@ export default function CompactPriceDisplay({
 
   const getShippingLabel = () => {
     if (shippingType === "Added Cost")
-      return `+ ${compactPriceFormatter.format(Number(shippingCost))} ${currency} Shipping`;
+      return `+ ${formatCardAmount(Number(shippingCost))} ${currency} Shipping`;
     else if (shippingType === "Free") return "- Free Shipping";
     else if (shippingType === "Pickup") return "- Pickup Only";
     else if (shippingType == "Free/Pickup") return "- Free / Pickup";
@@ -29,7 +57,7 @@ export default function CompactPriceDisplay({
   return (
     <div className="inline-block h-[30px] max-w-[70%] overflow-hidden rounded-md bg-black px-3 text-ellipsis whitespace-nowrap text-cyan-50 opacity-50">
       <span className="font-semibold">
-        {compactPriceFormatter.format(Number(price))} {currency}{" "}
+        {formatCardAmount(Number(price))} {currency}{" "}
         {monetaryInfo.shippingType ? getShippingLabel() : ""}{" "}
       </span>
     </div>

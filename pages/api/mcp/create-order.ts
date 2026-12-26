@@ -41,9 +41,13 @@ import {
   resolveLatestListing,
 } from "@/utils/payments/listing-resolution";
 import {
+  getMissingListingSelection,
+  getStockUnits,
   PricingValidationError,
   requireAvailableListing,
+  requiresShippingAddress,
 } from "@/utils/payments/listing-pricing";
+import { hasValidShippingPostcode } from "@/utils/payments/shipping-postcode";
 import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
@@ -60,6 +64,7 @@ type IdempotencyContext = {
   apiKeyId: number;
   key: string;
   requestHash: string;
+  leaseUntil: string;
   released: boolean;
   sideEffectsStarted: boolean;
 };
@@ -78,6 +83,25 @@ function generateOrderId(): string {
 }
 
 type PaymentMethod = "lightning" | "cashu";
+
+function hasShippingAddress(address: CreateOrderInput["shippingAddress"]) {
+  if (!address) return false;
+  const {
+    name,
+    address: street,
+    city,
+    stateProvince,
+    country,
+    postalCode,
+  } = address;
+  return (
+    [name, street, city, stateProvince, country].every(
+      (value) => typeof value === "string" && value.trim() !== ""
+    ) &&
+    (postalCode === undefined || typeof postalCode === "string") &&
+    hasValidShippingPostcode(country, postalCode)
+  );
+}
 
 // A seller's settings are split across two events: the user profile (kind 0)
 // holds `p2pk`, the shop profile (kind 30019) holds `paymentMethodDiscounts`.
@@ -190,6 +214,7 @@ export default async function handler(
           apiKeyId: apiKey.id,
           key: idempotencyKey,
           requestHash,
+          leaseUntil: reservation.leaseUntil,
           released: false,
           sideEffectsStarted: false,
         };
@@ -210,7 +235,8 @@ export default async function handler(
                   idempotencyKey,
                   requestHash,
                   res.statusCode,
-                  body
+                  body,
+                  idempotencyContext.leaseUntil
                 );
               } catch (error) {
                 // The order path may already have created an invoice or spent a
@@ -293,7 +319,8 @@ async function markIdempotencySideEffect(
     context.apiKeyId,
     context.key,
     context.requestHash,
-    orderId
+    orderId,
+    context.leaseUntil
   );
   context.sideEffectsStarted = true;
 }
@@ -306,7 +333,8 @@ async function releaseIdempotencyAfterEarlyFailure(
     await releaseMcpIdempotencyKey(
       context.apiKeyId,
       context.key,
-      context.requestHash
+      context.requestHash,
+      context.leaseUntil
     );
   } catch (error) {
     console.error(
@@ -370,6 +398,14 @@ async function handleCreateOrder(
     // its latest revision.
     const product = await resolveLatestListing(productId);
 
+    // A seller buying from themselves would hold both roles, which the status
+    // rules cannot tell apart.
+    if (product.pubkey === buyerPubkey) {
+      return res
+        .status(400)
+        .json({ error: "Buyer and seller must be different" });
+    }
+
     // Same rule as the web checkout: no sold, expired or out-of-stock listings.
     try {
       requireAvailableListing(product);
@@ -380,7 +416,38 @@ async function handleCreateOrder(
       throw error;
     }
 
+    const missingSelection = getMissingListingSelection(product, {
+      selectedSize,
+      selectedVolume,
+      selectedWeight,
+    });
+    if (missingSelection) {
+      return res.status(400).json({
+        error: missingSelection.message,
+        field: missingSelection.field,
+        availableOptions: missingSelection.availableOptions,
+      });
+    }
+
+    if (
+      requiresShippingAddress(product) &&
+      !hasShippingAddress(shippingAddress)
+    ) {
+      return res.status(400).json({
+        error: "Shipping address is required",
+        field: "shippingAddress",
+      });
+    }
+
     const selectedSpecs: Record<string, any> = {};
+    // With a bulk tier the quantity counts bundles, so stock is compared
+    // with the units those bundles hold. An unknown tier is rejected below.
+    const stockUnits = getStockUnits(
+      quantity,
+      selectedBulkUnits && product.bulkPrices?.has(selectedBulkUnits)
+        ? selectedBulkUnits
+        : undefined
+    );
 
     if (selectedSize) {
       if (!product.sizes || !product.sizes.includes(selectedSize)) {
@@ -390,19 +457,22 @@ async function handleCreateOrder(
         });
       }
       const sizeStock = product.sizeQuantities?.get(selectedSize);
-      if (sizeStock !== undefined && sizeStock < quantity) {
+      if (sizeStock !== undefined && sizeStock < stockUnits) {
         return res.status(400).json({
           error: `Insufficient stock for size "${selectedSize}"`,
           available: sizeStock,
-          requested: quantity,
+          requested: stockUnits,
         });
       }
       selectedSpecs.size = selectedSize;
-    } else if (product.quantity !== undefined && product.quantity < quantity) {
+    } else if (
+      product.quantity !== undefined &&
+      product.quantity < stockUnits
+    ) {
       return res.status(400).json({
         error: "Insufficient stock",
         available: product.quantity,
-        requested: quantity,
+        requested: stockUnits,
       });
     }
 

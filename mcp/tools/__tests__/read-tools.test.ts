@@ -305,6 +305,18 @@ describe("registerReadTools — harness sanity", () => {
   });
 });
 
+describe.each(["search_products", "list_companies"])("%s limit", (name) => {
+  it("accepts only positive integers when a limit is supplied", () => {
+    registerToolsForTest();
+    const limit = readToolRegistry.get(name)!.options.inputSchema.limit;
+    expect(limit.safeParse(undefined).success).toBe(true);
+    expect(limit.safeParse(1).success).toBe(true);
+    for (const invalid of [0, -1, 1.5]) {
+      expect(limit.safeParse(invalid).success).toBe(false);
+    }
+  });
+});
+
 describe("search_products", () => {
   function getCallback() {
     return getTool(registerToolsForTest(), "search_products");

@@ -82,10 +82,20 @@ function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
   const [note, setNote] = useState("");
   if (stock === undefined) return null;
 
-  const max = Math.floor(stock);
+  // With a bundle selected, the quantity counts bundles and each one takes
+  // its units from the stock.
+  const bundleUnits =
+    product.selectedBulkOption && product.selectedBulkOption > 1
+      ? product.selectedBulkOption
+      : 1;
+  const max = Math.floor(stock / bundleUnits);
   if (max < 1) {
     return <p className="mt-2 text-sm text-red-500">Out of stock</p>;
   }
+  const inStock =
+    bundleUnits > 1
+      ? `${max} ${max === 1 ? "bundle" : "bundles"} in stock`
+      : `${max} in stock`;
 
   const changeQuantity = (next: number) => {
     setNote("");
@@ -101,7 +111,7 @@ function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
       setNote("Quantity set to 1");
       onChange(1);
     } else if (quantity > max) {
-      setNote(`Only ${max} in stock, quantity set to ${max}`);
+      setNote(`Only ${inStock}, quantity set to ${max}`);
       onChange(max);
     } else {
       if (quantity !== typed) setNote(`Quantity set to ${quantity}`);
@@ -112,7 +122,7 @@ function QuantitySelector({ product, value, onChange }: QuantitySelectorProps) {
 
   return (
     <div className="mt-2">
-      <p className="mb-2 text-sm text-green-600">{max} in stock</p>
+      <p className="mb-2 text-sm text-green-600">{inStock}</p>
       <div className="mt-2 flex items-center space-x-2 rounded-full px-2 py-1">
         <button
           aria-label="Decrease quantity"
@@ -532,17 +542,25 @@ export default function Component() {
     setShippingTypes(shippingTypeMap);
   }, [products]);
 
-  const toggleCheckout = () => {
-    setIsBeingPaid(!isBeingPaid);
-  };
-
-  const saveCart = (fullCart: ProductData[]) => {
-    storage.setJson(STORAGE_KEYS.CART, fullCart);
+  const updateVisibleCart = (fullCart: ProductData[]) => {
     const visibleCart = sfSellerPubkey
       ? fullCart.filter((product) => product.pubkey === sfSellerPubkey)
       : fullCart;
     setProducts(visibleCart);
     setExcludedItemCount(fullCart.length - visibleCart.length);
+  };
+
+  const toggleCheckout = () => {
+    if (isBeingPaid) {
+      const savedCart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
+      updateVisibleCart(normalizeStoredProductImages(savedCart));
+    }
+    setIsBeingPaid(!isBeingPaid);
+  };
+
+  const saveCart = (fullCart: ProductData[]) => {
+    storage.setJson(STORAGE_KEYS.CART, fullCart);
+    updateVisibleCart(fullCart);
   };
 
   const handleListingsChanged = (updates: CartListingUpdate[]) => {
