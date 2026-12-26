@@ -2150,6 +2150,7 @@ export const fetchCashuWallet = async (
   proofEvents: any[];
   cashuMints: string[];
   cashuProofs: Proof[];
+  spentProofSecrets?: Set<string>;
   cashuPubkey?: string;
   cashuPrivkey?: string;
 }> => {
@@ -2496,6 +2497,7 @@ export const fetchCashuWallet = async (
 
       // Remove spent proofs and handle spending history
       const eventsToDelete: string[] = [];
+      const spentProofSecrets = new Set<string>();
 
       for (const mint of cashuMints) {
         try {
@@ -2504,11 +2506,12 @@ export const fetchCashuWallet = async (
 
           // Filter proofs for this specific mint
           const mintProofs = cashuProofs.filter((proof) => {
-            // Check if this proof belongs to this mint by checking keyset compatibility
+            // Match by secret: another mint can copy a keyset ID, and must not
+            // be able to report proofs it did not issue as spent
             return proofEvents.some(
               (pe) =>
                 pe.mint === mint &&
-                pe.proofs.some((p: Proof) => p.id === proof.id)
+                pe.proofs.some((p: Proof) => p.secret === proof.secret)
             );
           });
 
@@ -2525,16 +2528,14 @@ export const fetchCashuWallet = async (
                 .map((state) => state.Y)
             );
 
-            // Remove spent proofs (compare by secret, not reference)
-            cashuProofs = cashuProofs.filter((proof) => {
-              const mintProofIndex = mintProofs.findIndex(
-                (mp) => mp.secret === proof.secret
-              );
-              if (mintProofIndex !== -1) {
-                return !spentYs.has(Ys[mintProofIndex]!);
-              }
-              return true;
+            mintProofs.forEach((proof, index) => {
+              if (spentYs.has(Ys[index]!)) spentProofSecrets.add(proof.secret);
             });
+
+            // Remove spent proofs (compare by secret, not reference)
+            cashuProofs = cashuProofs.filter(
+              (proof) => !spentProofSecrets.has(proof.secret)
+            );
 
             // Mark fully spent proof events for deletion
             for (const proofEvent of proofEvents) {
@@ -2594,14 +2595,16 @@ export const fetchCashuWallet = async (
             )
         );
 
-        // Add back proofs that were created but not spent
+        // Add back proofs that were created but not spent. History can miss a
+        // spend, so the mint's answer wins.
         const proofIdsToAddBack = inProofIds.filter(
           (id) => !outProofIds.includes(id)
         );
 
         const proofsToAddBack = proofEvents
           .filter((event) => proofIdsToAddBack.includes(event.id))
-          .flatMap((event) => event.proofs);
+          .flatMap((event) => event.proofs)
+          .filter((proof: Proof) => !spentProofSecrets.has(proof.secret));
 
         cashuProofs = getUniqueProofs([...cashuProofs, ...proofsToAddBack]);
 
@@ -2646,6 +2649,7 @@ export const fetchCashuWallet = async (
         proofEvents: proofEvents,
         cashuMints: cashuMints,
         cashuProofs: cashuProofs,
+        spentProofSecrets,
         ...(latestKeypair?.cashuPubkey !== undefined &&
         latestKeypair?.cashuPrivkey !== undefined
           ? {

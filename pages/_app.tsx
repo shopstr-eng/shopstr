@@ -1070,7 +1070,9 @@ function Shopstr({ props }: { props: AppProps }) {
           const mergedProofs = getUniqueProofs([
             ...(currentTokens as Proof[]),
             ...walletResult.cashuProofs,
-          ]);
+          ]).filter(
+            (proof) => !walletResult.spentProofSecrets?.has(proof.secret)
+          );
 
           storage.setJson(STORAGE_KEYS.MINTS, walletResult.cashuMints);
           storage.setJson(STORAGE_KEYS.TOKENS, mergedProofs);
