@@ -10635,6 +10635,7 @@ describe("fetchAllRelays", () => {
 
     const relayEvent = makeRelayEvent({
       id: "relay-dedup-event",
+      created_at: 2,
       sig: "sig-relay-dedup",
       tags: [
         ["r", "wss://shared-default.example"],
@@ -10665,6 +10666,69 @@ describe("fetchAllRelays", () => {
     ).toHaveLength(1);
     expect(result.relayList).toContain("wss://relay-only.example");
   });
+
+  it.each([
+    ["the database", 3, 1],
+    ["a relay", 1, 3],
+  ])(
+    "doesn't bring back removed relays when %s has the newest list",
+    async (_source, dbCreatedAt, relayCreatedAt) => {
+      jest.doMock("@/utils/db/db-client", () => ({
+        cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+      }));
+
+      const { fetchAllRelays } = await import("../fetch-service");
+
+      const makeListEvent = (id: string, created_at: number) =>
+        makeRelayEvent({
+          id,
+          created_at,
+          tags:
+            created_at === 3
+              ? [["r", "wss://kept.example"]]
+              : [
+                  ["r", "wss://kept.example"],
+                  ["r", "wss://removed.example"],
+                  ["r", "wss://removed-read.example", "read"],
+                  ["r", "wss://removed-write.example", "write"],
+                ],
+        });
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(
+          makeDbPayload([makeListEvent("db-list", dbCreatedAt)])
+        ) as typeof global.fetch;
+      const nostr = {
+        fetch: jest
+          .fn()
+          .mockResolvedValue([
+            makeListEvent("relay-list", relayCreatedAt),
+            makeListEvent("older-relay-list", 2),
+          ]),
+      } as any;
+      const editRelaysContext = jest.fn();
+
+      const result = await fetchAllRelays(
+        nostr,
+        makeSigner(userPubkey) as any,
+        ["wss://relay.example"],
+        editRelaysContext
+      );
+
+      expect(result).toEqual({
+        relayList: ["wss://kept.example"],
+        readRelayList: [],
+        writeRelayList: [],
+      });
+      expect(editRelaysContext).toHaveBeenLastCalledWith(
+        ["wss://kept.example"],
+        [],
+        [],
+        false
+      );
+    }
+  );
 
   it("caches only relay events that are valid kind 10002 with id, sig, and pubkey", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
@@ -11002,6 +11066,7 @@ describe("fetchAllBlossomServers", () => {
 
     const relayBlossomEvent = makeBlossomEvent({
       id: "relay-dedup-blossom",
+      created_at: 2,
       sig: "sig-relay-dedup-blossom",
       tags: [
         ["server", "https://shared-server.example"],
@@ -11028,6 +11093,61 @@ describe("fetchAllBlossomServers", () => {
       "https://relay-only-server.example"
     );
   });
+
+  it.each([
+    ["the database", 3, 1],
+    ["a relay", 1, 3],
+  ])(
+    "doesn't bring back removed servers when %s has the newest list",
+    async (_source, dbCreatedAt, relayCreatedAt) => {
+      jest.doMock("@/utils/db/db-client", () => ({
+        cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+      }));
+
+      const { fetchAllBlossomServers } = await import("../fetch-service");
+
+      const makeListEvent = (id: string, created_at: number) =>
+        makeBlossomEvent({
+          id,
+          created_at,
+          tags:
+            created_at === 3
+              ? [["server", "https://kept.example"]]
+              : [
+                  ["server", "https://removed.example"],
+                  ["server", "https://kept.example"],
+                ],
+        });
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(
+          makeDbPayload([makeListEvent("db-list", dbCreatedAt)])
+        ) as typeof global.fetch;
+      const nostr = {
+        fetch: jest
+          .fn()
+          .mockResolvedValue([
+            makeListEvent("relay-list", relayCreatedAt),
+            makeListEvent("older-relay-list", 2),
+          ]),
+      } as any;
+      const editBlossomContext = jest.fn();
+
+      const result = await fetchAllBlossomServers(
+        nostr,
+        makeSigner(userPubkey) as any,
+        ["wss://relay.example"],
+        editBlossomContext
+      );
+
+      expect(result).toEqual({ blossomServers: ["https://kept.example"] });
+      expect(editBlossomContext).toHaveBeenLastCalledWith(
+        ["https://kept.example"],
+        false
+      );
+    }
+  );
 
   it("caches only relay events that are valid kind 10063 with id, sig, and pubkey", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
