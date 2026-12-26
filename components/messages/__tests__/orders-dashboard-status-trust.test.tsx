@@ -93,10 +93,6 @@ jest.mock(
         </div>
       ) : null
 );
-jest.mock(
-  "@/components/utility-components/address-change-modal",
-  () => () => null
-);
 
 const buyerKey = new Uint8Array(32).fill(1);
 const sellerKey = new Uint8Array(32).fill(2);
@@ -574,7 +570,7 @@ describe("OrdersDashboard status trust", () => {
   });
 });
 
-describe("OrdersDashboard return requests", () => {
+describe("OrdersDashboard buyer requests", () => {
   const receipt = () => orderMessage(ALICE, { subject: "order-receipt" });
   const accepted = [{ status: "fulfilled", value: "accepted" }];
 
@@ -812,8 +808,7 @@ describe("OrdersDashboard return requests", () => {
     expect(screen.queryByText("Refund Requested")).not.toBeInTheDocument();
   });
 
-  it("uses the saved buyer and seller for Lightning escrow orders", async () => {
-    fetchOrderParticipantsMock.mockResolvedValue({});
+  function mockSavedEscrow() {
     const escrow: StoredHodlOrder = {
       paymentHash: "d".repeat(64),
       buyerPubkey: ALICE,
@@ -829,12 +824,205 @@ describe("OrdersDashboard return requests", () => {
       ok: true,
       json: async () => ({ orders: [escrow], statuses: {} }),
     }));
+    return escrow;
+  }
+
+  it("uses the saved buyer and seller for Lightning escrow orders", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    const escrow = mockSavedEscrow();
     renderDashboard(BOB, [
       request(ALICE, "Escrow return request", { orderId: escrow.paymentHash }),
+      addressChange(ALICE, "9 Relay Road", { orderId: escrow.paymentHash }),
     ]);
 
     expect(await screen.findByText("Refund Request")).toBeInTheDocument();
     expect(fetchOrderParticipantsMock).not.toHaveBeenCalled();
+    // Escrow orders take their address from the server record.
+    expect(screen.queryByText("9 Relay Road")).not.toBeInTheDocument();
+  });
+
+  it("shows a return request on the saved escrow order when another message has its id", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    const { paymentHash } = mockSavedEscrow();
+    renderDashboard(BOB, [
+      orderMessage(MALLORY, { orderId: paymentHash, createdAt: 1 }),
+      request(ALICE, "Escrow return request", { orderId: paymentHash }),
+    ]);
+
+    expect(await screen.findByText("Refund Request")).toBeInTheDocument();
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+  });
+
+  // The tags the MCP update_order_address tool sends.
+  function addressChange(
+    sender: string,
+    address: string,
+    options: { seller?: string; orderId?: string; createdAt?: number } = {}
+  ): NostrMessageEvent {
+    return {
+      ...orderMessage(sender, { createdAt: options.createdAt }),
+      content: `New Address: ${address}`,
+      tags: [
+        ["p", options.seller ?? BOB],
+        ["subject", "address-change"],
+        ["order", options.orderId ?? ORDER_ID],
+        ["address", address],
+      ],
+    };
+  }
+
+  const paidOrder = () => {
+    const message = orderMessage(ALICE, { subject: "order-payment" });
+    return {
+      ...message,
+      tags: [...message.tags, ["address", "1 Old Street"]],
+    };
+  };
+
+  async function submitAddressChange(address: string) {
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Change Address" })
+    );
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "New Delivery Address" }),
+      address
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Update Address" })
+    );
+  }
+
+  it("sends an address change and reloads it for both parties", async () => {
+    const signer = signerFor(buyerKey);
+    const publish = jest.fn().mockResolvedValue(accepted);
+    const buyer = renderDashboard(ALICE, [paidOrder()], {
+      signer,
+      nostr: { publish },
+    });
+    await submitAddressChange("2 New Street");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    );
+    const wraps = publish.mock.calls.map(([wrap]) => wrap);
+    buyer.unmount();
+
+    for (const [index, key] of [sellerKey, buyerKey].entries()) {
+      const messages = await loadInbox(wraps[index], signerFor(key));
+      const reloaded = renderDashboard(getPublicKey(key), [
+        paidOrder(),
+        ...messages,
+      ]);
+      expect(await screen.findByText("2 New Street")).toBeInTheDocument();
+      expect(screen.queryByText("1 Old Street")).not.toBeInTheDocument();
+      reloaded.unmount();
+    }
+  });
+
+  it("keeps the address form open when no relay accepts the change", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const addNewlyCreatedMessageEvent = jest.fn();
+    try {
+      renderDashboard(ALICE, [paidOrder()], {
+        signer: signerFor(buyerKey),
+        nostr: { publish: jest.fn().mockResolvedValue([]) },
+        addNewlyCreatedMessageEvent,
+      });
+      await submitAddressChange("2 New Street");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "No relay accepted the message."
+      );
+      expect(addNewlyCreatedMessageEvent).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each(["oldest first", "newest first"])(
+    "applies only the buyer's newest address change, received %s",
+    async (order) => {
+      const changes = [
+        addressChange(ALICE, "2 New Street", { createdAt: 100 }),
+        addressChange(ALICE, "3 Newer Street", { createdAt: 101 }),
+        addressChange(ALICE, "Wrong seller", {
+          seller: MALLORY,
+          createdAt: 102,
+        }),
+        addressChange(ALICE, "Wrong order", { orderId: "unknown-order" }),
+        addressChange(BOB, "Sent by the seller", { createdAt: 103 }),
+        addressChange(MALLORY, "Sent by a stranger", { createdAt: 104 }),
+      ];
+      if (order === "newest first") changes.reverse();
+      renderDashboard(BOB, [paidOrder(), ...changes]);
+
+      expect(await screen.findByText("3 Newer Street")).toBeInTheDocument();
+      expect(screen.getAllByRole("row")).toHaveLength(2);
+      expect(fetchOrderParticipantsMock).toHaveBeenCalledWith(
+        expect.anything(),
+        [ORDER_ID]
+      );
+    }
+  );
+
+  it.each([
+    [
+      "an escrow payment tag",
+      () => {
+        const message = orderMessage(MALLORY, { createdAt: 200 });
+        return {
+          ...message,
+          tags: [...message.tags, ["payment", "hodl", "f".repeat(64)]],
+        };
+      },
+    ],
+    [
+      "the order id as its message id",
+      () => {
+        const message = orderMessage(MALLORY);
+        return {
+          ...message,
+          id: ORDER_ID,
+          tags: message.tags.filter(([name]) => name !== "order"),
+        };
+      },
+    ],
+  ])(
+    "applies the buyer's change next to another message with %s",
+    async (_name, otherMessage) => {
+      renderDashboard(BOB, [
+        otherMessage(),
+        paidOrder(),
+        addressChange(ALICE, "2 New Street"),
+      ]);
+
+      expect(await screen.findByText("2 New Street")).toBeInTheDocument();
+    }
+  );
+
+  it.each([
+    ["confirmed", true],
+    ["shipped", false],
+    ["completed", false],
+  ])(
+    "for a %s order, offers an address change: %s",
+    async (status, offered) => {
+      renderDashboard(ALICE, [paidOrder(), orderMessage(BOB, { status })]);
+
+      await expectStatus(status);
+      expect(
+        screen.queryAllByRole("button", { name: "Change Address" })
+      ).toHaveLength(offered ? 1 : 0);
+    }
+  );
+
+  it("does not offer or apply an address change when the buyer cannot be verified", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    renderDashboard(ALICE, [paidOrder(), addressChange(ALICE, "2 New Street")]);
+
+    await expectStatus("pending");
+    expect(screen.getByText("1 Old Street")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Change Address" })
+    ).not.toBeInTheDocument();
   });
 });
 

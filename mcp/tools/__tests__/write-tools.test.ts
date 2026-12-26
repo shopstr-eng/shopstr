@@ -12,6 +12,7 @@ import {
   fetchCachedEvents,
   fetchShopProfileByPubkeyFromDb,
 } from "@/utils/db/db-service";
+import { readAddressChange } from "@/utils/messages/order-message-utils";
 import { createGiftWrapEvent } from "@/utils/nostr/gift-wrap";
 import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
 import {
@@ -2264,6 +2265,16 @@ describe("registerWriteTools — (community & messaging)", () => {
         "seller-pubkey",
         expect.objectContaining({ signer: expect.anything() })
       );
+      // The Orders page applies it only in this shape, from the buyer's key.
+      const rumor = JSON.parse(
+        jest.mocked(createGiftWrapEvent).mock.lastCall![0]
+      );
+      expect(readAddressChange(rumor)).toMatchObject({
+        orderId: "order-1",
+        sellerPubkey: "seller-pubkey",
+        address: "456 New St",
+        event: { pubkey: TEST_PUBKEY },
+      });
       expect(mockRelayManagerMethods.publish).toHaveBeenCalledTimes(1);
       const payload = textPayload(result);
       expect(payload.orderUpdated).toBe(true);

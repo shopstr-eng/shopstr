@@ -42,7 +42,10 @@ import { hashToCurve } from "@cashu/cashu-ts";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
-import { RETURN_REQUEST_SUBJECT } from "@/utils/messages/order-message-utils";
+import {
+  ADDRESS_CHANGE_SUBJECT,
+  RETURN_REQUEST_SUBJECT,
+} from "@/utils/messages/order-message-utils";
 import {
   cacheEventsToDatabase,
   cacheEventToDatabase,
@@ -1404,6 +1407,7 @@ export const fetchGiftWrappedChatsAndMessages = async (
             subject !== "order-receipt" &&
             subject !== "shipping-info" &&
             subject !== RETURN_REQUEST_SUBJECT &&
+            subject !== ADDRESS_CHANGE_SUBJECT &&
             subject !== "zapsnag-order"
           ) {
             continue;
