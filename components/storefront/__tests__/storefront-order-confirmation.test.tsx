@@ -5,6 +5,7 @@ import "@testing-library/jest-dom";
 import StorefrontOrderConfirmation from "../storefront-order-confirmation";
 import { ProductContext } from "@/utils/context/context";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
+import type { NostrEvent } from "@/utils/types/types";
 
 const mockPush = jest.fn();
 
@@ -13,6 +14,31 @@ jest.mock("next/router", () => ({
     push: mockPush,
   })),
 }));
+
+jest.mock("@/components/utility-components/product-card", () => ({
+  __esModule: true,
+  default: ({ productData }: { productData: { title: string } }) => (
+    <div data-testid="recommendation">{productData.title}</div>
+  ),
+}));
+
+const shopPubkey = "a".repeat(64);
+
+const listing = (title: string, extraTags: string[][] = []): NostrEvent => ({
+  id: title,
+  pubkey: shopPubkey,
+  created_at: 1700000000,
+  kind: 30402,
+  tags: [
+    ["d", title],
+    ["title", title],
+    ["image", "https://example.com/item.png"],
+    ["price", "10", "USD"],
+    ...extraTags,
+  ],
+  content: "",
+  sig: "sig",
+});
 
 describe("StorefrontOrderConfirmation", () => {
   const productContextValue = {
@@ -94,5 +120,40 @@ describe("StorefrontOrderConfirmation", () => {
     await waitFor(() => {
       expect(mockPush).toHaveBeenCalledWith("/shop/test-shop");
     });
+  });
+
+  it.each([
+    ["hidden", ["visibility", "hidden"]],
+    ["sold", ["status", "sold"]],
+    ["expired", ["valid_until", "1700000001"]],
+    ["content-warning", ["content-warning", "sensitive"]],
+  ])("does not recommend a listing that is %s", async (_reason, tag) => {
+    sessionStorage.setItem(
+      "orderSummary",
+      JSON.stringify({
+        productTitle: "Coffee Beans",
+        productImage: "https://example.com/coffee.png",
+        amount: "2500",
+        currency: "sats",
+        paymentMethod: "lightning",
+        orderId: "order_12345678",
+      })
+    );
+
+    render(
+      <SignerContext.Provider value={signerContextValue as any}>
+        <ProductContext.Provider
+          value={{
+            ...productContextValue,
+            productEvents: [listing("Public Tea"), listing("Excluded", [tag])],
+          }}
+        >
+          <StorefrontOrderConfirmation {...baseProps} shopPubkey={shopPubkey} />
+        </ProductContext.Provider>
+      </SignerContext.Provider>
+    );
+
+    expect(await screen.findByText("Public Tea")).toBeInTheDocument();
+    expect(screen.getAllByTestId("recommendation")).toHaveLength(1);
   });
 });

@@ -14,6 +14,7 @@ import parseTags, {
 import { nip19 } from "nostr-tools";
 import ProductCard from "@/components/utility-components/product-card";
 import { productSatisfiesPriceFilter } from "@/utils/parsers/product-filter-helpers";
+import { isRecommendableProduct } from "@/utils/parsers/related-products";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 
 interface OrderSummaryData {
@@ -95,8 +96,7 @@ export default function StorefrontOrderConfirmation({
         if (
           parsed &&
           parsed.pubkey === shopPubkey &&
-          parsed.title &&
-          parsed.images.length > 0 &&
+          isRecommendableProduct(parsed) &&
           productSatisfiesPriceFilter(parsed)
         ) {
           products.push(parsed);
