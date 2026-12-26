@@ -20,10 +20,8 @@ import { applyRateLimit } from "@/utils/rate-limit";
 // burst of cart adjustments.
 const RATE_LIMIT = { limit: 120, windowMs: 60 * 1000 };
 
-function getNonEmptyString(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 export default async function handler(
@@ -40,12 +38,9 @@ export default async function handler(
           : {};
       const { code, pubkey, discountPercentage, expiration } = body;
 
-      const normalizedCode = getNonEmptyString(code);
-      const normalizedPubkey = getNonEmptyString(pubkey);
-
       if (
-        !normalizedCode ||
-        !normalizedPubkey ||
+        !isNonEmptyString(code) ||
+        !isNonEmptyString(pubkey) ||
         discountPercentage === undefined ||
         discountPercentage === null
       ) {
@@ -79,12 +74,14 @@ export default async function handler(
 
       const normalizedExpiration = expiration ?? undefined;
 
+      // Verify proof against the exact code/pubkey signed by the caller;
+      // the DB layer normalizes outer whitespace separately.
       const signedEvent = extractSignedEventFromRequest(req);
       const verification = verifySignedHttpRequestProof(
         signedEvent,
         buildDiscountCodeCreateProof({
-          code: normalizedCode,
-          pubkey: normalizedPubkey,
+          code,
+          pubkey,
           discountPercentage,
           expiration: normalizedExpiration,
         })
@@ -97,8 +94,8 @@ export default async function handler(
       }
 
       await addDiscountCode(
-        normalizedCode,
-        normalizedPubkey,
+        code.trim(),
+        pubkey.trim(),
         discountPercentage,
         normalizedExpiration
       );
@@ -117,33 +114,29 @@ export default async function handler(
         }
 
         if (validate) {
-          const normalizedCode = getNonEmptyString(code);
-          const normalizedPubkey = getNonEmptyString(pubkey);
-
-          if (!normalizedCode || !normalizedPubkey) {
+          if (!isNonEmptyString(code) || !isNonEmptyString(pubkey)) {
             return res.status(400).json({
               error: "Valid code and pubkey query parameters are required",
             });
           }
 
           const result = await validateDiscountCode(
-            normalizedCode,
-            normalizedPubkey,
+            code.trim(),
+            pubkey.trim(),
             { rethrow: true }
           );
           return res.status(200).json(result);
         }
       }
 
-      const normalizedPubkey = getNonEmptyString(pubkey);
-      if (!normalizedPubkey) {
+      if (!isNonEmptyString(pubkey)) {
         return res.status(400).json({ error: "Pubkey required" });
       }
 
       const signedEvent = extractSignedEventFromRequest(req);
       const verification = verifySignedHttpRequestProof(
         signedEvent,
-        buildDiscountCodesListProof(normalizedPubkey)
+        buildDiscountCodesListProof(pubkey)
       );
 
       if (!verification.ok) {
@@ -152,7 +145,7 @@ export default async function handler(
           .json({ error: verification.error });
       }
 
-      const codes = await getDiscountCodesByPubkey(normalizedPubkey);
+      const codes = await getDiscountCodesByPubkey(pubkey.trim());
       res.status(200).json(codes);
     } catch (error) {
       if (error instanceof DatabaseUnavailableError) {
@@ -172,10 +165,7 @@ export default async function handler(
           : {};
       const { code, pubkey } = body;
 
-      const normalizedCode = getNonEmptyString(code);
-      const normalizedPubkey = getNonEmptyString(pubkey);
-
-      if (!normalizedCode || !normalizedPubkey) {
+      if (!isNonEmptyString(code) || !isNonEmptyString(pubkey)) {
         return res.status(400).json({ error: "Missing required fields" });
       }
 
@@ -183,8 +173,8 @@ export default async function handler(
       const verification = verifySignedHttpRequestProof(
         signedEvent,
         buildDiscountCodeDeleteProof({
-          code: normalizedCode,
-          pubkey: normalizedPubkey,
+          code,
+          pubkey,
         })
       );
 
@@ -194,7 +184,7 @@ export default async function handler(
           .json({ error: verification.error });
       }
 
-      await deleteDiscountCode(normalizedCode, normalizedPubkey);
+      await deleteDiscountCode(code.trim(), pubkey.trim());
       res.status(200).json({ success: true });
     } catch (error) {
       console.error("Failed to delete discount code:", error);
