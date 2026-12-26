@@ -11386,6 +11386,83 @@ describe("fetchAllCommunities", () => {
     expect(result.has("other-community-id")).toBe(true);
   });
 
+  it.each([
+    ["the database", 300, 100],
+    ["a relay", 100, 300],
+  ])(
+    "keeps only the newest version of a community when it comes from %s",
+    async (_source, dbCreatedAt, relayCreatedAt) => {
+      jest.doMock("@/utils/db/db-client", () => ({
+        cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+      }));
+
+      const { fetchAllCommunities } = await import("../fetch-service");
+
+      const makeVersion = (created_at: number, pubkey = "owner") =>
+        makeCommunityEvent({
+          id: `${pubkey}-${created_at}`,
+          sig: "sig",
+          pubkey,
+          created_at,
+          tags: [["d", "coffee"]],
+        });
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(
+          makeDbPayload([makeVersion(dbCreatedAt)])
+        ) as typeof global.fetch;
+      const nostr = {
+        fetch: jest
+          .fn()
+          .mockResolvedValue([
+            makeVersion(relayCreatedAt),
+            makeVersion(200),
+            makeVersion(50, "other-owner"),
+          ]),
+      } as any;
+
+      const result = await fetchAllCommunities(
+        nostr,
+        ["wss://relay.example"],
+        jest.fn()
+      );
+
+      expect([...result.keys()].sort()).toEqual([
+        "other-owner-50",
+        "owner-300",
+      ]);
+    }
+  );
+
+  it("keeps the order of communities the relay returns again", async () => {
+    jest.doMock("@/utils/db/db-client", () => ({
+      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const { fetchAllCommunities } = await import("../fetch-service");
+
+    const first = makeCommunityEvent({ id: "first", tags: [["d", "first"]] });
+    const second = makeCommunityEvent({
+      id: "second",
+      tags: [["d", "second"]],
+    });
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue(makeDbPayload([first, second])) as typeof global.fetch;
+    const nostr = {
+      fetch: jest.fn().mockResolvedValue([second, first]),
+    } as any;
+
+    const result = await fetchAllCommunities(
+      nostr,
+      ["wss://relay.example"],
+      jest.fn()
+    );
+
+    expect([...result.keys()]).toEqual(["first", "second"]);
+  });
+
   it("caches only valid kind-34550 relay events that have id, sig, and pubkey", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));

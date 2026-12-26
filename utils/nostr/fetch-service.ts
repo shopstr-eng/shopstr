@@ -34,6 +34,7 @@ import {
 } from "@/utils/parsers/product-parser-functions";
 import { productSatisfiesSearchFilter } from "@/utils/parsers/product-filter-helpers";
 import { parseCommunityEvent } from "../parsers/community-parser-functions";
+import { addLatestCommunity } from "@/utils/nostr/community";
 import {
   getCountedRatings,
   getReviewScore,
@@ -2685,7 +2686,7 @@ export const fetchAllCommunities = async (
             for (const event of communitiesFromDb) {
               const community = parseCommunityEvent(event);
               if (community) {
-                dbCommunityMap.set(community.id, community);
+                addLatestCommunity(dbCommunityMap, community);
               }
             }
             if (dbCommunityMap.size > 0) {
@@ -2709,10 +2710,7 @@ export const fetchAllCommunities = async (
       for (const event of fetchedEvents) {
         const community = parseCommunityEvent(event);
         if (community) {
-          const existing = communityMap.get(community.id);
-          if (!existing || community.createdAt >= existing.createdAt) {
-            communityMap.set(community.id, community);
-          }
+          addLatestCommunity(communityMap, community);
         }
       }
 
