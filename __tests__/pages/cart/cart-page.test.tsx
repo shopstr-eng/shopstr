@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import type { InputHTMLAttributes, ReactNode } from "react";
 import CartInvoiceCard from "@/components/cart-invoice-card";
 import CartPage from "@/pages/cart";
 import { parseTags } from "@/utils/parsers/product-parser-functions";
@@ -29,7 +29,13 @@ jest.mock("@heroui/react", () => ({
       {children}
     </button>
   ),
-  Input: () => null,
+  Input: ({
+    label,
+    value,
+    onChange,
+  }: InputHTMLAttributes<HTMLInputElement> & { label: string }) => (
+    <input aria-label={label} value={value} onChange={onChange} />
+  ),
   Modal: () => null,
   ModalContent: () => null,
   ModalHeader: () => null,
@@ -366,4 +372,32 @@ it("shows a bundle with more units than the stock as out of stock", async () => 
 
   expect(await screen.findByText("Out of stock")).toBeInTheDocument();
   expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["leaves out a rejected discount code", { valid: false }, undefined],
+  [
+    "sends an applied discount code",
+    { valid: true, discount_percentage: 10 },
+    "SAVE10",
+  ],
+  ["leaves out a discount code that was never applied", null, undefined],
+])("%s at checkout", async (_, codeCheck, expected) => {
+  const { pubkey } = storeListing([]);
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => codeCheck,
+  });
+  render(<CartPage />);
+
+  fireEvent.change(await screen.findByLabelText("Discount Code"), {
+    target: { value: "SAVE10" },
+  });
+  if (codeCheck) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    });
+  }
+
+  expect((await openCheckout()).discountCodes?.[pubkey]).toBe(expected);
 });
