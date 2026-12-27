@@ -1826,6 +1826,30 @@ export const fetchAllFollows = async (
   };
 };
 
+const uniqueTagValues = (tags: string[][]) => [
+  ...new Set(tags.flatMap((tag) => (tag[1] ? [tag[1]] : []))),
+];
+
+// Relay and Blossom server lists are replaceable events: the newest one is the
+// whole list. Merging in older copies would bring back entries the user removed.
+const parseLatestRelayList = (events: NostrEvent[]) => {
+  const tags = (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
+    (tag) => tag[0] === "r"
+  );
+  return {
+    relayList: uniqueTagValues(tags.filter((tag) => !tag[2])),
+    readRelayList: uniqueTagValues(tags.filter((tag) => tag[2] === "read")),
+    writeRelayList: uniqueTagValues(tags.filter((tag) => tag[2] === "write")),
+  };
+};
+
+const parseLatestBlossomServers = (events: NostrEvent[]) =>
+  uniqueTagValues(
+    (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
+      (tag) => tag[0] === "server"
+    )
+  );
+
 export const fetchAllRelays = async (
   nostr: NostrManager,
   signer: NostrSigner | undefined,
@@ -1843,13 +1867,6 @@ export const fetchAllRelays = async (
 }> => {
   return new Promise(async function (resolve, reject) {
     try {
-      const relayList: string[] = [];
-      const relaySet: Set<string> = new Set();
-      const readRelayList: string[] = [];
-      const readRelaySet: Set<string> = new Set();
-      const writeRelayList: string[] = [];
-      const writeRelaySet: Set<string> = new Set();
-
       const userPubkey = await signer?.getPubKey?.();
       if (!userPubkey) {
         resolve({
@@ -1861,48 +1878,16 @@ export const fetchAllRelays = async (
       }
 
       // Load from database first
+      let relayEventsFromDb: NostrEvent[] = [];
       try {
         const response = await fetch(
           `/api/db/fetch-relays?pubkey=${userPubkey}`
         );
         if (!response.ok) throw new Error("Failed to fetch relay config");
-        const relayEventsFromDb = await response.json();
+        relayEventsFromDb = await response.json();
 
-        for (const event of relayEventsFromDb) {
-          const validRelays = event.tags.filter(
-            (tag: string[]) => tag[0] === "r" && !tag[2]
-          );
-          const validReadRelays = event.tags.filter(
-            (tag: string[]) => tag[0] === "r" && tag[2] === "read"
-          );
-          const validWriteRelays = event.tags.filter(
-            (tag: string[]) => tag[0] === "r" && tag[2] === "write"
-          );
-
-          validRelays.forEach((tag: string[]) => relaySet.add(tag[1]!));
-          relayList.push(
-            ...validRelays
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-
-          validReadRelays.forEach((tag: string[]) => readRelaySet.add(tag[1]!));
-          readRelayList.push(
-            ...validReadRelays
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-
-          validWriteRelays.forEach((tag: string[]) =>
-            writeRelaySet.add(tag[1]!)
-          );
-          writeRelayList.push(
-            ...validWriteRelays
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-        }
-
+        const { relayList, readRelayList, writeRelayList } =
+          parseLatestRelayList(relayEventsFromDb);
         if (relayList.length > 0) {
           editRelaysContext(relayList, readRelayList, writeRelayList, false);
         }
@@ -1930,46 +1915,17 @@ export const fetchAllRelays = async (
         );
       }
 
-      for (const event of fetchedEvents) {
-        const validRelays = event.tags.filter(
-          (tag) => tag[0] === "r" && !tag[2]
-        );
-
-        const validReadRelays = event.tags.filter(
-          (tag) => tag[0] === "r" && tag[2] === "read"
-        );
-
-        const validWriteRelays = event.tags.filter(
-          (tag) => tag[0] === "r" && tag[2] === "write"
-        );
-
-        validRelays.forEach((tag) => {
-          if (tag[1] && !relaySet.has(tag[1])) {
-            relaySet.add(tag[1]);
-            relayList.push(tag[1]);
-          }
-        });
-
-        validReadRelays.forEach((tag) => {
-          if (tag[1] && !readRelaySet.has(tag[1])) {
-            readRelaySet.add(tag[1]);
-            readRelayList.push(tag[1]);
-          }
-        });
-
-        validWriteRelays.forEach((tag) => {
-          if (tag[1] && !writeRelaySet.has(tag[1])) {
-            writeRelaySet.add(tag[1]);
-            writeRelayList.push(tag[1]);
-          }
-        });
-      }
-      editRelaysContext(relayList, readRelayList, writeRelayList, false);
-      resolve({
-        relayList: relayList,
-        readRelayList: readRelayList,
-        writeRelayList: writeRelayList,
-      });
+      const latest = parseLatestRelayList([
+        ...relayEventsFromDb,
+        ...fetchedEvents,
+      ]);
+      editRelaysContext(
+        latest.relayList,
+        latest.readRelayList,
+        latest.writeRelayList,
+        false
+      );
+      resolve(latest);
     } catch (error) {
       reject(error);
     }
@@ -1986,9 +1942,6 @@ export const fetchAllBlossomServers = async (
 }> => {
   return new Promise(async function (resolve, reject) {
     try {
-      const blossomServers: string[] = [];
-      const blossomSet: Set<string> = new Set();
-
       const userPubkey = await signer?.getPubKey?.();
       if (!userPubkey) {
         resolve({
@@ -1998,27 +1951,15 @@ export const fetchAllBlossomServers = async (
       }
 
       // Load from database first
+      let blossomEventsFromDb: NostrEvent[] = [];
       try {
         const response = await fetch(
           `/api/db/fetch-blossom?pubkey=${userPubkey}`
         );
         if (!response.ok) throw new Error("Failed to fetch blossom config");
-        const blossomEventsFromDb = await response.json();
+        blossomEventsFromDb = await response.json();
 
-        for (const event of blossomEventsFromDb) {
-          const validBlossomServers = event.tags.filter(
-            (tag: string[]) => tag[0] === "server"
-          );
-          validBlossomServers.forEach((tag: string[]) =>
-            blossomSet.add(tag[1]!)
-          );
-          blossomServers.push(
-            ...validBlossomServers
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-        }
-
+        const blossomServers = parseLatestBlossomServers(blossomEventsFromDb);
         if (blossomServers.length > 0) {
           editBlossomContext(blossomServers, false);
         }
@@ -2050,22 +1991,12 @@ export const fetchAllBlossomServers = async (
         );
       }
 
-      for (const event of fetchedEvents) {
-        const validBlossomServers = event.tags.filter(
-          (tag) => tag[0] === "server"
-        );
-
-        validBlossomServers.forEach((tag) => {
-          if (tag[1] && !blossomSet.has(tag[1])) {
-            blossomSet.add(tag[1]);
-            blossomServers.push(tag[1]);
-          }
-        });
-      }
+      const blossomServers = parseLatestBlossomServers([
+        ...blossomEventsFromDb,
+        ...fetchedEvents,
+      ]);
       editBlossomContext(blossomServers, false);
-      resolve({
-        blossomServers: blossomServers,
-      });
+      resolve({ blossomServers });
     } catch (error) {
       reject(error);
     }
