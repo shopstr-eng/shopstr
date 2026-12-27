@@ -643,6 +643,13 @@ export default function Component() {
     );
   };
 
+  // The server rejects the whole cart quote for any code it does not accept.
+  const appliedDiscountCodes = Object.fromEntries(
+    Object.entries(discountCodes).filter(
+      ([pubkey]) => (appliedDiscounts[pubkey] ?? 0) > 0
+    )
+  );
+
   const handleApplyDiscount = async (pubkey: string) => {
     const code = discountCodes[pubkey];
     if (!code?.trim()) {
@@ -1124,7 +1131,7 @@ export default function Component() {
                   productTotalsInSats={productTotalsInSats}
                   subtotalCost={subtotal}
                   appliedDiscounts={appliedDiscounts}
-                  discountCodes={discountCodes}
+                  discountCodes={appliedDiscountCodes}
                   shopProfiles={shopContext.shopData}
                   freeShippingThresholdsInSats={freeShippingThresholdsInSats}
                   onBackToCart={toggleCheckout}
