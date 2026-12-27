@@ -33,10 +33,10 @@ jest.mock("@heroui/react", () => {
       React.createElement("div", null, children),
     ModalFooter: ({ children }: any) =>
       React.createElement("div", null, children),
-    Button: ({ children, onClick, type }: any) =>
+    Button: ({ children, onClick, type, ...props }: any) =>
       React.createElement(
         "button",
-        { onClick, type: type ?? "button" },
+        { onClick, type: type ?? "button", "aria-label": props["aria-label"] },
         children
       ),
     Textarea: ({
@@ -235,5 +235,65 @@ describe("PreferencesPage relay management", () => {
       )
     ).toBeInTheDocument();
     expect(mockConnect).not.toHaveBeenCalled();
+  });
+
+  it("promotes secondary mints and Blossom servers and exposes accessible delete labels", async () => {
+    const helpers = jest.requireMock(
+      "@/utils/nostr/nostr-helper-functions"
+    ) as {
+      getStoredMints: jest.Mock;
+      getStoredBlossomServers: jest.Mock;
+    };
+    helpers.getStoredMints.mockReturnValueOnce([
+      "https://mint.first",
+      "https://mint.second",
+    ]);
+    helpers.getStoredBlossomServers.mockReturnValueOnce([
+      "https://blossom.first",
+      "https://blossom.second",
+    ]);
+
+    render(<PreferencesPage />);
+
+    expect(
+      screen.getByRole("button", { name: "Delete mint https://mint.first" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Delete server https://blossom.first",
+      })
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Set https://mint.second as active mint",
+      })
+    );
+    expect(
+      screen.queryByRole("button", {
+        name: "Set https://mint.second as active mint",
+      })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Set https://mint.first as active mint",
+      })
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Set https://blossom.second as primary server",
+      })
+    );
+    expect(
+      screen.queryByRole("button", {
+        name: "Set https://blossom.second as primary server",
+      })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Set https://blossom.first as primary server",
+      })
+    ).toBeInTheDocument();
   });
 });
