@@ -52,6 +52,7 @@ import {
   fetchReports,
   getUniqueProofs,
 } from "@/utils/nostr/fetch-service";
+import { watchSavedProofs } from "@/utils/cashu/saved-proof-watcher";
 import { addLatestCommunity } from "@/utils/nostr/community";
 import { fetchAllPostsAbortable } from "@/utils/nostr/fetch-all-posts-abortable";
 import { dedupeProductEvents } from "@/utils/nostr/product-events";
@@ -711,6 +712,7 @@ function Shopstr({ props }: { props: AppProps }) {
   /** FETCH initial FOLLOWS, RELAYS, PRODUCTS, and PROFILES **/
   useEffect(() => {
     const abortController = new AbortController();
+    const savedProofWatcher = watchSavedProofs();
 
     async function fetchData() {
       const runId = ++initializationRunRef.current;
@@ -1078,9 +1080,13 @@ function Shopstr({ props }: { props: AppProps }) {
 
         if (walletResult?.cashuMints?.length && walletResult.cashuProofs) {
           const { tokens: currentTokens } = getLocalStorageData();
+          // Proofs seen here before are either still in currentTokens, or a
+          // payment took them out after the wallet was fetched.
           const mergedProofs = getUniqueProofs([
             ...(currentTokens as Proof[]),
-            ...walletResult.cashuProofs,
+            ...walletResult.cashuProofs.filter(
+              (proof) => !savedProofWatcher.hasSeen(proof)
+            ),
           ]).filter(
             (proof) => !walletResult.spentProofSecrets?.has(proof.secret)
           );
@@ -1120,10 +1126,11 @@ function Shopstr({ props }: { props: AppProps }) {
       }
     }
 
-    fetchData();
+    fetchData().finally(savedProofWatcher.stop);
 
     return () => {
       abortController.abort();
+      savedProofWatcher.stop();
     };
   }, [nostr, signer, isLoggedIn]);
 
