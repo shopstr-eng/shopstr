@@ -41,6 +41,13 @@ import {
 } from "@/utils/cashu/p2pk-checkout";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 
+const isStoredProof = (storedProofs: Proof[], proof: Proof) =>
+  storedProofs.some(
+    (stored) =>
+      (Boolean(proof.secret) && stored.secret === proof.secret) ||
+      (Boolean(proof.C) && stored.C === proof.C)
+  );
+
 const ReceiveButton = () => {
   const [showReceiveModal, setShowReceiveModal] = useState(false);
   const [isClaimed, setIsClaimed] = useState(false);
@@ -80,12 +87,7 @@ const ReceiveButton = () => {
     const { mints, tokens } = getLocalStorageData();
     const existingTokens = tokens as Proof[];
     const uniqueProofs = receivedProofs.filter(
-      (proof: Proof) =>
-        !existingTokens.some(
-          (token: Proof) =>
-            (Boolean(proof.secret) && token.secret === proof.secret) ||
-            (Boolean(proof.C) && token.C === proof.C)
-        )
+      (proof: Proof) => !isStoredProof(existingTokens, proof)
     );
     if (
       uniqueProofs.length === 0 ||
@@ -179,10 +181,9 @@ const ReceiveButton = () => {
         setIsSpent(true);
         return;
       }
+      const storedProofs = getLocalStorageData().tokens as Proof[];
       if (
-        tokenProofs.some((proof: Proof) =>
-          tokens.some((token: Proof) => token.C === proof.C)
-        )
+        tokenProofs.some((proof: Proof) => isStoredProof(storedProofs, proof))
       ) {
         setIsDuplicateToken(true);
         return;

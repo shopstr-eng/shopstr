@@ -744,8 +744,10 @@ describe("ReceiveButton", () => {
       mint: "https://testmint.com",
       proofs: [incomingProof],
     });
+    const receive = jest.fn();
     MockCashuWallet.mockImplementation(() =>
       makeMockWallet({
+        receive,
         checkProofsStates: jest.fn().mockImplementation(async () => {
           window.localStorage.setItem(
             "tokens",
@@ -768,5 +770,7 @@ describe("ReceiveButton", () => {
     );
 
     expect(await screen.findByText("Duplicate token!")).toBeInTheDocument();
+    // Swapping would spend proofs that are already in the wallet.
+    expect(receive).not.toHaveBeenCalled();
   });
 });
