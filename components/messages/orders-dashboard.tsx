@@ -57,6 +57,7 @@ import {
   getOrderConsolidationKey,
   getOrderStatusLookupKeys,
   isCheckoutOrderSubject,
+  parseFlashSaleOrder,
   parseOrderItemQuantity,
   readAddressChange,
   readReturnRequest,
@@ -545,7 +546,11 @@ const OrdersDashboard = ({
             const status = trustedStatus ?? "pending";
             const buyerPubkey =
               participants?.buyerPubkey ?? (tagsMap.get("b") || "");
-            const address = tagsMap.get("address");
+            const flashSaleOrder =
+              subject === "zapsnag-order"
+                ? parseFlashSaleOrder(messageEvent.content)
+                : undefined;
+            const address = tagsMap.get("address") ?? flashSaleOrder?.address;
             const pickupLocation = tagsMap.get("pickup");
             const selectedSize = tagsMap.get("size");
             const selectedVolume = tagsMap.get("volume");
@@ -608,14 +613,18 @@ const OrdersDashboard = ({
             const paymentTag = paymentType || "";
             const paymentProof = paymentProofValue;
 
-            let productTitle = "Unknown Product";
+            let productTitle = flashSaleOrder?.title ?? "Unknown Product";
             let isSale = false;
             let productCurrency = "sats";
             let productPrice = 0;
             const addressParts = productAddress.split(":");
             const merchantPubkey =
               participants?.sellerPubkey ??
-              (addressParts.length >= 2 ? addressParts[1] : null);
+              (addressParts.length >= 2 ? addressParts[1] : null) ??
+              // Flash sale orders have no item tag; they go to the seller.
+              (flashSaleOrder
+                ? messageEvent.tags.find((tag) => tag[0] === "p")?.[1]
+                : null);
             if (merchantPubkey && merchantPubkey === userPubkey) {
               isSale = true;
             }
@@ -2186,7 +2195,8 @@ const OrdersDashboard = ({
                             >
                               {productLabel}
                             </button>
-                          ) : order.productAddress ? (
+                          ) : order.productAddress ||
+                            order.productTitle !== "Unknown Product" ? (
                             productLabel
                           ) : (
                             "N/A"

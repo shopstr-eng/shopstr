@@ -1552,6 +1552,63 @@ describe("OrdersDashboard seller payouts", () => {
   });
 });
 
+describe("OrdersDashboard flash sale orders", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ orders: [], statuses: {} }),
+    });
+    global.fetch = fetchMock;
+  });
+
+  // Same message that ZapsnagButton sends to the seller.
+  async function flashSaleOrder(title?: string): Promise<NostrMessageEvent> {
+    const event = await constructGiftWrappedEvent(
+      ALICE,
+      BOB,
+      JSON.stringify({
+        type: "zapsnag_order",
+        orderId: ORDER_ID,
+        title,
+        shipping: {
+          name: "Alice",
+          address: "123 Bitcoin Blvd",
+          unit: "Apt 4B",
+          city: "New York",
+          state: "NY",
+          zip: "10001",
+          country: "USA",
+        },
+      }),
+      "zapsnag-order",
+      { isOrder: true, orderId: ORDER_ID, buyerPubkey: ALICE }
+    );
+    return { ...event, sig: "", read: true };
+  }
+  const deliveryAddress =
+    "Alice, 123 Bitcoin Blvd, Apt 4B, New York, NY, 10001, USA";
+
+  it("shows the seller the delivery address and item", async () => {
+    renderDashboard(BOB, [await flashSaleOrder("Red mug")], {
+      sellerOnly: true,
+    });
+
+    expect(await screen.findByText(deliveryAddress)).toBeInTheDocument();
+    expect(
+      screen.getByRole("cell", { name: "Red mug x 1" })
+    ).toBeInTheDocument();
+  });
+
+  it("shows older orders without a title or registered participants", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    renderDashboard(BOB, [await flashSaleOrder()], { sellerOnly: true });
+
+    expect(await screen.findByText(deliveryAddress)).toBeInTheDocument();
+  });
+});
+
 describe("OrdersDashboard own review", () => {
   beforeEach(() => {
     jest.clearAllMocks();

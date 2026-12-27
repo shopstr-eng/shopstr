@@ -409,6 +409,7 @@ describe("ZapsnagButton Component", () => {
       type: "zapsnag_order",
       orderId: "1234-order-id",
       item: mockProduct.id,
+      title: mockProduct.title,
       shipping: {
         name: "Buyer",
         address: "Road",

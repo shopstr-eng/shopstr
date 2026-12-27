@@ -126,6 +126,44 @@ export const isCheckoutOrderSubject = (subject: string | undefined) =>
   subject === "order-receipt" ||
   subject === "zapsnag-order";
 
+/**
+ * Flash sale orders carry the delivery details as JSON in the message content
+ * instead of in tags. The buyer controls the content, so check every field.
+ */
+export function parseFlashSaleOrder(content: string): {
+  address?: string;
+  title?: string;
+} {
+  let order;
+  try {
+    order = JSON.parse(content);
+  } catch {
+    return {};
+  }
+  if (order?.type !== "zapsnag_order") return {};
+
+  const text = (value: unknown) =>
+    typeof value === "string" ? value.trim() : "";
+  const shipping = order.shipping ?? {};
+  const address = [
+    shipping.name,
+    shipping.address,
+    shipping.unit,
+    shipping.city,
+    shipping.state,
+    shipping.zip,
+    shipping.country,
+  ]
+    .map(text)
+    .filter(Boolean)
+    .join(", ");
+
+  return {
+    ...(address && { address }),
+    ...(text(order.title) && { title: text(order.title) }),
+  };
+}
+
 export function parseOrderItemQuantity(itemTag?: string[]): number | undefined {
   const quantity = Number(itemTag?.[2]);
   return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : undefined;

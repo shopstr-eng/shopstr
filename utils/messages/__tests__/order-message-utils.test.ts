@@ -3,6 +3,7 @@ import {
   getOrderConsolidationKey,
   getLatestShippingInfo,
   getOrderStatusLookupKeys,
+  parseFlashSaleOrder,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
 } from "../order-message-utils";
@@ -188,5 +189,17 @@ describe("order-message-utils", () => {
     expect(lookupKeys).toContain("order-456");
     expect(lookupKeys).toContain(groupingKey);
     expect(lookupKeys).toContain("msg-9");
+  });
+
+  test.each([
+    ["plain text", "hello"],
+    ["null", "null"],
+    ["missing shipping", '{"type":"zapsnag_order"}'],
+    [
+      "fields that are not text",
+      '{"type":"zapsnag_order","title":{},"shipping":{"name":1,"city":["x"]}}',
+    ],
+  ])("parseFlashSaleOrder returns nothing for %s", (_name, content) => {
+    expect(parseFlashSaleOrder(content)).toEqual({});
   });
 });

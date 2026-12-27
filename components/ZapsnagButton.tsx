@@ -267,6 +267,7 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
         type: "zapsnag_order",
         orderId: orderId,
         item: product.id,
+        title: product.title,
         shipping: shippingInfo,
       });
 
