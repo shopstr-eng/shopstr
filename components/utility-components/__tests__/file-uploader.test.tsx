@@ -3,41 +3,37 @@ import "@testing-library/jest-dom";
 
 import { FileUploaderButton } from "../file-uploader";
 
-jest.mock(
-  "@heroui/react",
-  () => ({
-    Button: ({
-      children,
-      className,
-      onClick,
-      type = "button",
-      ...props
-    }: any) => (
-      <button type={type} className={className} onClick={onClick} {...props}>
-        {children}
-      </button>
-    ),
-    Progress: (props: any) => <div data-testid="progress" {...props} />,
-    Input: ({
-      isDisabled,
-      onChange,
-      onKeyDown,
-      placeholder,
-      type,
-      value,
-    }: any) => (
-      <input
-        disabled={isDisabled}
-        onChange={onChange}
-        onKeyDown={onKeyDown}
-        placeholder={placeholder}
-        type={type}
-        value={value}
-      />
-    ),
-  }),
-  { virtual: true }
-);
+jest.mock("@heroui/react", () => ({
+  Button: ({
+    children,
+    className,
+    onClick,
+    type = "button",
+    ...props
+  }: any) => (
+    <button type={type} className={className} onClick={onClick} {...props}>
+      {children}
+    </button>
+  ),
+  Progress: (props: any) => <div data-testid="progress" {...props} />,
+  Input: ({
+    isDisabled,
+    onChange,
+    onKeyDown,
+    placeholder,
+    type,
+    value,
+  }: any) => (
+    <input
+      disabled={isDisabled}
+      onChange={onChange}
+      onKeyDown={onKeyDown}
+      placeholder={placeholder}
+      type={type}
+      value={value}
+    />
+  ),
+}));
 
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   blossomUploadImages: jest.fn(),

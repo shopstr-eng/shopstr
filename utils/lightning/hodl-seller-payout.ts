@@ -187,25 +187,27 @@ export async function payoutToSeller(
             return { status: "abandoned" };
           }
           await row.recordAttempt();
+          let state: PaymentState;
           try {
-            const state = await deps.sendPayment(
+            state = await deps.sendPayment(
               invoice.paymentRequest,
               row.amountSats
-            );
-            if (state.status === "succeeded") {
-              await row.finish("paid", null);
-              return { status: "paid" };
-            }
-            await row.finish(
-              state.status === "failed" ? "failed" : "pending",
-              "Payment not confirmed; reconcile with LND before retrying"
             );
           } catch {
             await row.finish(
               "pending",
               "Payment outcome unknown; reconcile with LND before retrying"
             );
+            return { status: "unverified" };
           }
+          if (state.status === "succeeded") {
+            await row.finish("paid", null);
+            return { status: "paid" };
+          }
+          await row.finish(
+            state.status === "failed" ? "failed" : "pending",
+            "Payment not confirmed; reconcile with LND before retrying"
+          );
           return { status: "unverified" };
         }
       )) ?? { status: "in_progress" }

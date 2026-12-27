@@ -3,6 +3,7 @@ import { Button, Input, Select, SelectItem, Spinner } from "@heroui/react";
 import { SettingsBreadCrumbs } from "@/components/settings/settings-bread-crumbs";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import ProtectedRoute from "@/components/utility-components/protected-route";
+import ConfirmationModal from "@/components/utility-components/confirmation-modal";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import { NostrEventTemplate } from "@/utils/nostr/nostr-manager";
 import {
@@ -42,7 +43,10 @@ const ApiKeysPage = () => {
   const [newKeyPermission, setNewKeyPermission] = useState("read");
   const [createdKey, setCreatedKey] = useState<string | null>(null);
   const [showCreatedKey, setShowCreatedKey] = useState(false);
-  const { copied, copy } = useCopyToClipboard();
+  const { copied: isEndpointCopied, copy: copyEndpoint } = useCopyToClipboard();
+  const { copied: isKeyCopied, copy: copyKey } = useCopyToClipboard();
+  const [keyToRevoke, setKeyToRevoke] = useState<ApiKeyItem | null>(null);
+  const [revokingKeyId, setRevokingKeyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -100,6 +104,7 @@ const ApiKeysPage = () => {
     }
     setIsCreating(true);
     setError(null);
+    setSuccessMessage(null);
     setCreatedKey(null);
     setShowCreatedKey(false);
     try {
@@ -145,8 +150,12 @@ const ApiKeysPage = () => {
       setError("Please sign in with a Nostr signer to manage API keys.");
       return;
     }
+    if (revokingKeyId !== null) return;
     setError(null);
     setSuccessMessage(null);
+    setCreatedKey(null);
+    setShowCreatedKey(false);
+    setRevokingKeyId(id);
     try {
       const signedEvent = await signProof(
         buildMcpRequestProofTemplate(
@@ -170,11 +179,16 @@ const ApiKeysPage = () => {
       }
     } catch {
       setError("Failed to revoke API key.");
+    } finally {
+      setRevokingKeyId(null);
     }
   };
 
-  const handleCopy = (text: string) => {
-    void copy(text);
+  const handleConfirmRevoke = () => {
+    if (!keyToRevoke) return;
+    const { id } = keyToRevoke;
+    setKeyToRevoke(null);
+    void handleRevoke(id);
   };
 
   const formatDate = (dateStr: string | null) => {
@@ -195,7 +209,7 @@ const ApiKeysPage = () => {
 
   return (
     <ProtectedRoute>
-      <div className="bg-light-bg dark:bg-dark-bg flex h-full flex-col pt-24">
+      <div className="bg-light-bg dark:bg-dark-bg flex min-h-screen flex-col pt-24">
         <div className="mx-auto w-full px-4 lg:w-1/2 xl:w-2/5">
           <SettingsBreadCrumbs />
 
@@ -220,10 +234,16 @@ const ApiKeysPage = () => {
                   {mcpEndpointUrl}
                 </code>
                 <button
-                  onClick={() => handleCopy(mcpEndpointUrl)}
+                  type="button"
+                  aria-label="Copy MCP endpoint URL"
+                  onClick={() => void copyEndpoint(mcpEndpointUrl)}
                   className="bg-light-bg dark:bg-dark-bg rounded-lg p-2 transition-colors hover:opacity-70"
                 >
-                  <ClipboardDocumentIcon className="text-light-text dark:text-dark-text h-5 w-5" />
+                  {isEndpointCopied ? (
+                    <CheckCircleIcon className="h-5 w-5 text-green-600" />
+                  ) : (
+                    <ClipboardDocumentIcon className="text-light-text dark:text-dark-text h-5 w-5" />
+                  )}
                 </button>
               </div>
               <div className="bg-light-bg dark:bg-dark-bg mt-3 rounded-lg p-3">
@@ -259,6 +279,7 @@ const ApiKeysPage = () => {
               <p className="mb-2 text-sm font-bold text-green-800 dark:text-green-300">
                 API key created! Copy it now — it won&apos;t be shown again.{" "}
                 <button
+                  type="button"
                   className="text-blue-500 underline hover:text-blue-700"
                   onClick={() => setShowCreatedKey((prev) => !prev)}
                 >
@@ -272,10 +293,12 @@ const ApiKeysPage = () => {
                   {createdKey}
                 </code>
                 <button
-                  onClick={() => handleCopy(createdKey)}
+                  type="button"
+                  aria-label="Copy API key"
+                  onClick={() => void copyKey(createdKey)}
                   className="bg-light-bg dark:bg-dark-bg rounded-lg p-2 transition-colors hover:opacity-70"
                 >
-                  {copied ? (
+                  {isKeyCopied ? (
                     <CheckCircleIcon className="h-5 w-5 text-green-600" />
                   ) : (
                     <ClipboardDocumentIcon className="text-light-text dark:text-dark-text h-5 w-5" />
@@ -393,7 +416,9 @@ const ApiKeysPage = () => {
                           color="danger"
                           variant="light"
                           size="sm"
-                          onClick={() => handleRevoke(key.id)}
+                          isDisabled={revokingKeyId !== null}
+                          isLoading={revokingKeyId === key.id}
+                          onClick={() => setKeyToRevoke(key)}
                         >
                           <TrashIcon className="h-4 w-4" />
                           Revoke
@@ -407,6 +432,17 @@ const ApiKeysPage = () => {
           </div>
         </div>
       </div>
+      <ConfirmationModal
+        isOpen={keyToRevoke !== null}
+        title="Revoke API Key"
+        message={`Are you sure you want to revoke "${keyToRevoke?.name ?? ""}"? Any integrations using it will stop working immediately. This action cannot be undone.`}
+        confirmText="Revoke"
+        cancelText="Cancel"
+        isDangerous={true}
+        isLoading={revokingKeyId !== null}
+        onConfirm={handleConfirmRevoke}
+        onCancel={() => setKeyToRevoke(null)}
+      />
     </ProtectedRoute>
   );
 };

@@ -7,19 +7,14 @@ import {
 } from "nostr-tools";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { SimplePool } from "nostr-tools";
-import {
-  createCipheriv,
-  createDecipheriv,
-  randomBytes,
-  createHash,
-} from "crypto";
 import { NostrEvent } from "@/utils/types/types";
 import { cacheEvent, cacheEventStrict } from "@/utils/db/db-service";
 import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
 import { countAcceptingRelays } from "@/utils/nostr/relay-results";
-
-const ALGORITHM = "aes-256-gcm";
-const AUTH_TAG_BYTES = 16;
+import {
+  decryptMcpSecret,
+  encryptMcpSecret,
+} from "@/utils/mcp/secret-encryption";
 
 export const MCP_RELAY_ALLOWLIST = new Set([
   "wss://relay.damus.io",
@@ -42,43 +37,12 @@ function filterAllowedRelays(urls: string[]): string[] {
   return allowed;
 }
 
-function getEncryptionKey(): Uint8Array {
-  const envKey = process.env.MCP_ENCRYPTION_KEY;
-  if (!envKey) {
-    throw new Error(
-      "MCP_ENCRYPTION_KEY environment variable is required for agent key storage"
-    );
-  }
-  return Uint8Array.from(createHash("sha256").update(envKey).digest());
-}
-
 export function encryptNsec(nsec: string): string {
-  const key = getEncryptionKey();
-  const iv = Uint8Array.from(randomBytes(16));
-  const cipher = createCipheriv(ALGORITHM, key, iv);
-  let encrypted = cipher.update(nsec, "utf8", "hex");
-  encrypted += cipher.final("hex");
-  const authTag = cipher.getAuthTag().toString("hex");
-  return `${Buffer.from(iv).toString("hex")}:${authTag}:${encrypted}`;
+  return encryptMcpSecret(nsec);
 }
 
 export function decryptNsec(encryptedData: string): string {
-  const key = getEncryptionKey();
-  const [ivHex, authTagHex, encrypted] = encryptedData.split(":");
-  if (!ivHex || !authTagHex || !encrypted) {
-    throw new Error("Invalid encrypted nsec format");
-  }
-  // Without the expected length, a shortened tag would be accepted.
-  const decipher = createDecipheriv(
-    ALGORITHM,
-    key,
-    Uint8Array.from(Buffer.from(ivHex, "hex")),
-    { authTagLength: AUTH_TAG_BYTES }
-  );
-  decipher.setAuthTag(Uint8Array.from(Buffer.from(authTagHex, "hex")));
-  let decrypted = decipher.update(encrypted, "hex", "utf8");
-  decrypted += decipher.final("utf8");
-  return decrypted;
+  return decryptMcpSecret(encryptedData);
 }
 
 export function nsecToPrivateKeyBytes(nsec: string): Uint8Array {

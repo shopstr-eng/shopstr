@@ -17,6 +17,12 @@ import {
 import type { NostrEvent, NostrMessageEvent } from "@/utils/types/types";
 import type { StoredHodlOrder } from "@/utils/db/hodl-order-store";
 import { fetchGiftWrappedChatsAndMessages } from "@/utils/nostr/fetch-service";
+import { constructGiftWrappedEvent } from "@/utils/nostr/gift-wrap";
+import {
+  buildEcashPaymentMessage,
+  buildLightningPaymentMessage,
+  buildPaymentEventOptions,
+} from "@/utils/payments/checkout-messages";
 import { generateKeys } from "@/utils/nostr/key-utilities";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import type { NostrManager } from "@/utils/nostr/nostr-manager";
@@ -38,10 +44,12 @@ jest.mock("@/utils/nostr/nip98-auth", () => ({
 }));
 
 const publishReviewEventMock = jest.fn();
+const deleteEventMock = jest.fn();
 
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   ...jest.requireActual("@/utils/nostr/nostr-helper-functions"),
   publishReviewEvent: (...args: unknown[]) => publishReviewEventMock(...args),
+  deleteEvent: (...args: unknown[]) => deleteEventMock(...args),
 }));
 
 jest.mock("@/utils/nostr/key-utilities", () => ({
@@ -70,15 +78,20 @@ jest.mock(
     ({
       productData,
       showModal,
+      handleDelete,
     }: {
-      productData: { title: string };
+      productData: { id: string; title: string };
       showModal: boolean;
+      handleDelete: (productId: string) => void;
     }) =>
-      showModal ? <div role="dialog">{productData.title}</div> : null
-);
-jest.mock(
-  "@/components/utility-components/address-change-modal",
-  () => () => null
+      showModal ? (
+        <div role="dialog">
+          {productData.title}
+          <button onClick={() => handleDelete(productData.id)}>
+            Delete Listing
+          </button>
+        </div>
+      ) : null
 );
 
 const buyerKey = new Uint8Array(32).fill(1);
@@ -150,6 +163,7 @@ function renderDashboard(
     signer = { getPubKey: async () => viewer, sign: jest.fn() },
     nostr = {},
     addNewlyCreatedMessageEvent = jest.fn(),
+    removeDeletedProductEvent = jest.fn(),
   }: {
     productReviewsData?: Map<string, Map<string, Map<string, string[][]>>>;
     productEvents?: NostrEvent[];
@@ -157,6 +171,7 @@ function renderDashboard(
     signer?: Partial<NostrSigner>;
     nostr?: Partial<NostrManager>;
     addNewlyCreatedMessageEvent?: jest.Mock;
+    removeDeletedProductEvent?: jest.Mock;
   } = {}
 ) {
   const chatsMap = new Map<string, NostrMessageEvent[]>([["chat", messages]]);
@@ -182,7 +197,9 @@ function renderDashboard(
             } as any
           }
         >
-          <ProductContext.Provider value={{ productEvents } as any}>
+          <ProductContext.Provider
+            value={{ productEvents, removeDeletedProductEvent } as any}
+          >
             <ChatsContext.Provider
               value={
                 {
@@ -287,6 +304,44 @@ describe("OrdersDashboard listing previews", () => {
     expect(
       screen.queryByRole("button", { name: /Coffee|Unknown Product/ })
     ).not.toBeInTheDocument();
+  });
+
+  async function deleteCoffee() {
+    const coffee = listing("coffee", "Coffee", 1);
+    const removeDeletedProductEvent = jest.fn();
+    renderDashboard(
+      BOB,
+      [orderMessage(ALICE, { productAddress: `30402:${BOB}:coffee` })],
+      { productEvents: [coffee], sellerOnly: true, removeDeletedProductEvent }
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Coffee x 1" })
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Delete Listing" })
+    );
+    expect(deleteEventMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      [coffee.id],
+      30402,
+      [`30402:${BOB}:coffee`]
+    );
+    return { coffee, removeDeletedProductEvent };
+  }
+
+  it("deletes a listing by event id and address", async () => {
+    deleteEventMock.mockResolvedValueOnce(undefined);
+    const { coffee, removeDeletedProductEvent } = await deleteCoffee();
+    expect(removeDeletedProductEvent).toHaveBeenCalledWith(coffee.id);
+  });
+
+  it("keeps the listing when the deletion fails", async () => {
+    const consoleError = jest.spyOn(console, "error").mockImplementation();
+    deleteEventMock.mockRejectedValueOnce(new Error("No relay accepted"));
+    const { removeDeletedProductEvent } = await deleteCoffee();
+    expect(removeDeletedProductEvent).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 });
 
@@ -515,7 +570,7 @@ describe("OrdersDashboard status trust", () => {
   });
 });
 
-describe("OrdersDashboard return requests", () => {
+describe("OrdersDashboard buyer requests", () => {
   const receipt = () => orderMessage(ALICE, { subject: "order-receipt" });
   const accepted = [{ status: "fulfilled", value: "accepted" }];
 
@@ -753,8 +808,7 @@ describe("OrdersDashboard return requests", () => {
     expect(screen.queryByText("Refund Requested")).not.toBeInTheDocument();
   });
 
-  it("uses the saved buyer and seller for Lightning escrow orders", async () => {
-    fetchOrderParticipantsMock.mockResolvedValue({});
+  function mockSavedEscrow() {
     const escrow: StoredHodlOrder = {
       paymentHash: "d".repeat(64),
       buyerPubkey: ALICE,
@@ -770,12 +824,205 @@ describe("OrdersDashboard return requests", () => {
       ok: true,
       json: async () => ({ orders: [escrow], statuses: {} }),
     }));
+    return escrow;
+  }
+
+  it("uses the saved buyer and seller for Lightning escrow orders", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    const escrow = mockSavedEscrow();
     renderDashboard(BOB, [
       request(ALICE, "Escrow return request", { orderId: escrow.paymentHash }),
+      addressChange(ALICE, "9 Relay Road", { orderId: escrow.paymentHash }),
     ]);
 
     expect(await screen.findByText("Refund Request")).toBeInTheDocument();
     expect(fetchOrderParticipantsMock).not.toHaveBeenCalled();
+    // Escrow orders take their address from the server record.
+    expect(screen.queryByText("9 Relay Road")).not.toBeInTheDocument();
+  });
+
+  it("shows a return request on the saved escrow order when another message has its id", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    const { paymentHash } = mockSavedEscrow();
+    renderDashboard(BOB, [
+      orderMessage(MALLORY, { orderId: paymentHash, createdAt: 1 }),
+      request(ALICE, "Escrow return request", { orderId: paymentHash }),
+    ]);
+
+    expect(await screen.findByText("Refund Request")).toBeInTheDocument();
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+  });
+
+  // The tags the MCP update_order_address tool sends.
+  function addressChange(
+    sender: string,
+    address: string,
+    options: { seller?: string; orderId?: string; createdAt?: number } = {}
+  ): NostrMessageEvent {
+    return {
+      ...orderMessage(sender, { createdAt: options.createdAt }),
+      content: `New Address: ${address}`,
+      tags: [
+        ["p", options.seller ?? BOB],
+        ["subject", "address-change"],
+        ["order", options.orderId ?? ORDER_ID],
+        ["address", address],
+      ],
+    };
+  }
+
+  const paidOrder = () => {
+    const message = orderMessage(ALICE, { subject: "order-payment" });
+    return {
+      ...message,
+      tags: [...message.tags, ["address", "1 Old Street"]],
+    };
+  };
+
+  async function submitAddressChange(address: string) {
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Change Address" })
+    );
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "New Delivery Address" }),
+      address
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Update Address" })
+    );
+  }
+
+  it("sends an address change and reloads it for both parties", async () => {
+    const signer = signerFor(buyerKey);
+    const publish = jest.fn().mockResolvedValue(accepted);
+    const buyer = renderDashboard(ALICE, [paidOrder()], {
+      signer,
+      nostr: { publish },
+    });
+    await submitAddressChange("2 New Street");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    );
+    const wraps = publish.mock.calls.map(([wrap]) => wrap);
+    buyer.unmount();
+
+    for (const [index, key] of [sellerKey, buyerKey].entries()) {
+      const messages = await loadInbox(wraps[index], signerFor(key));
+      const reloaded = renderDashboard(getPublicKey(key), [
+        paidOrder(),
+        ...messages,
+      ]);
+      expect(await screen.findByText("2 New Street")).toBeInTheDocument();
+      expect(screen.queryByText("1 Old Street")).not.toBeInTheDocument();
+      reloaded.unmount();
+    }
+  });
+
+  it("keeps the address form open when no relay accepts the change", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const addNewlyCreatedMessageEvent = jest.fn();
+    try {
+      renderDashboard(ALICE, [paidOrder()], {
+        signer: signerFor(buyerKey),
+        nostr: { publish: jest.fn().mockResolvedValue([]) },
+        addNewlyCreatedMessageEvent,
+      });
+      await submitAddressChange("2 New Street");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "No relay accepted the message."
+      );
+      expect(addNewlyCreatedMessageEvent).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each(["oldest first", "newest first"])(
+    "applies only the buyer's newest address change, received %s",
+    async (order) => {
+      const changes = [
+        addressChange(ALICE, "2 New Street", { createdAt: 100 }),
+        addressChange(ALICE, "3 Newer Street", { createdAt: 101 }),
+        addressChange(ALICE, "Wrong seller", {
+          seller: MALLORY,
+          createdAt: 102,
+        }),
+        addressChange(ALICE, "Wrong order", { orderId: "unknown-order" }),
+        addressChange(BOB, "Sent by the seller", { createdAt: 103 }),
+        addressChange(MALLORY, "Sent by a stranger", { createdAt: 104 }),
+      ];
+      if (order === "newest first") changes.reverse();
+      renderDashboard(BOB, [paidOrder(), ...changes]);
+
+      expect(await screen.findByText("3 Newer Street")).toBeInTheDocument();
+      expect(screen.getAllByRole("row")).toHaveLength(2);
+      expect(fetchOrderParticipantsMock).toHaveBeenCalledWith(
+        expect.anything(),
+        [ORDER_ID]
+      );
+    }
+  );
+
+  it.each([
+    [
+      "an escrow payment tag",
+      () => {
+        const message = orderMessage(MALLORY, { createdAt: 200 });
+        return {
+          ...message,
+          tags: [...message.tags, ["payment", "hodl", "f".repeat(64)]],
+        };
+      },
+    ],
+    [
+      "the order id as its message id",
+      () => {
+        const message = orderMessage(MALLORY);
+        return {
+          ...message,
+          id: ORDER_ID,
+          tags: message.tags.filter(([name]) => name !== "order"),
+        };
+      },
+    ],
+  ])(
+    "applies the buyer's change next to another message with %s",
+    async (_name, otherMessage) => {
+      renderDashboard(BOB, [
+        otherMessage(),
+        paidOrder(),
+        addressChange(ALICE, "2 New Street"),
+      ]);
+
+      expect(await screen.findByText("2 New Street")).toBeInTheDocument();
+    }
+  );
+
+  it.each([
+    ["confirmed", true],
+    ["shipped", false],
+    ["completed", false],
+  ])(
+    "for a %s order, offers an address change: %s",
+    async (status, offered) => {
+      renderDashboard(ALICE, [paidOrder(), orderMessage(BOB, { status })]);
+
+      await expectStatus(status);
+      expect(
+        screen.queryAllByRole("button", { name: "Change Address" })
+      ).toHaveLength(offered ? 1 : 0);
+    }
+  );
+
+  it("does not offer or apply an address change when the buyer cannot be verified", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    renderDashboard(ALICE, [paidOrder(), addressChange(ALICE, "2 New Street")]);
+
+    await expectStatus("pending");
+    expect(screen.getByText("1 Old Street")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Change Address" })
+    ).not.toBeInTheDocument();
   });
 });
 
@@ -826,6 +1073,77 @@ describe("OrdersDashboard seller payouts", () => {
     jest.mocked(getSatoshiValue).mockResolvedValue(0);
   });
 
+  async function checkoutPayment(
+    kind: "ecash" | "lightning" | "fee-change",
+    buyerPubkey = ALICE
+  ): Promise<NostrMessageEvent> {
+    const details = {
+      buyerNpub: nip19.npubEncode(buyerPubkey),
+      title: "Coffee",
+      productDetails: "",
+    };
+    const token = kind === "fee-change" ? "cashuAchange" : "cashuApayment";
+    const lnurl = "seller@example.com";
+    const content =
+      kind === "lightning"
+        ? buildLightningPaymentMessage({ ...details, lnurl })
+        : kind === "fee-change"
+          ? `Overpaid fee change: ${token}`
+          : buildEcashPaymentMessage({ ...details, token });
+    const event = await constructGiftWrappedEvent(
+      getPublicKey(new Uint8Array(32).fill(3)),
+      BOB,
+      content,
+      "order-payment",
+      buildPaymentEventOptions({
+        orderId: ORDER_ID,
+        buyerPubkey,
+        productAddress: PRODUCT_ADDRESS,
+        quantity: 1,
+        paymentType: kind === "lightning" ? "lightning" : "ecash",
+        paymentReference: kind === "lightning" ? lnurl : token,
+        orderAmount: kind === "fee-change" ? 12 : 20000,
+      })
+    );
+    return { ...event, sig: "", read: true };
+  }
+
+  it.each([
+    ["Cashu", ["ecash"]],
+    ["Lightning", ["lightning", "fee-change"]],
+    ["Lightning", ["fee-change", "lightning"]],
+  ] as const)(
+    "reports the checkout payout for %s with messages %j",
+    async (method, kinds) => {
+      const messages = await Promise.all(
+        kinds.map((kind) => checkoutPayment(kind))
+      );
+      renderDashboard(BOB, messages, sellerView);
+      expect(
+        await screen.findByRole("cell", { name: "20,000 sats" })
+      ).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Payouts" }));
+      const table = within(
+        screen.getByRole("table", { name: "Seller payouts" })
+      );
+      expect(table.getByRole("cell", { name: "Reported" })).toBeVisible();
+      expect(table.getByRole("cell", { name: method })).toBeVisible();
+      expect(table.getByRole("cell", { name: "20,000 sats" })).toBeVisible();
+      expect(table.getAllByRole("row")).toHaveLength(2);
+      expect(screen.getByText("0 sats confirmed")).toBeVisible();
+    }
+  );
+
+  it("does not report an ephemeral payment with a different buyer tag", async () => {
+    renderDashboard(BOB, [await checkoutPayment("ecash", MALLORY)], sellerView);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Payouts" })
+    );
+    expect(
+      await screen.findByRole("cell", { name: "Needs review" })
+    ).toBeVisible();
+  });
+
   it("uses the recorded Cashu payout for the seller row, totals, and chart", async () => {
     renderDashboard(BOB, [payout("ecash", "20000")], sellerView);
 
@@ -845,6 +1163,88 @@ describe("OrdersDashboard seller payouts", () => {
     expect(jest.mocked(Line).mock.lastCall?.[0].data.datasets[0]?.data).toEqual(
       [20]
     );
+  });
+
+  it("shows confirmed, pending, and reported payouts once for the signed-in seller", async () => {
+    const confirmed: StoredHodlOrder = {
+      paymentHash: "a".repeat(64),
+      buyerPubkey: ALICE,
+      sellerPubkey: BOB,
+      arbiterPubkey: MALLORY,
+      status: "settled",
+      payoutStatus: "paid",
+      payoutConfirmedAt: 1_700_172_800,
+      amountSats: 21000,
+      createdAt: 1_700_000_000,
+      details: null,
+    };
+    const pending: StoredHodlOrder = {
+      ...confirmed,
+      paymentHash: "b".repeat(64),
+      payoutStatus: "pending",
+      payoutConfirmedAt: undefined,
+    };
+    const purchase: StoredHodlOrder = {
+      ...confirmed,
+      paymentHash: "c".repeat(64),
+      buyerPubkey: BOB,
+      sellerPubkey: ALICE,
+    };
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url === "/api/lightning/hodl-orders"
+          ? { orders: [confirmed, pending, purchase] }
+          : { statuses: {} },
+    }));
+    renderDashboard(
+      BOB,
+      [payout("ecash", "20000"), payout("ecash", "20000")],
+      sellerView
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Payouts" })
+    );
+    const table = within(screen.getByRole("table", { name: "Seller payouts" }));
+    expect(await table.findByRole("cell", { name: "Confirmed" })).toBeVisible();
+    expect(table.getByRole("cell", { name: "Pending" })).toBeVisible();
+    expect(table.getByRole("cell", { name: "Reported" })).toBeVisible();
+    expect(table.getAllByRole("row")).toHaveLength(4);
+    expect(table.queryByText(purchase.paymentHash)).not.toBeInTheDocument();
+    expect(table.getByRole("cell", { name: "20,000 sats" })).toBeVisible();
+    expect(table.getByRole("cell", { name: "21,000 sats" })).toBeVisible();
+    expect(
+      table.getByRole("cell", {
+        name: new Date(
+          confirmed.payoutConfirmedAt! * 1000
+        ).toLocaleDateString(),
+      })
+    ).toBeVisible();
+    expect(screen.getByText("21,000 sats confirmed")).toBeVisible();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Back to orders" })
+    );
+    expect(
+      screen.getByRole("heading", { name: "Seller Orders Dashboard" })
+    ).toBeVisible();
+  });
+
+  it("flags conflicting reports for review without showing either as the payout", async () => {
+    renderDashboard(
+      BOB,
+      [payout("ecash", "20000"), payout("ecash", "22000")],
+      sellerView
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Payouts" })
+    );
+    const table = within(screen.getByRole("table", { name: "Seller payouts" }));
+    expect(table.getByRole("cell", { name: "Needs review" })).toBeVisible();
+    expect(table.queryByRole("cell", { name: /sats/ })).not.toBeInTheDocument();
+    expect(screen.getByText("0 sats confirmed")).toBeVisible();
   });
 
   it.each([false, true])(

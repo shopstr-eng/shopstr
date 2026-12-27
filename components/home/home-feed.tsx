@@ -2,9 +2,7 @@
 
 import { useContext, useEffect, useState } from "react";
 import { ShopMapContext } from "@/utils/context/context";
-import { ShopProfile } from "../../utils/types/types";
 import { sanitizeUrl } from "@braintree/sanitize-url";
-import { useRouter } from "next/router";
 
 import MarketplacePage from "./marketplace";
 
@@ -19,41 +17,21 @@ const HomeFeed = ({
   selectedSection: string;
   setSelectedSection: (value: string) => void;
 }) => {
-  const router = useRouter();
-
-  const [shopBannerURL, setShopBannerURL] = useState("");
-  const [isFetchingShop, setIsFetchingShop] = useState(false);
   const [bannerError, setBannerError] = useState(false);
 
   const shopMapContext = useContext(ShopMapContext);
-
-  useEffect(() => {
-    setIsFetchingShop(true);
-    setBannerError(false);
-    if (
-      focusedPubkey &&
-      shopMapContext.shopData.has(focusedPubkey) &&
-      typeof shopMapContext.shopData.get(focusedPubkey) != "undefined"
-    ) {
-      const shopProfile: ShopProfile | undefined =
-        shopMapContext.shopData.get(focusedPubkey);
-      if (shopProfile) {
-        setShopBannerURL(shopProfile.content.ui.banner);
-      }
-    }
-    setIsFetchingShop(false);
-  }, [focusedPubkey, shopMapContext, router.pathname]);
+  const shopBannerURL =
+    shopMapContext.shopData.get(focusedPubkey)?.content.ui?.banner ?? "";
 
   useEffect(() => {
     setBannerError(false);
-  }, [shopBannerURL]);
+  }, [focusedPubkey, shopBannerURL]);
 
   const safeBannerUrl = shopBannerURL ? sanitizeUrl(shopBannerURL) : "";
   const showBanner = Boolean(
     focusedPubkey &&
     safeBannerUrl &&
     safeBannerUrl !== "about:blank" &&
-    !isFetchingShop &&
     !bannerError
   );
 

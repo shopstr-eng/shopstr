@@ -831,4 +831,170 @@ describe("PayButton Component", () => {
       expect(loadingElement).toBeInTheDocument();
     });
   });
+
+  test("preserves concurrent same-mint proofs and history added while melt is in flight", async () => {
+    const concurrentSameMintProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 25,
+      secret: "concurrent_mint_recovery_secret",
+    };
+    const concurrentHistoryEntry = {
+      type: 3,
+      amount: 25,
+      date: 1700000000,
+    };
+
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(98),
+      fee_reserve: cashuAmount(2),
+      quote: "concurrent-paid-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({
+      keep: [],
+      send: [{ id: "00d0a1b24d1c1a53", amount: 100, secret: "mock_secret" }],
+    });
+    mockMeltProofs.mockImplementation(async () => {
+      // Simulate MintRecoveryBoot or another tab persisting a newly minted
+      // proof on the SAME mint keyset and a history entry mid-melt.
+      const currentTokens = JSON.parse(
+        localStorageMock.getItem("tokens") || "[]"
+      );
+      localStorageMock.setItem(
+        "tokens",
+        JSON.stringify([...currentTokens, concurrentSameMintProof])
+      );
+      localStorageMock.setItem(
+        "history",
+        JSON.stringify([concurrentHistoryEntry])
+      );
+      return {
+        quote: { state: "PAID" },
+        change: [{ id: "00d0a1b24d1c1a53", amount: 2, secret: "change_2" }],
+      };
+    });
+    (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: "lnbc100n..." } });
+
+    const modal = screen.getByRole("dialog");
+    fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+    await waitFor(() => {
+      expect(mockMeltProofs).toHaveBeenCalled();
+    });
+    await waitFor(() => {
+      expect(publishProofEvent).toHaveBeenCalled();
+    });
+
+    const savedTokens = JSON.parse(localStorageMock.getItem("tokens") || "[]");
+    expect(savedTokens).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "other_secret" }),
+        expect.objectContaining({ secret: "concurrent_mint_recovery_secret" }),
+        expect.objectContaining({ secret: "change_2" }),
+      ])
+    );
+    expect(savedTokens).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "mock_secret" }),
+      ])
+    );
+
+    const savedHistory = JSON.parse(
+      localStorageMock.getItem("history") || "[]"
+    );
+    expect(savedHistory).toHaveLength(2);
+    expect(savedHistory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(concurrentHistoryEntry),
+        expect.objectContaining({ amount: 98 }),
+      ])
+    );
+  });
+
+  test("preserves concurrent same-mint proofs when melt resolves unpaid or pending", async () => {
+    const concurrentSameMintProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 25,
+      secret: "concurrent_unpaid_secret",
+    };
+
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "concurrent-unpaid-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({
+      keep: [{ id: "00d0a1b24d1c1a53", amount: 48, secret: "keep_48" }],
+      send: [{ id: "00d0a1b24d1c1a53", amount: 52, secret: "send_52" }],
+    });
+    mockMeltProofs.mockImplementation(async () => {
+      const currentTokens = JSON.parse(
+        localStorageMock.getItem("tokens") || "[]"
+      );
+      localStorageMock.setItem(
+        "tokens",
+        JSON.stringify([...currentTokens, concurrentSameMintProof])
+      );
+      throw new Error("Payment failed");
+    });
+    mockCheckMeltQuote.mockResolvedValue({ state: "UNPAID", change: [] });
+    (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: "lnbc50n..." } });
+
+    const modal = screen.getByRole("dialog");
+    fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment failed!")).toBeVisible();
+    });
+
+    const savedTokens = JSON.parse(localStorageMock.getItem("tokens") || "[]");
+    expect(savedTokens).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "other_secret" }),
+        expect.objectContaining({ secret: "concurrent_unpaid_secret" }),
+        expect.objectContaining({ secret: "keep_48" }),
+        expect.objectContaining({ secret: "send_52" }),
+      ])
+    );
+    expect(savedTokens).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "mock_secret" }),
+      ])
+    );
+  });
+
+  test("handles missing active mint without throwing in fee lookup or pay", async () => {
+    (getLocalStorageData as jest.Mock).mockImplementation(() => ({
+      mints: [],
+      tokens: initialTokens,
+      history: [],
+    }));
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: "lnbc100n..." } });
+
+    const modal = screen.getByRole("dialog");
+    fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment failed!")).toBeVisible();
+    });
+    expect(mockCreateMeltQuote).not.toHaveBeenCalled();
+  });
 });

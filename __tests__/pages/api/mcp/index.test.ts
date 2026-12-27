@@ -1909,3 +1909,449 @@ describe("registerPurchaseTools: direct-DB tools", () => {
     });
   });
 });
+
+describe("StreamableHTTP writeHead / headersSent handling", () => {
+  function createStrictNodeLikeResponse() {
+    const endSpy = jest.fn();
+    const writeHeadSpy = jest.fn();
+    const res: MockResponse & {
+      headersSent: boolean;
+      writeHead: (
+        statusCode: number,
+        headers?: Record<string, string | number>
+      ) => unknown;
+      endSpy: jest.Mock;
+      writeHeadSpy: jest.Mock;
+    } = {
+      statusCode: 200,
+      jsonBody: undefined,
+      headers: {},
+      headersSent: false,
+      endSpy,
+      writeHeadSpy,
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload: unknown) {
+        this.jsonBody = payload;
+        this.end();
+        return this;
+      },
+      setHeader(name: string, value: string | number) {
+        if (this.headersSent) {
+          const err = new Error(
+            "Cannot set headers after they are sent to the client"
+          ) as Error & { code?: string };
+          err.code = "ERR_HTTP_HEADERS_SENT";
+          throw err;
+        }
+        this.headers[name] = value;
+        return this;
+      },
+      writeHead(statusCode: number, headers?: Record<string, string | number>) {
+        this.statusCode = statusCode;
+        if (headers) {
+          Object.assign(this.headers, headers);
+        }
+        this.headersSent = true;
+        writeHeadSpy(statusCode, headers);
+        return this;
+      },
+      end(...args: unknown[]) {
+        this.headersSent = true;
+        endSpy(...args);
+        return this;
+      },
+    };
+    return res;
+  }
+
+  it("does not throw ERR_HTTP_HEADERS_SENT when transport calls writeHead before end", async () => {
+    StreamableHTTPServerTransportMock.mockImplementationOnce(
+      (options: Record<string, unknown>) => {
+        const sessionId = "session-strict-1";
+        const instance: FakeTransport = {
+          handleRequest: jest.fn(async (_req, res) => {
+            const onSessionInitialized = options.onsessioninitialized;
+            if (typeof onSessionInitialized === "function") {
+              await onSessionInitialized(sessionId);
+            }
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.end();
+          }),
+          close: jest.fn(),
+          options,
+          sessionId,
+        };
+        transportInstances.push(instance);
+        return instance;
+      }
+    );
+
+    const req = createMockRequest({
+      method: "POST",
+      body: { jsonrpc: "2.0", id: 1, method: "initialize" },
+    });
+    const res = createStrictNodeLikeResponse();
+
+    await expect(
+      handler(req, res as unknown as NextApiResponse)
+    ).resolves.toBeUndefined();
+
+    expect(res.writeHeadSpy).toHaveBeenCalledWith(200, {
+      "content-type": "text/event-stream",
+    });
+    expect(res.endSpy).toHaveBeenCalledTimes(1);
+    expect(res.headers["X-Response-Time"]).toMatch(/^\d+ms$/);
+    expect(recordRequestMock).toHaveBeenCalledTimes(1);
+    expect(recordRequestMock).toHaveBeenCalledWith(
+      expect.any(Number),
+      true,
+      "initialize"
+    );
+  });
+
+  it("completes DELETE and evicts the session when transport flushes headers via writeHead", async () => {
+    StreamableHTTPServerTransportMock.mockImplementationOnce(
+      (options: Record<string, unknown>) => {
+        const sessionId = "session-strict-delete";
+        const instance: FakeTransport = {
+          handleRequest: jest.fn(async (_req, res, parsedBody) => {
+            if (parsedBody?.method === "initialize") {
+              const onSessionInitialized = options.onsessioninitialized;
+              if (typeof onSessionInitialized === "function") {
+                await onSessionInitialized(sessionId);
+              }
+            }
+            res.writeHead(200);
+            res.end();
+          }),
+          close: jest.fn(),
+          options,
+          sessionId,
+        };
+        transportInstances.push(instance);
+        return instance;
+      }
+    );
+
+    const initReq = createMockRequest({
+      method: "POST",
+      body: { jsonrpc: "2.0", id: 1, method: "initialize" },
+    });
+    await handler(
+      initReq,
+      createStrictNodeLikeResponse() as unknown as NextApiResponse
+    );
+
+    recordRequestMock.mockClear();
+
+    const deleteReq = createMockRequest({
+      method: "DELETE",
+      headers: {
+        host: "localhost:5000",
+        "mcp-session-id": "session-strict-delete",
+      },
+      body: undefined,
+    });
+    const deleteRes = createStrictNodeLikeResponse();
+
+    await expect(
+      handler(deleteReq, deleteRes as unknown as NextApiResponse)
+    ).resolves.toBeUndefined();
+
+    expect(deleteRes.endSpy).toHaveBeenCalledTimes(1);
+    expect(deleteRes.headers["X-Response-Time"]).toMatch(/^\d+ms$/);
+    expect(recordRequestMock).toHaveBeenCalledTimes(1);
+
+    // Session must be evicted so a follow-up GET with the same session ID fails with 400.
+    const followUpRes = createMockResponse();
+    await handler(
+      createMockRequest({
+        method: "GET",
+        headers: {
+          host: "localhost:5000",
+          "mcp-session-id": "session-strict-delete",
+        },
+      }),
+      followUpRes as unknown as NextApiResponse
+    );
+    expect(followUpRes.statusCode).toBe(400);
+  });
+
+  it("records metrics only once even if res.end is invoked more than once", async () => {
+    StreamableHTTPServerTransportMock.mockImplementationOnce(
+      (options: Record<string, unknown>) => {
+        const sessionId = "session-double-end";
+        const instance: FakeTransport = {
+          handleRequest: jest.fn(async (_req, res) => {
+            res.writeHead(200);
+            res.end();
+            res.end();
+          }),
+          close: jest.fn(),
+          options,
+          sessionId,
+        };
+        transportInstances.push(instance);
+        return instance;
+      }
+    );
+
+    const req = createMockRequest({
+      method: "POST",
+      body: { jsonrpc: "2.0", id: 1, method: "initialize" },
+    });
+    const res = createStrictNodeLikeResponse();
+
+    await handler(req, res as unknown as NextApiResponse);
+
+    expect(recordRequestMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("evicts session on DELETE even if transport.handleRequest throws", async () => {
+    const initReq = createMockRequest({
+      method: "POST",
+      body: { jsonrpc: "2.0", id: 1, method: "initialize" },
+    });
+    await handler(initReq, createMockResponse() as unknown as NextApiResponse);
+
+    const transport = transportInstances[0]!;
+    transport.handleRequest.mockRejectedValueOnce(new Error("stream aborted"));
+
+    await expect(
+      handler(
+        createMockRequest({
+          method: "DELETE",
+          headers: {
+            host: "localhost:5000",
+            "mcp-session-id": transport.sessionId,
+          },
+        }),
+        createMockResponse() as unknown as NextApiResponse
+      )
+    ).rejects.toThrow("stream aborted");
+
+    const followUpRes = createMockResponse();
+    await handler(
+      createMockRequest({
+        method: "GET",
+        headers: {
+          host: "localhost:5000",
+          "mcp-session-id": transport.sessionId,
+        },
+      }),
+      followUpRes as unknown as NextApiResponse
+    );
+    expect(followUpRes.statusCode).toBe(400);
+  });
+
+  it("records GET SSE latency when headers are sent rather than total open stream duration", async () => {
+    let closeStream!: () => void;
+    StreamableHTTPServerTransportMock.mockImplementationOnce(
+      (options: Record<string, unknown>) => {
+        const sessionId = "session-get-sse";
+        const instance: FakeTransport = {
+          handleRequest: jest.fn(async (req, res, parsedBody) => {
+            if (parsedBody?.method === "initialize") {
+              const onSessionInitialized = options.onsessioninitialized;
+              if (typeof onSessionInitialized === "function") {
+                await onSessionInitialized(sessionId);
+              }
+              res.writeHead(200);
+              res.end();
+              return;
+            }
+
+            if (req.method === "GET") {
+              jest.advanceTimersByTime(15);
+              res.writeHead(200, { "content-type": "text/event-stream" });
+              await new Promise<void>((resolve) => {
+                closeStream = () => {
+                  res.end();
+                  resolve();
+                };
+              });
+            }
+          }),
+          close: jest.fn(),
+          options,
+          sessionId,
+        };
+        transportInstances.push(instance);
+        return instance;
+      }
+    );
+
+    await handler(
+      createMockRequest({
+        method: "POST",
+        body: { jsonrpc: "2.0", id: 1, method: "initialize" },
+      }),
+      createStrictNodeLikeResponse() as unknown as NextApiResponse
+    );
+    recordRequestMock.mockClear();
+
+    const getRes = createStrictNodeLikeResponse();
+    const getPromise = handler(
+      createMockRequest({
+        method: "GET",
+        headers: {
+          host: "localhost:5000",
+          "mcp-session-id": "session-get-sse",
+        },
+        body: undefined,
+      }),
+      getRes as unknown as NextApiResponse
+    );
+
+    // Flush microtasks up to writeHead inside handleRequest.
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(getRes.headers["X-Response-Time"]).toBe("15ms");
+    expect(recordRequestMock).toHaveBeenCalledTimes(1);
+    expect(recordRequestMock).toHaveBeenCalledWith(15, true, undefined);
+
+    // Simulate leaving the SSE stream open for 600ms before closing.
+    jest.advanceTimersByTime(600);
+    closeStream();
+    await getPromise;
+
+    expect(getRes.endSpy).toHaveBeenCalledTimes(1);
+    expect(recordRequestMock).toHaveBeenCalledTimes(1);
+    expect(recordRequestMock).toHaveBeenCalledWith(15, true, undefined);
+  });
+
+  it("records success=false when GET writeHead sends a >=400 status", async () => {
+    StreamableHTTPServerTransportMock.mockImplementationOnce(
+      (options: Record<string, unknown>) => {
+        const sessionId = "session-get-error";
+        const instance: FakeTransport = {
+          handleRequest: jest.fn(async (req, res, parsedBody) => {
+            if (parsedBody?.method === "initialize") {
+              const onSessionInitialized = options.onsessioninitialized;
+              if (typeof onSessionInitialized === "function") {
+                await onSessionInitialized(sessionId);
+              }
+              res.writeHead(200);
+              res.end();
+              return;
+            }
+
+            if (req.method === "GET") {
+              jest.advanceTimersByTime(8);
+              res.writeHead(406, { "content-type": "application/json" });
+              res.end();
+            }
+          }),
+          close: jest.fn(),
+          options,
+          sessionId,
+        };
+        transportInstances.push(instance);
+        return instance;
+      }
+    );
+
+    await handler(
+      createMockRequest({
+        method: "POST",
+        body: { jsonrpc: "2.0", id: 1, method: "initialize" },
+      }),
+      createStrictNodeLikeResponse() as unknown as NextApiResponse
+    );
+    recordRequestMock.mockClear();
+
+    const getRes = createStrictNodeLikeResponse();
+    await handler(
+      createMockRequest({
+        method: "GET",
+        headers: {
+          host: "localhost:5000",
+          "mcp-session-id": "session-get-error",
+        },
+        body: undefined,
+      }),
+      getRes as unknown as NextApiResponse
+    );
+
+    expect(recordRequestMock).toHaveBeenCalledTimes(1);
+    expect(recordRequestMock).toHaveBeenCalledWith(8, false, undefined);
+  });
+
+  it("keeps recording the full duration until res.end for POST requests", async () => {
+    let finishPost!: () => void;
+    StreamableHTTPServerTransportMock.mockImplementationOnce(
+      (options: Record<string, unknown>) => {
+        const sessionId = "session-post-duration";
+        const instance: FakeTransport = {
+          handleRequest: jest.fn(async (_req, res, parsedBody) => {
+            if (parsedBody?.method === "initialize") {
+              const onSessionInitialized = options.onsessioninitialized;
+              if (typeof onSessionInitialized === "function") {
+                await onSessionInitialized(sessionId);
+              }
+              res.writeHead(200);
+              res.end();
+              return;
+            }
+
+            jest.advanceTimersByTime(10);
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            await new Promise<void>((resolve) => {
+              finishPost = () => {
+                res.end();
+                resolve();
+              };
+            });
+          }),
+          close: jest.fn(),
+          options,
+          sessionId,
+        };
+        transportInstances.push(instance);
+        return instance;
+      }
+    );
+
+    await handler(
+      createMockRequest({
+        method: "POST",
+        body: { jsonrpc: "2.0", id: 1, method: "initialize" },
+      }),
+      createStrictNodeLikeResponse() as unknown as NextApiResponse
+    );
+    recordRequestMock.mockClear();
+
+    const postRes = createStrictNodeLikeResponse();
+    const postPromise = handler(
+      createMockRequest({
+        method: "POST",
+        headers: {
+          host: "localhost:5000",
+          "mcp-session-id": "session-post-duration",
+        },
+        body: { jsonrpc: "2.0", id: 2, method: "tools/call" },
+      }),
+      postRes as unknown as NextApiResponse
+    );
+
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Headers are sent at 10ms, but POST metrics wait for res.end.
+    expect(postRes.headers["X-Response-Time"]).toBe("10ms");
+    expect(recordRequestMock).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(120);
+    finishPost();
+    await postPromise;
+
+    expect(recordRequestMock).toHaveBeenCalledTimes(1);
+    expect(recordRequestMock).toHaveBeenCalledWith(130, true, "tools/call");
+  });
+});

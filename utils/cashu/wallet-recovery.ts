@@ -1,4 +1,5 @@
 import { Proof } from "@cashu/cashu-ts";
+import { sumProofAmounts } from "@/utils/cashu/proof-amount";
 import { publishProofEvent } from "@/utils/nostr/nostr-helper-functions";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { TRANSACTION_TYPES } from "@/utils/types/types";
@@ -6,15 +7,19 @@ import { TRANSACTION_TYPES } from "@/utils/types/types";
 type Nostr = Parameters<typeof publishProofEvent>[0];
 type Signer = Parameters<typeof publishProofEvent>[1];
 
+function proofKey(proof: Partial<Proof>): string | undefined {
+  return proof.secret || proof.C;
+}
+
 /**
  * Persist freshly-minted proofs into the buyer's local wallet when the
  * downstream seller-DM hand-off fails. Mirrors the wallet-top-up bookkeeping
  * done by the mint-button claim path: localStorage `tokens`, history entry,
  * and a kind-7375 wallet event so other devices can sync.
  *
- * Idempotency: callers must only invoke this once per failed claim. The
- * pending-mint-store should be transitioned to `claimed` immediately after
- * a successful call so boot recovery does not re-attempt the (already issued)
+ * Idempotency: incoming proofs are deduplicated by secret/C against the
+ * current local wallet before writing, so repeated calls never double-count
+ * proofs or history entries.
  */
 export async function recoverProofsToBuyerWallet(
   nostr: Nostr,
@@ -26,15 +31,31 @@ export async function recoverProofsToBuyerWallet(
   if (typeof window === "undefined") return;
   if (!proofs || proofs.length === 0) return;
 
-  const tokens = storage.getJson<any[]>(STORAGE_KEYS.TOKENS, []);
+  const tokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
+  const seenKeys = new Set(
+    tokens
+      .map((proof) => proofKey(proof))
+      .filter((key): key is string => Boolean(key))
+  );
+  const newProofs = proofs.filter((proof) => {
+    const key = proofKey(proof);
+    if (!key) return true;
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
+  });
+  if (newProofs.length === 0) return;
+
+  const recoveredAmount =
+    newProofs.length === proofs.length ? amount : sumProofAmounts(newProofs);
   const history = storage.getJson<any[]>(STORAGE_KEYS.HISTORY, []);
 
-  const proofArray = [...tokens, ...proofs];
+  const proofArray = [...tokens, ...newProofs];
   storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
   storage.setJson(STORAGE_KEYS.HISTORY, [
     {
       type: TRANSACTION_TYPES.MINT,
-      amount,
+      amount: recoveredAmount,
       date: Math.floor(Date.now() / 1000),
     },
     ...history,
@@ -48,9 +69,9 @@ export async function recoverProofsToBuyerWallet(
       nostr,
       signer,
       mintUrl,
-      proofs,
+      newProofs,
       "in",
-      amount.toString()
+      recoveredAmount.toString()
     );
   } catch (err) {
     console.warn(
