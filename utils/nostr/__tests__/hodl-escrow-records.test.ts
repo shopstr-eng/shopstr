@@ -904,6 +904,47 @@ describe("fetchHodlConfirmEvents", () => {
       expect(keys).not.toContain(forbidden);
     }
   });
+
+  it("accepts a majority relay quorum when fetchWithRelayStatus reports complete: false", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [
+          mkConfirmEvent({ pubkey: "author-a", tags: [["d", PAYMENT_HASH]] }),
+        ],
+        complete: false,
+        respondedRelays: 3,
+        totalRelays: 5,
+      }),
+      fetchWithStatus: jest.fn(),
+    };
+
+    const results = await fetchHodlConfirmEvents({
+      nostr: nostr as any,
+      paymentHash: PAYMENT_HASH,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0]?.authorPubkey).toBe("author-a");
+    expect(nostr.fetchWithStatus).not.toHaveBeenCalled();
+  });
+
+  it("throws HodlRelayUnavailableError when fetchWithRelayStatus falls below majority quorum", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [],
+        complete: false,
+        respondedRelays: 2,
+        totalRelays: 5,
+      }),
+    };
+
+    await expect(
+      fetchHodlConfirmEvents({
+        nostr: nostr as any,
+        paymentHash: PAYMENT_HASH,
+      })
+    ).rejects.toBeInstanceOf(HodlRelayUnavailableError);
+  });
 });
 
 describe("createHodlDisputeEventTemplate", () => {
