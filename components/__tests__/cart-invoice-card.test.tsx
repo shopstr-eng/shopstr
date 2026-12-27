@@ -18,6 +18,10 @@ import {
   type CheckoutContextOverrides,
 } from "@/test-utils/checkout-test-helpers";
 import { getLocalStorageData } from "@/utils/nostr/nostr-helper-functions";
+import {
+  getSavedAddresses,
+  saveAddress,
+} from "@/utils/nostr/saved-address-helpers";
 import { storage, STORAGE_KEY_PREFIXES } from "@/utils/storage";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import {
@@ -256,7 +260,10 @@ jest.mock("@/utils/nostr/key-utilities", () => ({
 
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   ...require("@/test-utils/checkout-test-helpers").mockNostrHelperFunctionsModule(),
-  saveAddress: jest.fn(),
+  getSavedAddresses: jest.requireActual("@/utils/nostr/saved-address-helpers")
+    .getSavedAddresses,
+  saveAddress: jest.requireActual("@/utils/nostr/saved-address-helpers")
+    .saveAddress,
 }));
 
 jest.mock("@/utils/nostr/gift-wrap", () =>
@@ -991,6 +998,72 @@ describe("discount display (seller-keyed)", () => {
     const [, requestInit] = (global.fetch as jest.Mock).mock.calls[0];
     const body = JSON.parse(requestInit.body);
     expect(body.discountCodes).toEqual({ seller_a: "SAVE20" });
+  });
+});
+
+describe("saving the shipping address", () => {
+  const home = {
+    label: "Home",
+    name: "Ada Lovelace",
+    address: "1 Main St",
+    unit: "",
+    city: "Metropolis",
+    state: "NY",
+    zip: "12345",
+    country: "USA",
+    isDefault: false,
+  };
+
+  function startCheckout() {
+    renderCartInvoiceCard([makeCartProduct({ shippingType: "Free" })]);
+    fireEvent.click(
+      screen.getByRole("button", { name: /Online order with shipping/i })
+    );
+    fireEvent.click(screen.getByLabelText(/Save this address/i));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use default address" })
+    );
+  }
+
+  async function saveAndFailPayment(label: string, address: string) {
+    fireEvent.change(screen.getByRole("textbox", { name: /Save address as/ }), {
+      target: { value: label },
+    });
+    fillShippingForm({ Address: address });
+    mockFetchJsonOnce({ error: "Try again." }, { ok: false });
+    const pay = await screen.findByRole("button", {
+      name: /Pay with Lightning/,
+    });
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+  }
+
+  const savedAddresses = () =>
+    getSavedAddresses().map((a) => [a.label, a.address, a.isDefault]);
+
+  it("keeps the default address when the buyer saves it again", async () => {
+    saveAddress(home);
+    saveAddress({ ...home, label: "Office", isDefault: true });
+    startCheckout();
+    await saveAndFailPayment("Office", "2 New St");
+
+    expect(savedAddresses()).toEqual([
+      ["Home", "1 Main St", false],
+      ["Office", "2 New St", true],
+    ]);
+  });
+
+  it("adds one address for a new label, even after a retry", async () => {
+    saveAddress(home);
+    startCheckout();
+    await saveAndFailPayment("Office", "2 New St");
+    await saveAndFailPayment("Office", "3 New St");
+
+    expect(savedAddresses()).toEqual([
+      ["Home", "1 Main St", true],
+      ["Office", "3 New St", false],
+    ]);
   });
 });
 

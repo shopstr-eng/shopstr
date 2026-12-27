@@ -1040,8 +1040,15 @@ export default function CartInvoiceCard({
         paymentData.shippingName &&
         paymentData.shippingAddress
       ) {
-        saveAddress({
-          id: selectedSavedAddressId || undefined,
+        // Saving under another label adds an address instead of replacing the
+        // selected one.
+        const label = saveAddressLabel.trim();
+        const existing = savedAddresses.find(
+          (addr) =>
+            addr.id === selectedSavedAddressId && addr.label.trim() === label
+        );
+        const saved = saveAddress({
+          id: existing?.id,
           name: paymentData.shippingName,
           address: paymentData.shippingAddress,
           unit: paymentData.shippingUnitNo || "",
@@ -1049,9 +1056,11 @@ export default function CartInvoiceCard({
           state: paymentData.shippingState,
           zip: paymentData.shippingPostalCode || "",
           country: paymentData.shippingCountry,
-          label: saveAddressLabel.trim(),
-          isDefault: false,
+          label,
+          isDefault: existing?.isDefault ?? false,
         });
+        // A retry after a failed payment updates this address, not a new copy.
+        setSelectedSavedAddressId(saved.id);
       }
 
       const addressTag =
