@@ -14,7 +14,7 @@ export interface McpIdempotencyRecord {
 }
 
 export type McpIdempotencyReservation =
-  | { state: "reserved" }
+  | { state: "reserved"; leaseUntil: string }
   | { state: "replay"; status: number; body: unknown }
   | { state: "in_progress" }
   | { state: "reconciliation_required"; orderId: string | null }
@@ -69,11 +69,18 @@ export async function reserveMcpIdempotencyKey(
   let client;
   try {
     client = await pool.connect();
+    // Expired rows go, except a pending one that may have started an order:
+    // that one stays until it is reconciled.
     await client.query(
       `DELETE FROM mcp_idempotency_requests
-       WHERE expires_at <= CURRENT_TIMESTAMP AND response_status IS NOT NULL`
+       WHERE expires_at <= CURRENT_TIMESTAMP
+         AND (response_status IS NOT NULL
+           OR (order_id IS NULL
+             AND lease_until <= CURRENT_TIMESTAMP))`
     );
 
+    // Keep the exact PostgreSQL timestamp. Converting it to a JS Date would
+    // drop microseconds and break the ownership check on subsequent writes.
     const inserted = await client.query(
       `INSERT INTO mcp_idempotency_requests
          (api_key_id, idempotency_key, request_hash, expires_at, lease_until)
@@ -81,7 +88,7 @@ export async function reserveMcpIdempotencyKey(
          CURRENT_TIMESTAMP + ($4 * INTERVAL '1 hour'),
          CURRENT_TIMESTAMP + ($5 * INTERVAL '1 minute'))
        ON CONFLICT (api_key_id, idempotency_key) DO NOTHING
-       RETURNING request_hash, response_status, response_body`,
+       RETURNING lease_until::text AS lease_until`,
       [
         apiKeyId,
         idempotencyKey,
@@ -91,7 +98,34 @@ export async function reserveMcpIdempotencyKey(
       ]
     );
 
-    if (inserted.rows.length > 0) return { state: "reserved" };
+    if (inserted.rows.length > 0) {
+      return { state: "reserved", leaseUntil: inserted.rows[0].lease_until };
+    }
+
+    // An earlier attempt with this key and body ran out of lease before it
+    // tagged an order id, so no order, invoice or token swap ever started
+    // (the handler tags the id before each one). Take the reservation over
+    // instead of blocking every retry for reconciliation. The conditional
+    // UPDATE lets only one concurrent retry win.
+    const reclaimed = await client.query(
+      `UPDATE mcp_idempotency_requests
+       SET lease_until = CURRENT_TIMESTAMP + ($4 * INTERVAL '1 minute'),
+           expires_at = CURRENT_TIMESTAMP + ($5 * INTERVAL '1 hour')
+       WHERE api_key_id = $1 AND idempotency_key = $2 AND request_hash = $3
+         AND response_status IS NULL AND order_id IS NULL
+         AND lease_until <= CURRENT_TIMESTAMP
+       RETURNING lease_until::text AS lease_until`,
+      [
+        apiKeyId,
+        idempotencyKey,
+        requestHash,
+        MCP_IDEMPOTENCY_LEASE_MINUTES,
+        MCP_IDEMPOTENCY_TTL_HOURS,
+      ]
+    );
+    if (reclaimed.rows.length > 0) {
+      return { state: "reserved", leaseUntil: reclaimed.rows[0].lease_until };
+    }
 
     const existing = await client.query(
       `SELECT request_hash, response_status, response_body, lease_until, order_id
@@ -129,7 +163,8 @@ export async function setMcpIdempotencyOrderId(
   apiKeyId: number,
   idempotencyKey: string,
   requestHash: string,
-  orderId: string
+  orderId: string,
+  leaseUntil: string
 ): Promise<void> {
   const pool = getDbPool();
   let client;
@@ -140,8 +175,10 @@ export async function setMcpIdempotencyOrderId(
        SET order_id = $1
        WHERE api_key_id = $2 AND idempotency_key = $3
          AND request_hash = $4 AND response_status IS NULL
+         AND lease_until = $5 AND lease_until > CURRENT_TIMESTAMP
+         AND order_id IS NULL
        RETURNING idempotency_key`,
-      [orderId, apiKeyId, idempotencyKey, requestHash]
+      [orderId, apiKeyId, idempotencyKey, requestHash, leaseUntil]
     );
     if (result.rows.length === 0) {
       throw new Error("Idempotency request was not reserved");
@@ -155,7 +192,8 @@ export async function setMcpIdempotencyOrderId(
 export async function releaseMcpIdempotencyKey(
   apiKeyId: number,
   idempotencyKey: string,
-  requestHash: string
+  requestHash: string,
+  leaseUntil: string
 ): Promise<void> {
   const pool = getDbPool();
   let client;
@@ -164,8 +202,9 @@ export async function releaseMcpIdempotencyKey(
     await client.query(
       `DELETE FROM mcp_idempotency_requests
        WHERE api_key_id = $1 AND idempotency_key = $2
-         AND request_hash = $3 AND response_status IS NULL`,
-      [apiKeyId, idempotencyKey, requestHash]
+         AND request_hash = $3 AND response_status IS NULL
+         AND lease_until = $4 AND order_id IS NULL`,
+      [apiKeyId, idempotencyKey, requestHash, leaseUntil]
     );
   } finally {
     if (client) client.release();
@@ -177,7 +216,8 @@ export async function completeMcpIdempotencyKey(
   idempotencyKey: string,
   requestHash: string,
   responseStatus: number,
-  responseBody: unknown
+  responseBody: unknown,
+  leaseUntil: string
 ): Promise<void> {
   const pool = getDbPool();
   let client;
@@ -189,7 +229,7 @@ export async function completeMcpIdempotencyKey(
            expires_at = CURRENT_TIMESTAMP + ($6 * INTERVAL '1 hour'),
            lease_until = CURRENT_TIMESTAMP
        WHERE api_key_id = $3 AND idempotency_key = $4 AND request_hash = $5
-         AND response_status IS NULL
+         AND response_status IS NULL AND lease_until = $7
        RETURNING idempotency_key`,
       [
         responseStatus,
@@ -198,6 +238,7 @@ export async function completeMcpIdempotencyKey(
         idempotencyKey,
         requestHash,
         MCP_IDEMPOTENCY_TTL_HOURS,
+        leaseUntil,
       ]
     );
     if (result.rows.length === 0) {
@@ -530,6 +571,12 @@ export async function updateMcpOrderStatus(
   }
 }
 
+const ADDRESS_EDITABLE_STATUSES = ["pending", "confirmed"] as const;
+
+export function isMcpOrderAddressEditable(orderStatus: string): boolean {
+  return (ADDRESS_EDITABLE_STATUSES as readonly string[]).includes(orderStatus);
+}
+
 export async function updateMcpOrderAddress(
   orderId: string,
   buyerPubkey: string,
@@ -541,8 +588,16 @@ export async function updateMcpOrderAddress(
     client = await pool.connect();
     const result = await client.query(
       `UPDATE mcp_orders SET shipping_address = $1, updated_at = CURRENT_TIMESTAMP
-       WHERE order_id = $2 AND buyer_pubkey = $3 RETURNING *`,
-      [JSON.stringify(newAddress), orderId, buyerPubkey] as any[]
+       WHERE order_id = $2
+         AND buyer_pubkey = $3
+         AND order_status = ANY($4)
+       RETURNING *`,
+      [
+        JSON.stringify(newAddress),
+        orderId,
+        buyerPubkey,
+        ADDRESS_EDITABLE_STATUSES,
+      ] as any[]
     );
     if (result.rows.length === 0) return null;
     return result.rows[0];

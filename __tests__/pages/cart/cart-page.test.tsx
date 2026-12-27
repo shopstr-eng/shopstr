@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import type { InputHTMLAttributes, ReactNode } from "react";
 import CartInvoiceCard from "@/components/cart-invoice-card";
 import CartPage from "@/pages/cart";
 import { parseTags } from "@/utils/parsers/product-parser-functions";
@@ -29,7 +29,13 @@ jest.mock("@heroui/react", () => ({
       {children}
     </button>
   ),
-  Input: () => null,
+  Input: ({
+    label,
+    value,
+    onChange,
+  }: InputHTMLAttributes<HTMLInputElement> & { label: string }) => (
+    <input aria-label={label} value={value} onChange={onChange} />
+  ),
   Modal: () => null,
   ModalContent: () => null,
   ModalHeader: () => null,
@@ -87,6 +93,47 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   mockInvoiceCard.mockClear();
+});
+
+it("remembers the last committed quantity and subtotal after reopening the cart", async () => {
+  storeListing([["quantity", "10"]]);
+  const cart = render(<CartPage />);
+  const input = await screen.findByRole("spinbutton");
+  fireEvent.change(input, { target: { value: "5" } });
+  fireEvent.blur(input);
+  cart.unmount();
+
+  render(<CartPage />);
+  expect(await screen.findByRole("spinbutton")).toHaveValue(5);
+  const checkout = await openCheckout();
+  expect(checkout.quantities.shirt).toBe(5);
+  expect(checkout.subtotalCost).toBe(500);
+});
+
+it("updates only the selected storefront item in the latest stored cart", async () => {
+  const shirt = storeListing([["size", "M", "3"]], "M");
+  storage.setSessionItem(STORAGE_KEYS.SF_SELLER_PUBKEY, shirt.pubkey);
+  render(<CartPage />);
+  const increase = await screen.findByRole("button", {
+    name: "Increase quantity",
+  });
+  const other = { id: "hat", pubkey: "another-seller", selectedQuantity: 4 };
+  const saved = storage.getJson(STORAGE_KEYS.CART, []);
+  storage.setJson(STORAGE_KEYS.CART, [...saved, other]);
+  fireEvent.click(increase);
+  expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual([
+    expect.objectContaining({
+      id: "shirt",
+      selectedSize: "M",
+      selectedQuantity: 2,
+    }),
+    other,
+  ]);
+
+  // Another tab removed the shirt while this page was open.
+  storage.setJson(STORAGE_KEYS.CART, [other]);
+  fireEvent.click(screen.getByRole("button", { name: "Decrease quantity" }));
+  expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual([other]);
 });
 
 it("lets a buyer order two shirts when only the selected size has a stock count", async () => {
@@ -366,4 +413,32 @@ it("shows a bundle with more units than the stock as out of stock", async () => 
 
   expect(await screen.findByText("Out of stock")).toBeInTheDocument();
   expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["leaves out a rejected discount code", { valid: false }, undefined],
+  [
+    "sends an applied discount code",
+    { valid: true, discount_percentage: 10 },
+    "SAVE10",
+  ],
+  ["leaves out a discount code that was never applied", null, undefined],
+])("%s at checkout", async (_, codeCheck, expected) => {
+  const { pubkey } = storeListing([]);
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => codeCheck,
+  });
+  render(<CartPage />);
+
+  fireEvent.change(await screen.findByLabelText("Discount Code"), {
+    target: { value: "SAVE10" },
+  });
+  if (codeCheck) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    });
+  }
+
+  expect((await openCheckout()).discountCodes?.[pubkey]).toBe(expected);
 });

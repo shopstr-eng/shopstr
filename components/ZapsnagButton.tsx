@@ -260,7 +260,8 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
       const ephemeralPubHex = getPublicKey(ephemeralPrivBytes);
 
       const orderId = crypto.randomUUID();
-      // Before the order DM carries the order id to the seller.
+      // Build and sign the order event before payment so signer/encryption
+      // failures happen before any sats leave the buyer's wallet.
       await registerOrderParticipantsOnServer(signer, orderId, product);
       const shippingMessage = JSON.stringify({
         type: "zapsnag_order",
@@ -294,8 +295,6 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
         product.pubkey
       );
 
-      await sendGiftWrappedMessageEvent(nostrManager!, finalEvent, signer);
-
       setStatus("Paying via Lightning...");
 
       const userRelays = getStoredRelays();
@@ -314,32 +313,47 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
       const startTime = Math.floor(Date.now() / 1000);
       const response = await ln.zap(zapArgs);
 
-      if (response.preimage) {
-        storage.setJson(STORAGE_KEYS.SHIPPING_INFO, shippingInfo);
-
-        setStatus("Verifying receipt...");
-        const receiptResult = await validateZapReceipt(nostrManager, {
-          productId: product.id,
-          expectedRecipientPubkey: zapRecipientPubkey,
-          expectedReceiptSignerPubkey: zapRecipientPubkey,
-          expectedAmountSats: productPrice,
-          minTimestamp: startTime,
-          expectedPreimage: response.preimage,
-        });
-
-        if (receiptResult.valid) {
-          alert(
-            "Order Placed & Verified! Preimage: " +
-              response.preimage.substring(0, 8) +
-              "..."
-          );
-        } else {
-          alert(
-            "Payment sent (Preimage received), but receipt not found on relay yet. Order is likely successful."
-          );
-        }
-        onClose();
+      if (!response?.preimage) {
+        throw new Error(
+          "Payment was not confirmed (missing preimage). Please try again."
+        );
       }
+
+      storage.setJson(STORAGE_KEYS.SHIPPING_INFO, shippingInfo);
+
+      setStatus("Sending order details...");
+      try {
+        await sendGiftWrappedMessageEvent(nostrManager!, finalEvent, signer);
+      } catch (dmError: any) {
+        console.error("Failed to send order DM after payment:", dmError);
+        alert(
+          `Payment went through (Order #${orderId}), but sending your order details failed: ${dmError?.message || "relay error"}. Please contact the seller with this Order ID instead of paying again.`
+        );
+        return;
+      }
+
+      setStatus("Verifying receipt...");
+      const receiptResult = await validateZapReceipt(nostrManager, {
+        productId: product.id,
+        expectedRecipientPubkey: zapRecipientPubkey,
+        expectedReceiptSignerPubkey: zapRecipientPubkey,
+        expectedAmountSats: productPrice,
+        minTimestamp: startTime,
+        expectedPreimage: response.preimage,
+      });
+
+      if (receiptResult.valid) {
+        alert(
+          "Order Placed & Verified! Preimage: " +
+            response.preimage.substring(0, 8) +
+            "..."
+        );
+      } else {
+        alert(
+          "Payment sent (Preimage received), but receipt not found on relay yet. Order is likely successful."
+        );
+      }
+      onClose();
     } catch (e: any) {
       console.error(e);
       alert("Order failed: " + e.message);

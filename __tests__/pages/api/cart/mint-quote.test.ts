@@ -513,19 +513,259 @@ describe("/api/cart/mint-quote", () => {
     expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
   });
 
-  it("adds no shipping for contact orders", async () => {
+  it.each(["Free/Pickup", "Pickup", "N/A"] as const)(
+    "adds no shipping for contact orders on %s listings even with a tagged cost",
+    async (shippingType) => {
+      const nonShippingProduct = makeProductEvent({
+        id: "prod-contact",
+        pubkey: "seller-2",
+        dTag: "d-contact",
+        price: 50,
+        shippingType,
+        shippingCost: 15,
+      });
+      fetchProductByIdFromDbMock.mockResolvedValueOnce(nonShippingProduct);
+      fetchProductByDTagAndPubkeyMock.mockResolvedValueOnce(nonShippingProduct);
+      const res = createResponse();
+
+      await handler(
+        createRequest({
+          items: [{ productId: "prod-contact", quantity: 2 }],
+          formType: "contact",
+        }),
+        res as unknown as NextApiResponse
+      );
+
+      expect(res.statusCode).toBe(200);
+      expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(100);
+    }
+  );
+
+  it("allows contact and rejects shipping for untagged listings", async () => {
+    const baseEvent = makeProductEvent({
+      id: "prod-untagged",
+      pubkey: "seller-2",
+      dTag: "d-untagged",
+      price: 50,
+      shippingType: "N/A",
+    });
+    const untaggedListing = {
+      ...baseEvent,
+      tags: baseEvent.tags.filter((tag) => tag[0] !== "shipping"),
+    };
+
+    fetchProductByIdFromDbMock.mockResolvedValueOnce(untaggedListing);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValueOnce(untaggedListing);
+    const contactRes = createResponse();
+
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-untagged", quantity: 2 }],
+        formType: "contact",
+      }),
+      contactRes as unknown as NextApiResponse
+    );
+
+    expect(contactRes.statusCode).toBe(200);
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(100);
+
+    fetchProductByIdFromDbMock.mockResolvedValueOnce(untaggedListing);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValueOnce(untaggedListing);
+    const shippingRes = createResponse();
+
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-untagged", quantity: 2 }],
+        formType: "shipping",
+      }),
+      shippingRes as unknown as NextApiResponse
+    );
+
+    expect(shippingRes.statusCode).toBe(400);
+    expect(shippingRes.jsonBody).toEqual({
+      error: "Invalid order type for cart",
+    });
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["an Added Cost listing", [{ productId: "prod-a", quantity: 2 }], false],
+    ["a Free shipping listing", [{ productId: "prod-b", quantity: 1 }], false],
+    [
+      "a mixed cart containing an Added Cost listing",
+      [
+        { productId: "prod-a", quantity: 1 },
+        { productId: "prod-c", quantity: 1 },
+      ],
+      false,
+    ],
+    [
+      "a mixed cart containing a Free shipping listing",
+      [
+        { productId: "prod-b", quantity: 1 },
+        { productId: "prod-c", quantity: 1 },
+      ],
+      false,
+    ],
+    [
+      "an Added Cost listing in priceOnly mode",
+      [{ productId: "prod-a", quantity: 1 }],
+      true,
+    ],
+  ])(
+    "rejects contact formType when the cart includes %s",
+    async (_label, items, priceOnly) => {
+      const res = createResponse();
+
+      await handler(
+        createRequest({
+          items,
+          formType: "contact",
+          ...(priceOnly ? { priceOnly: true } : {}),
+        }),
+        res as unknown as NextApiResponse
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Invalid order type for cart",
+      });
+      expect(mockCashuMint).not.toHaveBeenCalled();
+      expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    }
+  );
+
+  it("rejects contact before profile/discount DB lookups even with a met threshold", async () => {
+    fetchShopProfileByPubkeyFromDbMock.mockResolvedValueOnce({
+      id: "profile-1",
+      pubkey: "seller-1",
+      created_at: 1,
+      kind: 30019,
+      tags: [],
+      sig: "sig",
+      content: JSON.stringify({
+        name: "Seller One",
+        freeShippingThreshold: 100,
+        freeShippingCurrency: "SATS",
+      }),
+    });
     const res = createResponse();
 
     await handler(
       createRequest({
         items: [{ productId: "prod-a", quantity: 2 }],
         formType: "contact",
+        discountCodes: { "seller-1": "SAVE10" },
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.jsonBody).toEqual({
+      error: "Invalid order type for cart",
+    });
+    expect(validateDiscountCodeMock).not.toHaveBeenCalled();
+    expect(fetchShopProfileByPubkeyFromDbMock).not.toHaveBeenCalled();
+    expect(mockCashuMint).not.toHaveBeenCalled();
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+  });
+
+  it.each(["Pickup", "N/A"] as const)(
+    "rejects shipping formType when the cart only contains a %s listing",
+    async (shippingType) => {
+      const nonShippable = makeProductEvent({
+        id: "prod-non-ship",
+        pubkey: "seller-2",
+        dTag: "d-non-ship",
+        price: 50,
+        shippingType,
+      });
+      fetchProductByIdFromDbMock.mockResolvedValueOnce(nonShippable);
+      fetchProductByDTagAndPubkeyMock.mockResolvedValueOnce(nonShippable);
+      const res = createResponse();
+
+      await handler(
+        createRequest({
+          items: [{ productId: "prod-non-ship", quantity: 1 }],
+          formType: "shipping",
+        }),
+        res as unknown as NextApiResponse
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Invalid order type for cart",
+      });
+      expect(mockCashuMint).not.toHaveBeenCalled();
+      expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    }
+  );
+
+  it("still charges Added Cost shipping for combined orders when pickup is preferred", async () => {
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        items: [
+          { productId: "prod-a", quantity: 1 },
+          { productId: "prod-c", quantity: 1 },
+        ],
+        formType: "combined",
+        shippingPickupPreference: "contact",
       }),
       res as unknown as NextApiResponse
     );
 
     expect(res.statusCode).toBe(200);
-    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(200);
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(160);
+    expect(res.jsonBody.breakdown).toEqual({ "prod-a": 110, "prod-c": 50 });
+  });
+
+  it("still charges shipping when combined is sent for a single Added Cost item", async () => {
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-a", quantity: 1 }],
+        formType: "combined",
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(110);
+    expect(res.jsonBody.breakdown).toEqual({ "prod-a": 110 });
+  });
+
+  it("returns 409 before order-type validation when Free/Pickup changed to Added Cost", async () => {
+    const updated = {
+      ...productC,
+      id: "prod-c-v2",
+      created_at: 2,
+      tags: productC.tags.map((tag) =>
+        tag[0] === "shipping" ? ["shipping", "Added Cost", "25", "sats"] : tag
+      ),
+    };
+    fetchProductByDTagAndPubkeyMock.mockImplementation(async (dTag: string) =>
+      dTag === "d-c" ? updated : (eventsByDTag[dTag] ?? null)
+    );
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-c", quantity: 1 }],
+        formType: "contact",
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(res.jsonBody).toMatchObject({
+      code: "cart_listings_changed",
+      updates: [{ productId: "prod-c", event: updated }],
+    });
+    expect(mockCashuMint).not.toHaveBeenCalled();
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
   });
 
   it("ships Free/Pickup products when the buyer prefers shipping in a mixed cart", async () => {

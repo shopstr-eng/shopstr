@@ -92,6 +92,61 @@ describe("recoverProofsToBuyerWallet", () => {
     expect(window.localStorage.getItem("tokens")).toBeNull();
     expect(helpers.publishProofEvent).not.toHaveBeenCalled();
   });
+
+  it("is idempotent when called twice with the same proofs", async () => {
+    const proofs = [mkProof("dup-1", 4), mkProof("dup-2", 6)];
+
+    await recoverProofsToBuyerWallet(
+      {} as never,
+      {} as never,
+      "https://mint.example",
+      proofs,
+      10
+    );
+    await recoverProofsToBuyerWallet(
+      {} as never,
+      {} as never,
+      "https://mint.example",
+      proofs,
+      10
+    );
+
+    const tokens = JSON.parse(window.localStorage.getItem("tokens") ?? "[]");
+    expect(tokens.map((p: Proof) => p.secret)).toEqual(["dup-1", "dup-2"]);
+
+    const history = JSON.parse(window.localStorage.getItem("history") ?? "[]");
+    expect(history).toHaveLength(1);
+    expect(helpers.publishProofEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("deduplicates partial overlaps and duplicate input proofs", async () => {
+    window.localStorage.setItem(
+      "tokens",
+      JSON.stringify([mkProof("existing", 4)])
+    );
+
+    await recoverProofsToBuyerWallet(
+      {} as never,
+      {} as never,
+      "https://mint.example",
+      [mkProof("existing", 4), mkProof("fresh", 6), mkProof("fresh", 6)],
+      10
+    );
+
+    const tokens = JSON.parse(window.localStorage.getItem("tokens") ?? "[]");
+    expect(tokens.map((p: Proof) => p.secret)).toEqual(["existing", "fresh"]);
+
+    const history = JSON.parse(window.localStorage.getItem("history") ?? "[]");
+    expect(history[0]).toMatchObject({ type: 3, amount: 6 });
+    expect(helpers.publishProofEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      "https://mint.example",
+      [expect.objectContaining({ secret: "fresh" })],
+      "in",
+      "6"
+    );
+  });
 });
 
 describe("withDeadline", () => {

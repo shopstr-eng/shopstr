@@ -18,14 +18,42 @@ jest.mock("@/components/settings/settings-bread-crumbs", () => ({
   SettingsBreadCrumbs: () => <div data-testid="breadcrumbs" />,
 }));
 
+jest.mock("@/components/utility-components/confirmation-modal", () => ({
+  __esModule: true,
+  default: ({
+    isOpen,
+    title,
+    message,
+    confirmText,
+    onConfirm,
+    onCancel,
+  }: any) =>
+    isOpen ? (
+      <div data-testid="confirmation-modal">
+        <span>{title}</span>
+        <span>{message}</span>
+        <button type="button" onClick={onConfirm}>
+          {confirmText}
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    ) : null,
+}));
+
 jest.mock("@heroui/react", () => ({
   useDisclosure: () => ({
     isOpen: false,
     onOpen: jest.fn(),
     onClose: jest.fn(),
   }),
-  Button: ({ children, onClick, isDisabled, type }: any) => (
-    <button disabled={isDisabled} onClick={onClick} type={type || "button"}>
+  Button: ({ children, onClick, isDisabled, isLoading, type }: any) => (
+    <button
+      disabled={Boolean(isDisabled || isLoading)}
+      onClick={onClick}
+      type={type || "button"}
+    >
       {children}
     </button>
   ),
@@ -65,10 +93,9 @@ describe("ApiKeysPage", () => {
     (global as any).fetch = fetchMock;
     Object.assign(navigator, {
       clipboard: {
-        writeText: jest.fn(),
+        writeText: jest.fn().mockResolvedValue(undefined),
       },
     });
-
     sign.mockResolvedValue({
       id: "signed-proof-id",
       pubkey: "f".repeat(64),
@@ -154,5 +181,110 @@ describe("ApiKeysPage", () => {
         }),
       })
     );
+  });
+
+  it("uses independent copy feedback and accessible labels for endpoint URL and created API key buttons", async () => {
+    fetchMock
+      .mockResolvedValueOnce({ json: async () => ({ keys: [] }) })
+      .mockResolvedValueOnce({
+        json: async () => ({ success: true, key: "sk_secret" }),
+      })
+      .mockResolvedValueOnce({ json: async () => ({ keys: [] }) });
+
+    renderPage();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    const endpointBtn = screen.getByRole("button", {
+      name: "Copy MCP endpoint URL",
+    });
+    expect(endpointBtn.getAttribute("type")).toBe("button");
+
+    fireEvent.change(screen.getByLabelText("Key Name"), {
+      target: { value: "Agent Key" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /generate api key/i }));
+
+    await screen.findByText(/API key created!/);
+    const keyBtn = screen.getByRole("button", { name: "Copy API key" });
+    expect(keyBtn.getAttribute("type")).toBe("button");
+
+    fireEvent.click(endpointBtn);
+    await waitFor(() =>
+      expect(endpointBtn.querySelector("svg")?.getAttribute("class")).toContain(
+        "text-green-600"
+      )
+    );
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      expect.stringContaining("/api/mcp")
+    );
+    expect(keyBtn.querySelector("svg")?.getAttribute("class")).not.toContain(
+      "text-green-600"
+    );
+
+    fireEvent.click(keyBtn);
+    await waitFor(() =>
+      expect(keyBtn.querySelector("svg")?.getAttribute("class")).toContain(
+        "text-green-600"
+      )
+    );
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("sk_secret");
+  });
+
+  it("requires confirmation before revoking, disables revoke while pending, and prevents stale banner overlap", async () => {
+    const activeKey = {
+      id: 7,
+      key_prefix: "sk_abc123",
+      name: "Temp Key 1",
+      permissions: "read",
+      created_at: "2026-01-01T00:00:00.000Z",
+      last_used_at: null,
+      is_active: true,
+    };
+    let resolveRevoke!: (value: unknown) => void;
+    const pendingRevoke = new Promise((resolve) => {
+      resolveRevoke = resolve;
+    });
+
+    fetchMock
+      .mockResolvedValueOnce({ json: async () => ({ keys: [activeKey] }) })
+      .mockReturnValueOnce(pendingRevoke)
+      .mockResolvedValueOnce({ json: async () => ({ keys: [] }) })
+      .mockResolvedValueOnce({
+        json: async () => ({ success: true, key: "sk_second" }),
+      })
+      .mockResolvedValueOnce({ json: async () => ({ keys: [] }) });
+
+    renderPage();
+
+    const revokeRowBtn = await screen.findByRole("button", { name: /revoke/i });
+    fireEvent.click(revokeRowBtn);
+
+    expect(screen.getByTestId("confirmation-modal")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("confirmation-modal")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(revokeRowBtn);
+    const modal = screen.getByTestId("confirmation-modal");
+    const confirmBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Revoke"
+    )!;
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect((revokeRowBtn as HTMLButtonElement).disabled).toBe(true);
+
+    resolveRevoke({ json: async () => ({ success: true }) });
+    expect(await screen.findByText("API key revoked.")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Key Name"), {
+      target: { value: "Temp Key 2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /generate api key/i }));
+
+    await screen.findByText(/API key created!/);
+    expect(screen.queryByText("API key revoked.")).toBeNull();
   });
 });

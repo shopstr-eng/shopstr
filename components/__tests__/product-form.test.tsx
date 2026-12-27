@@ -9,7 +9,10 @@ import {
   finalizeAndSendNostrEvent,
   PostListing,
 } from "@/utils/nostr/nostr-helper-functions";
-import { parseTags } from "@/utils/parsers/product-parser-functions";
+import {
+  parseTags,
+  type ProductData,
+} from "@/utils/parsers/product-parser-functions";
 import { requireAvailableListing } from "@/utils/payments/listing-pricing";
 import type { NostrEvent } from "@/utils/types/types";
 
@@ -63,13 +66,20 @@ jest.mock("@heroui/react", () => {
       </>
     ),
     Select: ({
-      "aria-label": ariaLabel,
+      "aria-label": label,
+      selectedKeys,
+      defaultSelectedKeys,
       onChange,
-    }: {
-      "aria-label"?: string;
-      onChange?: ComponentProps<"input">["onChange"];
-    }) =>
-      ariaLabel ? <input aria-label={ariaLabel} onChange={onChange} /> : null,
+    }: ComponentProps<"input"> & {
+      selectedKeys?: Iterable<string>;
+      defaultSelectedKeys?: Iterable<string>;
+    }) => (
+      <input
+        aria-label={label}
+        defaultValue={[...(selectedKeys ?? defaultSelectedKeys ?? [])].join()}
+        onChange={onChange}
+      />
+    ),
     SelectSection: content,
     SelectItem: () => null,
     Textarea: ({
@@ -108,13 +118,9 @@ jest.mock("react-responsive-carousel", () => ({
 jest.mock(
   "../utility-components/dropdowns/location-dropdown",
   () =>
-    function MockLocationDropdown({
-      onChange,
-    }: {
-      onChange?: ComponentProps<"input">["onChange"];
-    }) {
-      return <input aria-label="Location" onChange={onChange} />;
-    }
+    ({ onChange }: ComponentProps<"input">) => (
+      <input aria-label="Location" onChange={onChange} />
+    )
 );
 jest.mock(
   "../utility-components/modals/confirm-action-modal",
@@ -124,13 +130,10 @@ jest.mock("../utility-components/file-uploader", () => ({
   FileUploaderButton: ({
     imgCallbackOnUpload,
   }: {
-    imgCallbackOnUpload?: (url: string) => void;
+    imgCallbackOnUpload: (url: string) => void;
   }) => (
-    <button
-      type="button"
-      onClick={() => imgCallbackOnUpload?.("https://example.com/product.png")}
-    >
-      Mock Upload Image
+    <button type="button" onClick={() => imgCallbackOnUpload("new.jpg")}>
+      Upload
     </button>
   ),
 }));
@@ -150,7 +153,11 @@ const previousEvent: NostrEvent = {
   sig: "sig",
 };
 
-function renderEdit(event: NostrEvent, d?: string) {
+function renderEdit(
+  event: NostrEvent,
+  d?: string,
+  overrides?: Partial<ProductData>
+) {
   const handleDelete = jest.fn();
   const addNewlyCreatedProductEvent = jest.fn();
   const removeDeletedProductEvent = jest.fn();
@@ -173,6 +180,7 @@ function renderEdit(event: NostrEvent, d?: string) {
         weightPrices: parseTags(event)?.weightPrices,
         bulkPrices: parseTags(event)?.bulkPrices,
         rawEvent: event,
+        ...overrides,
       })}
       handleModalToggle={jest.fn()}
       handleDelete={handleDelete}
@@ -646,5 +654,151 @@ describe("bulk tiers", () => {
       "Each bulk tier needs a different number of units."
     );
     expect(PostListing).not.toHaveBeenCalled();
+  });
+});
+
+describe("saved tags", () => {
+  // In the order the form writes them.
+  const formTags = [
+    ["d", "my-listing"],
+    ["alt", "Product listing: Knife"],
+    [
+      "client",
+      "Shopstr",
+      "31990:seller_pubkey:my-listing",
+      "wss://relay.example",
+    ],
+    ["title", "Knife"],
+    ["summary", "A knife"],
+    ["price", "50", "USD"],
+    ["location", "Online"],
+    ["shipping", "Pickup", "0", "USD"],
+    ["visibility", "hidden"],
+    ["image", "https://example.com/a.jpg"],
+    ["t", "Art"],
+    ["t", "shopstr"],
+    ["quantity", "5"],
+    ["size", "SM", "3"],
+    ["size", "MD", "0"],
+    ["volume", "Pint", "10"],
+    ["weight", "1kg", "20"],
+    ["bulk", "2", "18"],
+    ["condition", "New"],
+    ["status", "active"],
+    ["required", "Name"],
+    ["restrictions", "US only"],
+    ["valid_until", "1899999960"],
+    ["pickup_location", "Market"],
+  ];
+  const otherTags = [
+    ["content-warning", "weapons"],
+    ["L", "content-warning"],
+    ["l", "weapons", "content-warning"],
+    ["shipping_option", "30406:seller_pubkey:eu", "5"],
+    ["shipping_option", "30406:seller_pubkey:us"],
+    ["subscription_frequency", "weekly", "monthly"],
+    ["a", "30405:seller_pubkey:knives"],
+    ["stock", "5"],
+    ["g", "u33"],
+    ["expiration", "1899999960"],
+  ];
+  const replacedTags = [
+    ["alt", "Product listing: Old title"],
+    ["client", "Other client"],
+    ["required_customer_info", "Name"],
+    ["published_at", "1700000000"],
+  ];
+
+  function renderFullEdit() {
+    const event = {
+      ...previousEvent,
+      tags: [...otherTags, ...replacedTags, ...formTags],
+    };
+    renderEdit(event, "my-listing", parseTags(event));
+    toggleAdditionalOptions();
+  }
+
+  const change = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+  async function savedTags() {
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    return jest.mocked(PostListing).mock.calls[0]![0];
+  }
+
+  it("keeps the tags the form does not know and writes its own once", async () => {
+    renderFullEdit();
+    submitEdit();
+
+    const tags = await savedTags();
+    expect(tags).toEqual([...formTags, ...otherTags]);
+    expect(parseTags({ ...previousEvent, tags })?.contentWarning).toBe(true);
+  });
+
+  it("removes every field the seller clears and the tags that repeat it", async () => {
+    renderFullEdit();
+    change("Location", "Berlin");
+    change("Shipping Option", "Free");
+    for (const label of [
+      "Quantity",
+      "Sizes",
+      "Volumes",
+      "Weights",
+      "Condition",
+      "Status",
+      "Required Customer Information",
+      "Restrictions",
+      "Valid Until (Optional)",
+    ]) {
+      change(label, "");
+    }
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide listing" }));
+    // The bulk pricing switch has no label.
+    fireEvent.click(screen.getByRole("checkbox", { name: "" }));
+    submitEdit();
+
+    expect((await savedTags()).map(([name]) => name).join(" ")).toBe(
+      "d alt client title summary price location shipping image t t " +
+        "content-warning L l shipping_option shipping_option " +
+        "subscription_frequency a"
+    );
+  });
+
+  it("writes the same tags as before for a new listing", async () => {
+    jest.mocked(PostListing).mockResolvedValue(previousEvent);
+    renderWithCheckoutContext(
+      <ProductForm showModal handleModalToggle={jest.fn()} />,
+      { product: { addNewlyCreatedProductEvent: jest.fn() } }
+    );
+    toggleAdditionalOptions();
+    fireEvent.click(screen.getAllByRole("button", { name: "Upload" })[0]!);
+    change("Product name", "Shirt");
+    change("Description", "A shirt");
+    change("Price", "50");
+    change("Location", "Online");
+    change("Category", "Art");
+    change("Sizes", "SM,MD");
+    fireEvent.change(
+      within(screen.getByText("SM:").parentElement!).getByRole("spinbutton"),
+      { target: { value: "3" } }
+    );
+    fireEvent.click(screen.getByRole("button", { name: "List Product" }));
+
+    expect(await savedTags()).toEqual([
+      ["d", expect.any(String)],
+      ["alt", "Product listing: Shirt"],
+      ["client", "Shopstr", expect.any(String), "wss://relay.example"],
+      ["title", "Shirt"],
+      ["summary", "A shirt"],
+      ["price", "50", "SAT"],
+      ["location", "Online"],
+      ["shipping", "N/A", "0", "SAT"],
+      ["image", "new.jpg"],
+      ["t", "Art"],
+      ["t", "shopstr"],
+      ["size", "SM", "3"],
+      ["size", "MD", "0"],
+      ["status", "active"],
+    ]);
   });
 });

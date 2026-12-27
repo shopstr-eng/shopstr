@@ -131,4 +131,60 @@ describe("parseCommunityEvent", () => {
     expect(result?.relays.requests).toEqual(["wss://valid.relay"]);
     expect(result?.relays.approvals).toEqual([]);
   });
+
+  it.each([
+    "constructor",
+    "__proto__",
+    "toString",
+    "valueOf",
+    "hasOwnProperty",
+  ])("does not crash on Object.prototype relay marker %s", (marker) => {
+    const event: NostrEvent = {
+      ...baseEvent,
+      tags: [
+        ["d", "proto-collision-community"],
+        ["relay", "wss://relay.example", marker],
+        ["relay", "wss://relay.approvals", "approvals"],
+      ],
+    };
+
+    const result = parseCommunityEvent(event);
+    expect(result).not.toBeNull();
+    expect(result?.relays.all).toEqual([
+      "wss://relay.example",
+      "wss://relay.approvals",
+    ]);
+    expect(result?.relays.approvals).toEqual(["wss://relay.approvals"]);
+    expect(result?.relays.requests).toEqual([]);
+    expect(result?.relays.metadata).toEqual([]);
+  });
+
+  it("handles malformed tags and non-string relay fields without throwing", () => {
+    const malformedEvent = {
+      ...baseEvent,
+      tags: [
+        null,
+        ["d", "malformed-tags"],
+        ["relay", "wss://relay.num", 123],
+        ["relay", 456, "requests"],
+        ["p", 789],
+      ],
+    } as unknown as NostrEvent;
+
+    const result = parseCommunityEvent(malformedEvent);
+    expect(result).not.toBeNull();
+    expect(result?.d).toBe("malformed-tags");
+    expect(result?.relays.all).toEqual(["wss://relay.num"]);
+    expect(result?.relays.requests).toEqual(["wss://relay.num"]);
+    expect(result?.moderators).toEqual(["creator-pubkey"]);
+  });
+
+  it("returns null when event.tags is not an array", () => {
+    const malformedEvent = {
+      ...baseEvent,
+      tags: null,
+    } as unknown as NostrEvent;
+
+    expect(parseCommunityEvent(malformedEvent)).toBeNull();
+  });
 });

@@ -67,6 +67,26 @@ function getOptionNames(options: unknown): string[] {
   return names.map((name) => name.trim()).filter(Boolean);
 }
 
+// Tags the form may leave out. An edit must not bring the old ones back.
+const OPTIONAL_FORM_TAGS = [
+  "visibility",
+  "quantity",
+  "size",
+  "volume",
+  "weight",
+  "bulk",
+  "condition",
+  "status",
+  "required",
+  // Also fills the form's "Required" field, and is saved as "required".
+  "required_customer_info",
+  "restrictions",
+  "valid_until",
+  "pickup_location",
+  // Added by PostListing.
+  "published_at",
+];
+
 // One bulk tier: [units in the bundle, total price for the bundle].
 type BulkTier = [number, number];
 
@@ -232,10 +252,45 @@ export default function ProductForm({
 
     setPublishError(null);
     setIsPostingOrUpdatingProduct(true);
-    try {
-      const hashHex = CryptoJS.SHA256(data["Product Name"] as string).toString(
-        CryptoJS.enc.Hex
-      );
+    const hashHex = CryptoJS.SHA256(data["Product Name"] as string).toString(
+      CryptoJS.enc.Hex
+    );
+
+    const tags: ProductFormValues = [
+      ["d", oldValues?.d || hashHex],
+      ["alt", ("Product listing: " + data["Product Name"]) as string],
+      [
+        "client",
+        "Shopstr",
+        "31990:" + pubkey + ":" + (oldValues?.d || hashHex),
+        relayHint,
+      ],
+      ["title", data["Product Name"] as string],
+      ["summary", data["Description"] as string],
+      ["price", data["Price"] as string, data["Currency"] as string],
+      ["location", data["Location"] as string],
+      [
+        "shipping",
+        data["Shipping Option"] as string,
+        data["Shipping Cost"] ? (data["Shipping Cost"] as string) : "0",
+        data["Currency"] as string,
+      ],
+    ];
+
+    if (isHidden) {
+      tags.push(["visibility", "hidden"]);
+    } else if (oldValues?.visibility === "pre-order") {
+      tags.push(["visibility", "pre-order"]);
+    }
+
+    images.forEach((image) => {
+      tags.push(["image", image]);
+    });
+
+    // An edited listing already has "shopstr" among its categories.
+    new Set([...(data["Category"] as string).split(","), "shopstr"]).forEach(
+      (category) => tags.push(["t", category])
+    );
 
       const tags: ProductFormValues = [
         ["d", oldValues?.d || hashHex],
@@ -332,11 +387,56 @@ export default function ProductForm({
         tags.push(["restrictions", data["Restrictions"] as string]);
       }
 
-      if (data["Expiration"]) {
-        const dateObj = new Date(data["Expiration"] as string);
-        if (!isNaN(dateObj.getTime())) {
-          const unixTime = Math.floor(dateObj.getTime() / 1000);
-          tags.push(["valid_until", unixTime.toString()]);
+    const isListingRevision =
+      oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
+    // Other clients and the MCP server write tags the form does not know, such
+    // as a content warning. The new event replaces the old one, so keep them.
+    if (isListingRevision && oldValues.rawEvent) {
+      const replaced = new Set([
+        ...tags.map(([name]) => name),
+        ...OPTIONAL_FORM_TAGS,
+      ]);
+      // These repeat a form field, so they are out of date once it changes.
+      const oldExpiration = oldValues.expiration
+        ? formatUnixTimestampAsDateTimeLocalValue(oldValues.expiration)
+        : "";
+      if (quantity !== oldValues.quantity) replaced.add("stock");
+      if (data["Location"] !== oldValues.location) replaced.add("g");
+      if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
+      tags.push(
+        ...(oldValues.rawEvent.tags as ProductFormValues).filter(
+          ([name]) => !replaced.has(name)
+        )
+      );
+    }
+
+    const newListing = await PostListing(
+      tags,
+      signer!,
+      isLoggedIn!,
+      nostr!,
+      isListingRevision ? oldValues.createdAt : undefined
+    );
+
+    //Handle Flash Sale (Zapsnag) Publication
+    if (publishFlashSale) {
+      try {
+        const finalContent = `${data["Description"]}\n\nPrice: ${
+          data["Price"]
+        } ${data["Currency"]}\n\n#zapsnag\n${images[0] || ""}`;
+        const flashSaleEvent = {
+          kind: 1,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [
+            ["t", "zapsnag"],
+            ["t", "shopstr-zapsnag"],
+            ["d", "zapsnag"],
+          ],
+          content: finalContent,
+        };
+
+        if (quantity !== undefined) {
+          flashSaleEvent.tags.push(["quantity", String(quantity)]);
         }
       }
 

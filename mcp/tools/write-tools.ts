@@ -32,6 +32,11 @@ import {
 } from "@/utils/storefront-domain-dns";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
 import {
+  DEFAULT_BLOSSOM_SERVER_URL,
+  readBoundedResponseText,
+  resolveSafeBlossomServerUrl,
+} from "./blossom-url-safety";
+import {
   canActorSendShippingUpdate,
   canActorUpdateMcpOrderStatus,
 } from "./order-status-auth";
@@ -104,7 +109,12 @@ function successResponse(data: any, startTime: number) {
   };
 }
 
-function errorResponse(message: string, details: string, startTime: number) {
+function errorResponse(
+  message: string,
+  details: string,
+  startTime: number,
+  extra?: Record<string, unknown>
+) {
   return {
     content: [
       {
@@ -112,6 +122,7 @@ function errorResponse(message: string, details: string, startTime: number) {
         text: JSON.stringify({
           error: message,
           details,
+          ...extra,
           _meta: {
             responseTimeMs: Date.now() - startTime,
             dataSource: "live",
@@ -125,6 +136,22 @@ function errorResponse(message: string, details: string, startTime: number) {
 
 const AMOUNT_RE = /^\d+(\.\d+)?$/;
 const AMOUNT_MESSAGE = "Use a plain number, for example 12.50";
+
+// Same minimum as the seller form: the site hides listings priced below 1, and a volume or
+// weight price replaces the main price at checkout.
+const listingPrice = z
+  .string()
+  .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+  .refine((price) => Number(price) >= 1, "Price must be at least 1");
+
+// The seller form leaves out bulk tiers without units or a price.
+const bulkTier = z.object({
+  units: z.string().regex(/^[1-9]\d*$/, "Use a whole number of 1 or more"),
+  price: z
+    .string()
+    .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+    .refine((price) => Number(price) > 0, "Price must be more than 0"),
+});
 
 // The earlier tools published one tag per subscription frequency and per required field, and
 // "subscription_enabled" instead of "subscription". Readers only look at the first tag of
@@ -246,7 +273,12 @@ function walletErrorResponse(
   startTime: number
 ) {
   if (error instanceof AgentWalletError) {
-    return errorResponse(error.title, error.details, startTime);
+    return errorResponse(
+      error.title,
+      error.details,
+      startTime,
+      error.recoveryToken ? { recoveryToken: error.recoveryToken } : undefined
+    );
   }
   return errorResponse(
     fallbackMessage,
@@ -887,10 +919,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
     {
       title: z.string().describe("Product title/name"),
       description: z.string().describe("Product description"),
-      price: z
-        .string()
-        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
-        .describe("Price amount as string"),
+      price: listingPrice.describe("Price amount as string (at least 1)"),
       currency: z.string().describe("Currency (e.g. 'USD', 'sats', 'BTC')"),
       images: z
         .array(z.string())
@@ -926,11 +955,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Size options with quantities"),
       volumes: z
-        .array(z.object({ volume: z.string(), price: z.string() }))
+        .array(z.object({ volume: z.string(), price: listingPrice }))
         .optional()
         .describe("Volume/variant options with prices"),
       bulk: z
-        .array(z.object({ units: z.string(), price: z.string() }))
+        .array(bulkTier)
         .optional()
         .describe("Bulk/bundle pricing tiers (e.g. 5 units for $100)"),
       pickupLocations: z
@@ -948,7 +977,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           "Custom d-tag identifier. If omitted, one is generated from the title."
         ),
       weights: z
-        .array(z.object({ weight: z.string(), price: z.string() }))
+        .array(z.object({ weight: z.string(), price: listingPrice }))
         .optional()
         .describe("Weight/portion options with prices (e.g. '1 lb' for '$12')"),
       herdshareAgreement: z
@@ -1180,11 +1209,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .string()
         .optional()
         .describe("Updated product description"),
-      price: z
-        .string()
-        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
-        .optional()
-        .describe("Updated price"),
+      price: listingPrice.optional().describe("Updated price (at least 1)"),
       currency: z.string().optional().describe("Updated currency"),
       images: z.array(z.string()).optional().describe("Updated image URLs"),
       categories: z.array(z.string()).optional().describe("Updated categories"),
@@ -1206,11 +1231,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Updated size options with quantities"),
       volumes: z
-        .array(z.object({ volume: z.string(), price: z.string() }))
+        .array(z.object({ volume: z.string(), price: listingPrice }))
         .optional()
         .describe("Updated volume/variant options with prices"),
       bulk: z
-        .array(z.object({ units: z.string(), price: z.string() }))
+        .array(bulkTier)
         .optional()
         .describe("Updated bulk/bundle pricing tiers"),
       pickupLocations: z
@@ -1222,7 +1247,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Updated expiration date (ISO 8601 format)"),
       weights: z
-        .array(z.object({ weight: z.string(), price: z.string() }))
+        .array(z.object({ weight: z.string(), price: listingPrice }))
         .optional()
         .describe("Updated weight/portion options with prices"),
       herdshareAgreement: z
@@ -1862,8 +1887,37 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
-        const { updateMcpOrderAddress } =
-          await import("@/mcp/tools/purchase-tools");
+        const {
+          getMcpOrder,
+          isMcpOrderAddressEditable,
+          updateMcpOrderAddress,
+        } = await import("@/mcp/tools/purchase-tools");
+
+        const order = await getMcpOrder(params.orderId);
+
+        if (!order || order.buyer_pubkey !== apiKey.pubkey) {
+          return errorResponse(
+            "Order not found",
+            `No order found with ID "${params.orderId}" for your account`,
+            startTime
+          );
+        }
+
+        if (params.sellerPubkey !== order.seller_pubkey) {
+          return errorResponse(
+            "Seller mismatch",
+            `Provided seller pubkey does not match order "${params.orderId}"`,
+            startTime
+          );
+        }
+
+        if (!isMcpOrderAddressEditable(order.order_status)) {
+          return errorResponse(
+            "Cannot update order address",
+            `Shipping address cannot be updated once order status is "${order.order_status}".`,
+            startTime
+          );
+        }
 
         const updatedOrder = await updateMcpOrderAddress(
           params.orderId,
@@ -1873,8 +1927,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         if (!updatedOrder) {
           return errorResponse(
-            "Order not found",
-            `No order found with ID "${params.orderId}" for your account`,
+            "Cannot update order address",
+            `Order "${params.orderId}" can no longer be modified for your account.`,
             startTime
           );
         }
@@ -1896,7 +1950,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: message,
           kind: 14,
           tags: [
-            ["p", params.sellerPubkey],
+            ["p", updatedOrder.seller_pubkey],
             ["subject", "address-change"],
             ["order", params.orderId],
             ["address", params.newAddress],
@@ -1909,7 +1963,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const sellerWrap = await createGiftWrapEvent(
           JSON.stringify(fullInnerEvent),
-          params.sellerPubkey,
+          updatedOrder.seller_pubkey,
           { signer }
         );
 
@@ -1933,7 +1987,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             newAddress: params.newAddress,
             addressChangeMessageSent: delivery.relayDelivered,
             ...delivery,
-            sellerPubkey: params.sellerPubkey,
+            sellerPubkey: updatedOrder.seller_pubkey,
             orderUpdated: true,
           },
           startTime
@@ -2656,6 +2710,17 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
+        const safeTarget = await resolveSafeBlossomServerUrl(
+          params.serverUrl ?? DEFAULT_BLOSSOM_SERVER_URL
+        );
+        if (!safeTarget.ok) {
+          return errorResponse(
+            "Invalid serverUrl",
+            safeTarget.error,
+            startTime
+          );
+        }
+
         const fileBuffer = Buffer.from(params.fileBase64, "base64");
         const binaryData = new Uint8Array(
           fileBuffer.buffer as ArrayBuffer,
@@ -2688,37 +2753,93 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         );
         const authorization = `Nostr ${authBase64}`;
 
-        const serverUrl = params.serverUrl || "https://cdn.nostrcheck.me";
-        const uploadUrl = new URL("/upload", serverUrl);
+        const maxErrorBytes = 8 * 1024;
+        const maxSuccessBytes = 64 * 1024;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30_000);
+        let response: Response;
+        try {
+          response = await fetch(safeTarget.uploadUrl, {
+            method: "PUT",
+            body: new Blob([binaryData], {
+              type: params.mimeType,
+            }),
+            headers: {
+              authorization,
+              "content-type": params.mimeType,
+            },
+            redirect: "manual",
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
 
-        const response = await fetch(uploadUrl.toString(), {
-          method: "PUT",
-          body: new Blob([binaryData], {
-            type: params.mimeType,
-          }),
-          headers: {
-            authorization,
-            "content-type": params.mimeType,
-          },
-        });
-
-        if (!response.ok) {
-          const errorText = await response.text();
+        if (
+          response.type === "opaqueredirect" ||
+          (response.status >= 300 && response.status < 400)
+        ) {
+          await response.body?.cancel?.().catch(() => {});
           return errorResponse(
             "Upload failed",
-            `Server responded with ${response.status}: ${errorText}`,
+            "Blossom server redirects are not allowed",
             startTime
           );
         }
 
-        const result = await response.json();
+        if (!response.ok) {
+          const { text: errorText, truncated } = await readBoundedResponseText(
+            response,
+            maxErrorBytes
+          );
+          const suffix = truncated ? "... (truncated)" : "";
+          return errorResponse(
+            "Upload failed",
+            `Server responded with ${response.status}: ${errorText}${suffix}`,
+            startTime
+          );
+        }
+
+        const rawContentLength = response.headers?.get?.("content-length");
+        const parsedContentLength = rawContentLength
+          ? Number(rawContentLength)
+          : NaN;
+        if (
+          Number.isFinite(parsedContentLength) &&
+          parsedContentLength > maxSuccessBytes
+        ) {
+          await response.body?.cancel?.().catch(() => {});
+          return errorResponse(
+            "Upload failed",
+            "Blossom server response exceeded maximum allowed size",
+            startTime
+          );
+        }
+
+        let result: { url?: string; sha256?: string; size?: number };
+        if (response.body?.getReader) {
+          const { text: bodyText, truncated } = await readBoundedResponseText(
+            response,
+            maxSuccessBytes
+          );
+          if (truncated) {
+            return errorResponse(
+              "Upload failed",
+              "Blossom server response exceeded maximum allowed size",
+              startTime
+            );
+          }
+          result = JSON.parse(bodyText);
+        } else {
+          result = await response.json();
+        }
 
         return successResponse(
           {
             url: result.url,
             sha256: result.sha256 || hash,
             size: result.size || binaryData.length,
-            serverUrl,
+            serverUrl: safeTarget.serverUrl,
           },
           startTime
         );

@@ -427,6 +427,15 @@ describe("pricing passthrough to ProductInvoiceCard", () => {
     expect(props.productData.price).toBe(800);
   });
 
+  it("does not mark a Buy Now order as a bundle when no bundle is selected", () => {
+    renderCheckoutCard({ price: 1000, currency: "SATS" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Buy Now" }));
+
+    const props = latestCallProps(mockProductInvoiceCard);
+    expect(props.selectedBulkOption).toBeUndefined();
+  });
+
   it("resolves volumePrice/weightPrice/bulkPrice from the matching productData map when a selection is active", () => {
     renderCheckoutCard(
       makeVariantProduct({

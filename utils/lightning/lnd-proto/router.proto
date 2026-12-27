@@ -9,6 +9,7 @@ service Router {
 }
 message SendPaymentRequest {
   string payment_request = 5;
+  int32 timeout_seconds = 6;
   int64 fee_limit_sat = 7;
 }
 message TrackPaymentRequest { bytes payment_hash = 1; }

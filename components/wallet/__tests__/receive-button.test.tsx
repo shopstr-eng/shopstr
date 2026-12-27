@@ -549,4 +549,116 @@ describe("ReceiveButton", () => {
       await within(modal).findByText(infoMessage, { exact: false })
     ).toBeInTheDocument();
   });
+
+  test("preserves concurrent proofs and history added while checking proof states", async () => {
+    const user = userEvent.setup();
+    const concurrentProof = {
+      id: "test",
+      amount: 50,
+      secret: "concurrent_wallet_secret",
+      C: "C_concurrent",
+    };
+    const concurrentHistory = { type: 3, amount: 50, date: 1700000000 };
+    const incomingProof = {
+      id: "test",
+      amount: { toNumber: () => 10 },
+      secret: "incoming_secret",
+      C: "C_incoming",
+    };
+
+    mockGetDecodedToken.mockReturnValue({
+      mint: "https://testmint.com",
+      proofs: [incomingProof],
+    });
+    MockCashuWallet.mockImplementation(() =>
+      makeMockWallet({
+        checkProofsStates: jest.fn().mockImplementation(async () => {
+          window.localStorage.setItem(
+            "tokens",
+            JSON.stringify([concurrentProof])
+          );
+          window.localStorage.setItem(
+            "history",
+            JSON.stringify([concurrentHistory])
+          );
+          return [{ state: "UNSPENT", Y: "Y1" }];
+        }),
+      })
+    );
+
+    renderWithProviders(<ReceiveButton />);
+    fireEvent.click(screen.getByRole("button", { name: /Receive/i }));
+    const receiveModal = await screen.findByRole("dialog");
+    await user.type(
+      within(receiveModal).getByLabelText(/Cashu token string/i),
+      VALID_TOKEN
+    );
+    fireEvent.click(
+      within(receiveModal).getByRole("button", { name: /Receive/i })
+    );
+
+    expect(
+      await screen.findByText("Token successfully claimed!")
+    ).toBeInTheDocument();
+
+    const savedTokens = JSON.parse(
+      window.localStorage.getItem("tokens") || "[]"
+    );
+    expect(savedTokens).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "concurrent_wallet_secret" }),
+        expect.objectContaining({ secret: "incoming_secret" }),
+      ])
+    );
+
+    const savedHistory = JSON.parse(
+      window.localStorage.getItem("history") || "[]"
+    );
+    expect(savedHistory).toHaveLength(2);
+    expect(savedHistory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(concurrentHistory),
+        expect.objectContaining({ amount: 10 }),
+      ])
+    );
+  });
+
+  test("detects duplicate tokens inserted concurrently before storage write", async () => {
+    const user = userEvent.setup();
+    const incomingProof = {
+      id: "test",
+      amount: { toNumber: () => 10 },
+      secret: "dup_midflight_secret",
+      C: "C_dup",
+    };
+
+    mockGetDecodedToken.mockReturnValue({
+      mint: "https://testmint.com",
+      proofs: [incomingProof],
+    });
+    MockCashuWallet.mockImplementation(() =>
+      makeMockWallet({
+        checkProofsStates: jest.fn().mockImplementation(async () => {
+          window.localStorage.setItem(
+            "tokens",
+            JSON.stringify([incomingProof])
+          );
+          return [{ state: "UNSPENT", Y: "Y1" }];
+        }),
+      })
+    );
+
+    renderWithProviders(<ReceiveButton />);
+    fireEvent.click(screen.getByRole("button", { name: /Receive/i }));
+    const receiveModal = await screen.findByRole("dialog");
+    await user.type(
+      within(receiveModal).getByLabelText(/Cashu token string/i),
+      VALID_TOKEN
+    );
+    fireEvent.click(
+      within(receiveModal).getByRole("button", { name: /Receive/i })
+    );
+
+    expect(await screen.findByText("Duplicate token!")).toBeInTheDocument();
+  });
 });

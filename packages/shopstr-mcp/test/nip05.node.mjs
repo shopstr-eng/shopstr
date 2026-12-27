@@ -8,6 +8,14 @@ test("blocks IPv4-mapped IPv6 private NIP-05 addresses", () => {
   assert.equal(isPrivateOrLocalIp("::ffff:10.0.0.1"), true);
 });
 
+test("blocks NIP-05 addresses that embed a private IPv4 address", () => {
+  assert.equal(isPrivateOrLocalIp("0:0:0:0:0:ffff:7f00:1"), true);
+  assert.equal(isPrivateOrLocalIp("64:ff9b::7f00:1"), true);
+  assert.equal(isPrivateOrLocalIp("2002:7f00:1::"), true);
+  assert.equal(isPrivateOrLocalIp("198.18.0.1"), true);
+  assert.equal(isPrivateOrLocalIp("93.184.216.34"), false);
+});
+
 test("verifyNip05Claim pins one resolved public address into fetchJson", async () => {
   const calls = [];
   const result = await verifyNip05Claim("alice@example.com", "f".repeat(64), {
