@@ -52,16 +52,19 @@ import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
 import {
+  ADDRESS_CHANGE_SUBJECT,
   buildOrderGroupingKey,
   getOrderConsolidationKey,
   getOrderStatusLookupKeys,
   isCheckoutOrderSubject,
   parseOrderItemQuantity,
+  readAddressChange,
   readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
   RETURN_REQUEST_LABELS,
   RETURN_REQUEST_SUBJECT,
+  type OrderAddressChange,
   type OrderReturnRequest,
   type ReturnRequestType,
 } from "@/utils/messages/order-message-utils";
@@ -175,6 +178,7 @@ interface OrderData {
   subscriptionId?: string;
   hasVerifiedParticipants?: boolean;
   returnRequest?: OrderReturnRequest;
+  addressChange?: OrderAddressChange;
 }
 
 const OrdersDashboard = ({
@@ -463,7 +467,9 @@ const OrdersDashboard = ({
           if (
             messageEvent.tags.some(
               ([key, value]) =>
-                key === "subject" && value === RETURN_REQUEST_SUBJECT
+                key === "subject" &&
+                (value === RETURN_REQUEST_SUBJECT ||
+                  value === ADDRESS_CHANGE_SUBJECT)
             )
           ) {
             continue;
@@ -847,7 +853,8 @@ const OrdersDashboard = ({
         consolidatedOrdersMap.values()
       ).filter(
         (order) =>
-          !order.hodlPaymentHash || !savedHashes.has(order.hodlPaymentHash)
+          !savedHashes.has(order.orderId) &&
+          (!order.hodlPaymentHash || !savedHashes.has(order.hodlPaymentHash))
       );
       for (const saved of savedHodlOrders) {
         const details = saved.details;
@@ -912,24 +919,41 @@ const OrdersDashboard = ({
       for (const entry of chatsContext?.chatsMap ?? []) {
         const chat = entry[1] as NostrMessageEvent[];
         for (const messageEvent of chat) {
-          const request = readReturnRequest(messageEvent);
+          const returnRequest = readReturnRequest(messageEvent);
+          const addressChange = readAddressChange(messageEvent);
+          const request = returnRequest ?? addressChange;
           if (!request) continue;
           const order = ordersById.get(request.orderId);
+          // Check the sender against the server's record of the order.
+          const savedEscrow = savedHodlOrders.find(
+            (saved) => saved.paymentHash === request.orderId
+          );
+          const participants =
+            savedEscrow ?? trustedParticipants[request.orderId];
           if (
-            !order?.hasVerifiedParticipants ||
-            request.event.pubkey !== order.buyerPubkey ||
-            request.sellerPubkey !== order.sellerPubkey
+            !order ||
+            !participants ||
+            request.event.pubkey !== participants.buyerPubkey ||
+            request.sellerPubkey !== participants.sellerPubkey
           ) {
             continue;
           }
-          const current = order.returnRequest?.event;
+          const current = (
+            returnRequest ? order.returnRequest : order.addressChange
+          )?.event;
           if (
             !current ||
             request.event.created_at > current.created_at ||
             (request.event.created_at === current.created_at &&
               request.event.id < current.id)
           ) {
-            order.returnRequest = request;
+            if (returnRequest) {
+              order.returnRequest = returnRequest;
+            } else if (addressChange && !savedEscrow) {
+              // Escrow orders keep their address in the server record.
+              order.addressChange = addressChange;
+              order.address = addressChange.address;
+            }
           }
         }
       }
@@ -1578,24 +1602,8 @@ const OrdersDashboard = ({
         return true;
       }
 
-      const decodedRandomPubkeyForSender = nip19.decode(
-        randomNpubForSenderRef.current
-      );
-      const decodedRandomPrivkeyForSender = nip19.decode(
-        randomNsecForSenderRef.current
-      );
-      const decodedRandomPubkeyForReceiver = nip19.decode(
-        randomNpubForReceiverRef.current
-      );
-      const decodedRandomPrivkeyForReceiver = nip19.decode(
-        randomNsecForReceiverRef.current
-      );
-
-      const sellerPubkey =
-        addressChangeOrder.sellerPubkey ||
-        addressChangeOrder.productAddress.split(":")[1];
-
-      if (!sellerPubkey) return;
+      const sellerPubkey = addressChangeOrder.sellerPubkey;
+      if (!sellerPubkey || !userPubkey) return false;
 
       const message =
         `Address change request for order ${addressChangeOrder.orderId.substring(
@@ -1603,44 +1611,38 @@ const OrdersDashboard = ({
           8
         )}...` + `\n\nNew Address: ${newAddress}`;
 
-      const giftWrappedMessageEvent = await constructGiftWrappedEvent(
-        decodedRandomPubkeyForSender.data as string,
+      // Sent from the buyer's own key: the seller only applies a change from
+      // the order's recorded buyer.
+      const rumor = await constructGiftWrappedEvent(
+        userPubkey,
         sellerPubkey,
         message,
-        "address-change",
+        ADDRESS_CHANGE_SUBJECT,
         {
           productAddress: addressChangeOrder.productAddress,
           type: 4,
           isOrder: true,
           orderId: addressChangeOrder.orderId,
           buyerPubkey: addressChangeOrder.buyerPubkey,
+          address: newAddress,
         }
       );
-
-      const sealedEvent = await constructMessageSeal(
+      const payload = JSON.stringify(rumor);
+      const sellerWrap = await createGiftWrapEvent(payload, sellerPubkey, {
         signer,
-        giftWrappedMessageEvent,
-        decodedRandomPubkeyForSender.data as string,
-        sellerPubkey,
-        decodedRandomPrivkeyForSender.data as Uint8Array
-      );
+      });
+      const buyerWrap = await createGiftWrapEvent(payload, userPubkey, {
+        signer,
+      });
 
-      const giftWrappedEvent = await constructMessageGiftWrap(
-        sealedEvent,
-        decodedRandomPubkeyForReceiver.data as string,
-        decodedRandomPrivkeyForReceiver.data as Uint8Array,
-        sellerPubkey
+      await sendGiftWrappedMessageEvent(nostr, sellerWrap, signer, {
+        requireRelayDelivery: true,
+      });
+      chatsContext?.addNewlyCreatedMessageEvent(
+        { ...rumor, sig: "", read: true },
+        true
       );
-
-      await sendGiftWrappedMessageEvent(nostr, giftWrappedEvent, signer);
-
-      setOrders((prevOrders) =>
-        prevOrders.map((order) =>
-          order.orderId === addressChangeOrder.orderId
-            ? { ...order, address: newAddress }
-            : order
-        )
-      );
+      await sendGiftWrappedMessageEvent(nostr, buyerWrap, signer);
 
       handleCloseAddressChangeModal();
       return true;
@@ -2102,10 +2104,10 @@ const OrdersDashboard = ({
                             </div>
                             {order.address &&
                               !order.isSale &&
-                              (!order.hodlPaymentHash ||
-                                ["pending", "confirmed"].includes(
-                                  order.status
-                                )) && (
+                              ["pending", "confirmed"].includes(order.status) &&
+                              (order.hodlPaymentHash ||
+                                (order.hasVerifiedParticipants &&
+                                  order.buyerPubkey === userPubkey)) && (
                                 <button
                                   onClick={() =>
                                     handleOpenAddressChangeModal(order)
