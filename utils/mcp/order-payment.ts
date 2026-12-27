@@ -92,13 +92,32 @@ export async function mintPaidQuote(
   saveOutputs: (
     keysetId: string,
     outputs: SerializedOutputData[]
-  ) => Promise<void>
+  ) => Promise<void>,
+  savedOutputs?: {
+    keysetId: string;
+    outputs: SerializedOutputData[];
+  } | null
 ): Promise<string> {
   const wallet = new CashuWallet(new CashuMint(mintUrl));
   await wallet.loadMint();
-  const preview = await wallet.prepareMint("bolt11", amount, {
-    quote: quoteId,
-  });
+  // A timed-out mint can still finish after its reply is lost. Reusing its
+  // blinded outputs keeps that request and this retry recoverable together.
+  const outputType =
+    savedOutputs?.keysetId === wallet.keysetId
+      ? {
+          type: "custom" as const,
+          data: savedOutputs.outputs.map(OutputData.deserialize),
+        }
+      : undefined;
+  const preview = await wallet.prepareMint(
+    "bolt11",
+    amount,
+    {
+      quote: quoteId,
+    },
+    undefined,
+    outputType
+  );
   // Save the secrets before the mint can consume the quote. A later request
   // can recover issued signatures via NUT-09 after a process crash.
   await saveOutputs(
@@ -121,6 +140,8 @@ export async function restoreMintedQuote(
   }
   const wallet = new CashuWallet(new CashuMint(mintUrl));
   await wallet.loadMint();
+  // loadMint may omit keys for an inactive keyset after rotation.
+  await wallet.keyChain.ensureKeysetKeys(keysetId);
   const outputData = serializedOutputs.map(OutputData.deserialize);
   if (outputData.some((output) => output.blindedMessage.id !== keysetId)) {
     throw new Error("Saved mint outputs have a mismatched keyset");

@@ -97,6 +97,7 @@ function makePayment(overrides: Record<string, unknown> = {}) {
     product_address: `30402:${SELLER_PUBKEY}:listing-1`,
     selected_specs: { size: "L" },
     seller_token: null,
+    mint_outputs: null,
     claim_age_seconds: null,
     ...overrides,
   };
@@ -434,7 +435,8 @@ describe("POST /api/mcp/verify-payment", () => {
         DEFAULT_MINT,
         "quote_abc",
         1000,
-        expect.any(Function)
+        expect.any(Function),
+        null
       );
       expect(setMcpLightningTokenMock).toHaveBeenNthCalledWith(
         1,
@@ -491,6 +493,24 @@ describe("POST /api/mcp/verify-payment", () => {
       expect(res.statusCode).toBe(500);
       expect(releaseMcpLightningClaimMock).toHaveBeenCalledWith("order-123");
       expect(sendOrderPaymentDmMock).not.toHaveBeenCalled();
+    });
+
+    it("passes saved outputs into a retry while a lost mint reply still shows PAID", async () => {
+      getMcpLightningPaymentMock.mockResolvedValue(
+        makePayment({
+          mint_outputs: { keysetId: "keyset", outputs: [{ secret: "saved" }] },
+        })
+      );
+
+      await verify();
+
+      expect(mintPaidQuoteMock).toHaveBeenCalledWith(
+        DEFAULT_MINT,
+        "quote_abc",
+        1000,
+        expect.any(Function),
+        { keysetId: "keyset", outputs: [{ secret: "saved" }] }
+      );
     });
 
     it("keeps the claim when the mint may have gone through", async () => {

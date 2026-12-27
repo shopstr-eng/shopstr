@@ -213,7 +213,8 @@ export default async function handler(
             payment.quote_id,
             payment.amount_sats,
             (keysetId, outputs) =>
-              saveMcpLightningMintOutputs(orderId, keysetId, outputs)
+              saveMcpLightningMintOutputs(orderId, keysetId, outputs),
+            payment.mint_outputs
           );
         } catch (mintError) {
           // If the invoice is still PAID the mint did nothing, so the next
