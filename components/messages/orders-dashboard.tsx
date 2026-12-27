@@ -157,6 +157,7 @@ interface OrderData {
   selectedBulkOption?: number;
   paymentToken?: string;
   hodlPaymentHash?: string;
+  escrowFunded?: boolean;
   tracking?: string;
   carrier?: string;
   eta?: string;
@@ -209,7 +210,6 @@ const OrdersDashboard = ({
   }, [productEvents]);
   const [orders, setOrders] = useState<OrderData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [totalOrders, setTotalOrders] = useState(0);
   const [cachedStatuses, setCachedStatuses] = useState<Record<string, string>>(
     {}
   );
@@ -882,6 +882,8 @@ const OrdersDashboard = ({
           carrier: saved.fulfillmentUpdates?.carrier,
           eta: saved.fulfillmentUpdates?.eta,
           hodlPaymentHash: saved.paymentHash,
+          escrowFunded:
+            saved.status === "accepted" || saved.status === "settled",
           paymentMethod: "hodl",
           isSale: saved.sellerPubkey === userPubkey,
           selectedSize: details?.selectedSize,
@@ -965,7 +967,6 @@ const OrdersDashboard = ({
           : consolidatedOrders;
 
       setOrders(finalOrders);
-      setTotalOrders(finalOrders.length);
       setIsLoading(false);
 
       for (const order of consolidatedOrders) {
@@ -1132,20 +1133,26 @@ const OrdersDashboard = ({
     return `${amount.toLocaleString()} ${nativeCurrency}`;
   };
 
+  // Keep unpaid and cancelled invoices in order history, but out of sales.
+  const metricOrders = sellerOnly
+    ? orders.filter((order) => order.escrowFunded !== false)
+    : orders;
+  const totalOrders = metricOrders.length;
+
   // An unavailable conversion propagates through the total. Never label
   // a mix of native amounts as a value in the selected currency.
-  const displayedGMV = orders.reduce(
+  const displayedGMV = metricOrders.reduce(
     (sum, order) =>
       sum + getConvertedAmount(order.amount, order.currency || "sats"),
     0
   );
   const canShowTotals = Number.isFinite(displayedGMV);
-  const displayedAverage = orders.length ? displayedGMV / orders.length : 0;
+  const displayedAverage = totalOrders ? displayedGMV / totalOrders : 0;
 
   const getChartData = () => {
     const valueByDate = new Map<number, number>();
 
-    orders.forEach((order) => {
+    metricOrders.forEach((order) => {
       const date = new Date(order.orderCreatedAt * 1000);
       const day = date.setHours(0, 0, 0, 0);
       const convertedAmount = getConvertedAmount(
@@ -1771,7 +1778,7 @@ const OrdersDashboard = ({
               <p className="text-light-text dark:text-dark-text truncate text-xl font-bold">
                 {(() => {
                   const counts: Record<string, number> = {};
-                  orders.forEach((o) => {
+                  metricOrders.forEach((o) => {
                     const title = o.productTitle || "Unknown";
                     counts[title] = (counts[title] || 0) + 1;
                   });
@@ -1792,7 +1799,7 @@ const OrdersDashboard = ({
           </p>
         )}
 
-        {orders.length > 0 && canShowTotals && (
+        {totalOrders > 0 && canShowTotals && (
           <div className="mb-8 rounded-lg bg-white p-6 shadow-md dark:bg-gray-800">
             <div style={{ height: "300px" }}>
               <Line options={chartOptions} data={getChartData()} />
