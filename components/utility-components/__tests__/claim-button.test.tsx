@@ -2108,3 +2108,20 @@ describe("ClaimButton — redeem melt failure recovery", () => {
     ).toEqual([]);
   });
 });
+
+describe("ClaimButton token unit", () => {
+  test("does not offer a token in another unit as sats", async () => {
+    mockGetTokenMetadata.mockReturnValue({
+      mint: "https://testmint.com",
+      unit: "usd",
+    });
+
+    renderClaimButton();
+
+    const button = await screen.findByRole("button", {
+      name: "Token is in usd, not sats",
+    });
+    expect(button).toBeDisabled();
+    expect(screen.queryByText(/Claim:/)).not.toBeInTheDocument();
+  });
+});

@@ -145,9 +145,10 @@ describe("App wallet sync", () => {
     localStorage.clear();
   });
 
-  it("drops proofs the mint reported as spent from the saved wallet", async () => {
+  it("drops spent proofs and proofs in another unit from the saved wallet", async () => {
     const spentProof = { id: "keyset", secret: "s-spent", amount: 1024 };
     const keptProof = { id: "keyset", secret: "s-kept", amount: 512 };
+    const usdProof = { id: "usd-keyset", secret: "s-usd", amount: 1000 };
     const uncheckedProof = { id: "other", secret: "s-unchecked", amount: 8 };
     Object.assign(mockSession, {
       nostr: {},
@@ -162,7 +163,7 @@ describe("App wallet sync", () => {
       readRelays: [],
       writeRelays: [],
       wot: 3,
-      tokens: [spentProof, keptProof, uncheckedProof],
+      tokens: [spentProof, usdProof, keptProof, uncheckedProof],
       mints: [],
     });
     (fetchAllRelays as jest.Mock).mockResolvedValue({
@@ -175,6 +176,7 @@ describe("App wallet sync", () => {
       cashuMints: ["https://mint.example"],
       cashuProofs: [keptProof, uncheckedProof],
       spentProofSecrets: new Set([spentProof.secret]),
+      otherUnitProofSecrets: new Set([usdProof.secret]),
     });
 
     render(

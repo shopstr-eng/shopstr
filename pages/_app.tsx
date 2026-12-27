@@ -1082,7 +1082,9 @@ function Shopstr({ props }: { props: AppProps }) {
             ...(currentTokens as Proof[]),
             ...walletResult.cashuProofs,
           ]).filter(
-            (proof) => !walletResult.spentProofSecrets?.has(proof.secret)
+            (proof) =>
+              !walletResult.spentProofSecrets?.has(proof.secret) &&
+              !walletResult.otherUnitProofSecrets?.has(proof.secret)
           );
 
           storage.setJson(STORAGE_KEYS.MINTS, walletResult.cashuMints);
