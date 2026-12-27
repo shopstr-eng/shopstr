@@ -184,6 +184,19 @@ it("caps a storefront cart quantity at the selected size's stock", async () => {
   expect((await openCheckout()).quantities.shirt).toBe(2);
 });
 
+it("caps the quantity at the listing's stock when the size has no stock count", async () => {
+  storeListing(
+    [
+      ["quantity", "4"],
+      ["size", "M"],
+    ],
+    "M"
+  );
+  render(<CartPage />);
+
+  expect(await screen.findByRole("spinbutton")).toHaveAttribute("max", "4");
+});
+
 it.each([
   ["the selected size", "10", "0"],
   ["the entire listing", "0", "2"],

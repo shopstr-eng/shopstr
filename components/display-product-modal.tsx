@@ -208,7 +208,9 @@ export default function DisplayProductModal({
                           key={size}
                           className="text-light-text dark:text-dark-text mr-4 mb-2"
                         >
-                          {size}: {productData.sizeQuantities?.get(size) || 0}
+                          {productData.sizeQuantities?.has(size)
+                            ? `${size}: ${productData.sizeQuantities.get(size)}`
+                            : size}
                         </span>
                       ))
                     : null}
