@@ -38,10 +38,11 @@ interface CommunityFeedProps {
 
 const isImage = (url: string) => /\.(jpeg|jpg|gif|png|webp)$/i.test(url);
 const isVideo = (url: string) => /\.(mp4|webm|mov)$/i.test(url);
-const isYouTube = (url: string) =>
-  /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|youtu\.be)\/(?:watch\?v=)?(.+)/i.test(
-    url
-  );
+// The embed URL takes only the video id, without a timestamp or playlist
+const getYouTubeVideoId = (url: string) =>
+  url.match(
+    /(?:youtube\.com\/(?:watch\?(?:[^\s?]*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([\w-]{11})(?![\w-])/i
+  )?.[1];
 
 const RenderContent = ({
   content,
@@ -79,16 +80,17 @@ const RenderContent = ({
               />
             );
           }
-          if (isYouTube(part)) {
-            const videoId = part.match(
-              /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|youtu\.be)\/(?:watch\?v=)?(.+)/i
-            )?.[1];
+          const videoId = getYouTubeVideoId(part);
+          if (videoId) {
             return (
               <iframe
                 key={index}
                 className="mt-2 aspect-video w-full rounded-lg"
                 src={sanitizeUrl(`https://www.youtube.com/embed/${videoId}`)}
                 title="YouTube video player"
+                // Our pages send no referrer, and YouTube won't play without one.
+                // This sends only the site's origin, not the page address.
+                referrerPolicy="strict-origin-when-cross-origin"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 allowFullScreen
               ></iframe>

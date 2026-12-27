@@ -181,12 +181,48 @@ describe("CommunityFeed", () => {
       "src",
       "https://www.youtube.com/embed/dQw4w9WgXcQ"
     );
+    // YouTube answers with "Error 153" when the request has no referrer
+    expect(iframe).toHaveAttribute(
+      "referrerpolicy",
+      "strict-origin-when-cross-origin"
+    );
 
     const taggedImage = screen.getByAltText("Tagged media");
     expect(taggedImage).toHaveAttribute(
       "src",
       "https://example.com/tagged.png"
     );
+  });
+
+  it.each([
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+    "https://www.youtube.com/watch?list=PL123&v=dQw4w9WgXcQ&index=2",
+    "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtu.be/dQw4w9WgXcQ?si=abc123",
+    "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+    "https://www.youtube.com/live/dQw4w9WgXcQ?feature=share",
+  ])("embeds the video from %s", async (url) => {
+    renderComponent(regularUserPubkey, [
+      { ...mockApprovedPost, content: `Watch ${url}` },
+    ]);
+    await screen.findByText(/Watch/);
+
+    expect(document.querySelector("iframe")).toHaveAttribute(
+      "src",
+      "https://www.youtube.com/embed/dQw4w9WgXcQ"
+    );
+  });
+
+  it.each([
+    "https://www.youtube.com/@shopstr",
+    "https://www.youtube.com/playlist?list=PL1234567890",
+  ])("shows %s as text because it isn't a video", async (url) => {
+    renderComponent(regularUserPubkey, [
+      { ...mockApprovedPost, content: `Watch ${url}` },
+    ]);
+
+    expect(await screen.findByText(`Watch ${url}`)).toBeInTheDocument();
+    expect(document.querySelector("iframe")).not.toBeInTheDocument();
   });
 
   it("shows replies to replies in the thread, oldest first", async () => {
