@@ -53,10 +53,8 @@ import {
 } from "@/utils/db/db-client";
 import { mapWithConcurrency } from "@/utils/concurrency";
 import {
-  buildProductAddress,
-  extractProductDeletionTargets,
+  buildProductTombstones,
   isProductTombstoned,
-  type ProductTombstone,
 } from "@/utils/db/product-deletions";
 import {
   applyWalletConfigContent,
@@ -634,25 +632,7 @@ export const fetchAllPosts = async (
       const fetchedDeletions = allFetchedEvents.filter(
         (event): event is NostrEvent => event?.kind === 5
       );
-      const tombstones: ProductTombstone[] = fetchedDeletions.flatMap(
-        (deletion) => {
-          const { eventIds, dTags } = extractProductDeletionTargets(deletion);
-          return [
-            ...eventIds.map((target) => ({
-              pubkey: deletion.pubkey,
-              targetType: "event" as const,
-              target,
-              deletedAt: deletion.created_at,
-            })),
-            ...dTags.map((dTag) => ({
-              pubkey: deletion.pubkey,
-              targetType: "address" as const,
-              target: buildProductAddress(deletion.pubkey, dTag),
-              deletedAt: deletion.created_at,
-            })),
-          ];
-        }
-      );
+      const tombstones = buildProductTombstones(fetchedDeletions);
       // Listings the author deleted must not come back from relays that
       // still hold them.
       const fetchedEvents = allFetchedEvents.filter(

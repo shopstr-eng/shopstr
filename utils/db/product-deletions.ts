@@ -64,6 +64,29 @@ export function extractProductDeletionTargets(
   return { eventIds: [...eventIds], dTags: [...dTags] };
 }
 
+/** The tombstones asked for by kind-5 events fetched from relays. */
+export function buildProductTombstones(
+  deletions: NostrEvent[]
+): ProductTombstone[] {
+  return deletions.flatMap((deletion) => {
+    const { eventIds, dTags } = extractProductDeletionTargets(deletion);
+    return [
+      ...eventIds.map((target) => ({
+        pubkey: deletion.pubkey,
+        targetType: "event" as const,
+        target,
+        deletedAt: deletion.created_at,
+      })),
+      ...dTags.map((dTag) => ({
+        pubkey: deletion.pubkey,
+        targetType: "address" as const,
+        target: buildProductAddress(deletion.pubkey, dTag),
+        deletedAt: deletion.created_at,
+      })),
+    ];
+  });
+}
+
 /**
  * Returns true when a tombstone covers the product: either its exact event id
  * was deleted, or its address was deleted at/after the version's created_at.
