@@ -1775,6 +1775,19 @@ describe("sendTokens — per-product loop", () => {
       expect.objectContaining({ quantity: 3, pickup: "Warehouse Counter" })
     );
     expect(receiptCall?.[4]?.address).toBeUndefined();
+    // Each message carries its own item's total, not the whole cart's.
+    const itemAmounts = mockConstructGiftWrappedEvent.mock.calls
+      .filter(([, , , subject]) =>
+        ["order-receipt", "order-info"].includes(subject)
+      )
+      .map(([, , , , options]) => [
+        options.productData.id,
+        options.orderAmount,
+      ]);
+    expect(itemAmounts).toEqual([
+      ["coffee", 3000],
+      ["download", 500],
+    ]);
     const digitalPayment = mockConstructGiftWrappedEvent.mock.calls.find(
       ([, recipient, , subject]) =>
         recipient === "seller_download" && subject === "order-payment"

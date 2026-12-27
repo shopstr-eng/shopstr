@@ -1359,6 +1359,52 @@ describe("OrdersDashboard seller payouts", () => {
     expect(Line).not.toHaveBeenCalled();
   });
 
+  it.each(["shipping last", "shipping first"])(
+    "keeps the sats a buyer paid for a fiat listing, received %s",
+    async (order) => {
+      const receipt = orderMessage(ALICE, { subject: "order-receipt" });
+      receipt.tags.push(["amount", "30000"]);
+      const shipping = orderMessage(BOB, {
+        subject: "shipping-info",
+        status: "shipped",
+      });
+      const messages = [receipt, shipping];
+      if (order === "shipping first") messages.reverse();
+      renderDashboard(ALICE, messages, { productEvents: [listing] });
+
+      await screen.findByText("shipped");
+      expect(
+        await screen.findByRole("cell", { name: "30,000 sats" })
+      ).toBeInTheDocument();
+    }
+  );
+
+  it.each([
+    ["ecash", "https://mint.example"],
+    // Older single-item checkouts could be paid in fiat.
+    ["cash", "in-person"],
+  ])(
+    "keeps the total of a single-item %s receipt after shipping",
+    async (type, reference) => {
+      const receipt = orderMessage(ALICE, { subject: "order-receipt" });
+      receipt.tags.push(["amount", "30"], ["payment", type, reference]);
+      renderDashboard(
+        ALICE,
+        [
+          receipt,
+          orderMessage(BOB, { subject: "shipping-info", status: "shipped" }),
+        ],
+        { productEvents: [listing] }
+      );
+
+      await screen.findByText("shipped");
+      // 30 USD paid, including shipping, not the listing's 25 USD.
+      expect(
+        await screen.findByRole("cell", { name: "30,000 sats" })
+      ).toBeInTheDocument();
+    }
+  );
+
   it("does not relabel a real payout as USD when the USD rate is unavailable", async () => {
     jest.mocked(getSatoshiValue).mockResolvedValue(0);
     renderDashboard(BOB, [payout("ecash", "20000")], sellerView);
