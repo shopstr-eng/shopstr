@@ -3,7 +3,10 @@ import { render, screen, waitFor } from "@testing-library/react";
 import type { Router } from "next/router";
 import App from "@/pages/_app";
 import { fetchAllRelays, fetchCashuWallet } from "@/utils/nostr/fetch-service";
-import { getLocalStorageData } from "@/utils/nostr/nostr-helper-functions";
+import {
+  getDefaultRelays,
+  getLocalStorageData,
+} from "@/utils/nostr/nostr-helper-functions";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 
 const mockSession: { nostr: unknown; signer: unknown; isLoggedIn: boolean } = {
@@ -199,4 +202,76 @@ describe("App wallet sync", () => {
       "s-unchecked",
     ]);
   });
+});
+
+describe("App relay sync", () => {
+  afterEach(() => {
+    Object.assign(mockSession, {
+      nostr: null,
+      signer: null,
+      isLoggedIn: false,
+    });
+    (getDefaultRelays as jest.Mock).mockReturnValue([]);
+    localStorage.clear();
+  });
+
+  it.each([
+    ["read and write", ["wss://inbox.example"], ["wss://outbox.example"]],
+    ["only read", ["wss://inbox.example"], []],
+    ["only write", [], ["wss://outbox.example"]],
+  ])(
+    "saves a relay list with %s relays",
+    async (_name, readRelayList, writeRelayList) => {
+      Object.assign(mockSession, {
+        nostr: {},
+        signer: { getPubKey: jest.fn().mockResolvedValue("a".repeat(64)) },
+        isLoggedIn: true,
+      });
+      (getDefaultRelays as jest.Mock).mockReturnValue([
+        "wss://default.example",
+      ]);
+      (getLocalStorageData as jest.Mock).mockReturnValue({
+        relays: ["wss://removed.example"],
+        readRelays: [],
+        writeRelays: [],
+        wot: 3,
+        tokens: [],
+        mints: [],
+      });
+      (fetchAllRelays as jest.Mock).mockResolvedValue({
+        relayList: [],
+        readRelayList,
+        writeRelayList,
+      });
+      (fetchCashuWallet as jest.Mock).mockResolvedValue({});
+
+      render(
+        <App
+          Component={() => <div>Page Content</div>}
+          pageProps={{}}
+          router={{} as unknown as Router}
+        />
+      );
+
+      await waitFor(() =>
+        expect(storage.getJson(STORAGE_KEYS.RELAYS, [])).toEqual([
+          "wss://default.example",
+        ])
+      );
+      expect(storage.getJson(STORAGE_KEYS.READ_RELAYS, [])).toEqual(
+        readRelayList
+      );
+      expect(storage.getJson(STORAGE_KEYS.WRITE_RELAYS, [])).toEqual(
+        writeRelayList
+      );
+      await waitFor(() =>
+        expect(fetchCashuWallet).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.anything(),
+          ["wss://default.example", ...readRelayList],
+          expect.anything()
+        )
+      );
+    }
+  );
 });
