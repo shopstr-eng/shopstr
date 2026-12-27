@@ -1,4 +1,4 @@
-import { NostrEvent, NostrManager } from "../nostr-manager";
+import { NostrEvent, NostrFilter, NostrManager } from "../nostr-manager";
 import {
   finalizeEvent,
   generateSecretKey,
@@ -5891,6 +5891,62 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
 
       expect(messages).toBeUndefined();
       expect(signer.decrypt).not.toHaveBeenCalled();
+    });
+
+    describe("on the user's own message relays", () => {
+      const withMessageRelay = (
+        messages: NostrEvent[],
+        complete: boolean,
+        relayMessages: NostrEvent[] = []
+      ) => ({
+        ...mockMessageRelays(relayMessages),
+        fetchTransientWithStatus: jest.fn(async (filters: NostrFilter[]) =>
+          filters[0]!.kinds!.includes(1059)
+            ? { events: messages, complete }
+            : {
+                events: [
+                  {
+                    ...messages[0]!,
+                    kind: 10050,
+                    tags: [["relay", "wss://inbox.example"]],
+                  },
+                ],
+                complete: true,
+              }
+        ),
+      });
+
+      it("reads them along with the relay list and saves each message once", async () => {
+        const both = await receipt("On both", 100);
+        const inboxOnly = await receipt("Inbox only", 200);
+        const nostr = withMessageRelay([both, inboxOnly], true, [both]);
+
+        const { messages, cacheEventsToDatabase } = await loadInbox(nostr, []);
+
+        expect(nostr.fetchTransientWithStatus).toHaveBeenLastCalledWith(
+          [{ kinds: [1059], "#p": [buyer] }],
+          {},
+          ["wss://inbox.example"],
+          10_000
+        );
+        expect(
+          messages.map(({ content }: { content: string }) => content)
+        ).toEqual(["On both", "Inbox only"]);
+        expect(cacheEventsToDatabase).toHaveBeenCalledWith([both, inboxOnly]);
+      });
+
+      it("recovers cached messages when they can't be read completely", async () => {
+        const cached = await receipt("Cached receipt", 100);
+        const other = await receipt("Other", 200);
+
+        const { messages } = await loadInbox(withMessageRelay([other], false), [
+          cached,
+        ]);
+
+        expect(
+          messages.map(({ content }: { content: string }) => content)
+        ).toEqual(["Cached receipt", "Other"]);
+      });
     });
 
     it("keeps relay receipts when the cache is unavailable", async () => {

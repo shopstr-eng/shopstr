@@ -16,6 +16,7 @@ import {
 } from "@/utils/db/db-client";
 import { newPromiseWithTimeout } from "@/utils/timeout";
 import { getLocalStorageData } from "./nostr-helper-functions";
+import { excludeRelays, getMessageRelays } from "./message-relays";
 import { withBlastr } from "./relay-config";
 import { countAcceptingRelays } from "./relay-results";
 
@@ -371,6 +372,21 @@ export async function sendGiftWrappedMessageEvent(
     await cacheEventToDatabase(giftWrappedMessageEvent);
   }
 
+  // The recipient may not read any relay the sender writes to.
+  const publishToRecipientRelays = async () => {
+    const recipientPubkey = giftWrappedMessageEvent.tags.find(
+      ([name]) => name === "p"
+    )?.[1];
+    if (!recipientPubkey) return [];
+    const recipientRelays = excludeRelays(
+      await getMessageRelays(nostr, recipientPubkey, allWriteRelays),
+      allWriteRelays
+    );
+    return recipientRelays.length > 0
+      ? await nostr.publishTransient(giftWrappedMessageEvent, recipientRelays)
+      : [];
+  };
+
   // Returns how many relays accepted the event; 0 on timeout/failure.
   const publishWithRetryTracking = async (): Promise<number> => {
     try {
@@ -379,9 +395,11 @@ export async function sendGiftWrappedMessageEvent(
       >(
         async (resolve, reject) => {
           try {
-            resolve(
-              await nostr.publish(giftWrappedMessageEvent, allWriteRelays)
-            );
+            const published = await Promise.all([
+              nostr.publish(giftWrappedMessageEvent, allWriteRelays),
+              publishToRecipientRelays().catch(() => []),
+            ]);
+            resolve(published.flat());
           } catch (err) {
             reject(err as Error);
           }

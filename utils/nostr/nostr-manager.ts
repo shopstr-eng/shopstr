@@ -333,6 +333,26 @@ export class NostrManager {
     );
   }
 
+  /** Publishes to relays that should not stay in this manager. */
+  public async publishTransient(
+    event: NostrEvent,
+    relayUrls: string[]
+  ): Promise<PromiseSettledResult<string>[]> {
+    const transientManager = new NostrManager(relayUrls, {
+      connectionTimeout: this.params.connectionTimeout,
+      keepAliveTime: this.params.keepAliveTime,
+      gcInterval: this.params.gcInterval,
+      readable: false,
+      writable: this.params.writable,
+    });
+
+    try {
+      return await transientManager.publish(event, relayUrls);
+    } finally {
+      transientManager.close();
+    }
+  }
+
   public addRelay(
     relayUrl: string,
     params?: {
