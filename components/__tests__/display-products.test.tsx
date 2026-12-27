@@ -293,6 +293,53 @@ describe("DisplayProducts search filtering", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows sellers every listing of their own but keeps the public list filtered", async () => {
+    const seller = "a".repeat(64);
+    const makeListing = (d: string, tags: string[][]): NostrEvent => ({
+      id: d,
+      pubkey: seller,
+      created_at: 1_700_000_000,
+      kind: 30402,
+      content: "",
+      sig: "sig",
+      tags: [["d", d], ["title", d], ...tags],
+    });
+    const image = ["image", "https://example.com/a.jpg"];
+    const price = ["price", "10", "USD"];
+    const options = {
+      nostr: { fetch: jest.fn().mockResolvedValue([]) },
+      focusedPubkey: seller,
+      selectedSearch: "",
+      productEvents: [
+        makeListing("complete", [price, image]),
+        makeListing("warning", [price, image, ["content-warning", "nsfw"]]),
+        makeListing("no-image", [price]),
+        makeListing("low-price", [["price", "0.5", "BTC"], image]),
+        makeListing("no-price", [image]),
+      ],
+    };
+    const shown = () =>
+      screen
+        .getAllByTestId(/^product-/)
+        .map((card) => card.getAttribute("data-testid"))
+        .sort();
+
+    const { rerender } = render(
+      buildDisplayProducts({ ...options, isMyListings: true })
+    );
+    await screen.findByTestId("product-complete");
+    expect(shown()).toEqual([
+      "product-complete",
+      "product-low-price",
+      "product-no-image",
+      "product-no-price",
+      "product-warning",
+    ]);
+
+    rerender(buildDisplayProducts(options));
+    await waitFor(() => expect(shown()).toEqual(["product-complete"]));
+  });
+
   it("matches literal special characters in search queries", async () => {
     render(
       <SignerContext.Provider
