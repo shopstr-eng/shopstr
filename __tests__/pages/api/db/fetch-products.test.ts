@@ -72,3 +72,14 @@ it("rejects methods other than GET", async () => {
   expect(status).toHaveBeenCalledWith(405);
   expect(fetchProducts).not.toHaveBeenCalled();
 });
+
+it("answers 500 when the database read fails, so the client does not stop at an empty page", async () => {
+  const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+  fetchProducts.mockRejectedValueOnce(new Error("db down"));
+
+  const { status, json } = await requestProducts({});
+
+  expect(status).toHaveBeenCalledWith(500);
+  expect(json).toHaveBeenCalledWith({ error: "Failed to fetch products" });
+  errorSpy.mockRestore();
+});

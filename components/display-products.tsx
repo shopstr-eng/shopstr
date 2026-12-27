@@ -407,6 +407,19 @@ const DisplayProducts = ({
     setShowModal(!showModal);
   };
 
+  // With the trust filter on, productEvents only holds followed sellers.
+  // Listing links need every seller's listings to tell apart two listings
+  // with the same title.
+  const allListings = useMemo(() => {
+    if (!wotFilter) return productEvents;
+    return (productEventContext.productEvents || [])
+      .filter((event: NostrEvent) => event.kind !== 1)
+      .map((event: NostrEvent) => parseTags(event))
+      .filter(
+        (product: ProductData | undefined): product is ProductData => !!product
+      );
+  }, [wotFilter, productEvents, productEventContext.productEvents]);
+
   const getProductHref = (product: ProductData) => {
     if (product.pubkey === userPubkey) {
       return null;
@@ -440,7 +453,7 @@ const DisplayProducts = ({
       }
     }
 
-    const allParsed = productEvents.filter(
+    const allParsed = allListings.filter(
       (productData) =>
         productData.d !== "zapsnag" &&
         !productData.categories?.includes("zapsnag")

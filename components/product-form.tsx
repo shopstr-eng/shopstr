@@ -56,6 +56,40 @@ import {
 import { ProductFormValues } from "../utils/types/types";
 import { useTheme } from "next-themes";
 
+// Option names as the form shows them, so prices are looked up and saved under
+// the same name.
+function getOptionNames(options: unknown): string[] {
+  const names = Array.isArray(options)
+    ? options
+    : typeof options === "string"
+      ? options.split(",")
+      : [];
+  return names.map((name) => name.trim()).filter(Boolean);
+}
+
+// Tags the form may leave out. An edit must not bring the old ones back.
+const OPTIONAL_FORM_TAGS = [
+  "visibility",
+  "quantity",
+  "size",
+  "volume",
+  "weight",
+  "bulk",
+  "condition",
+  "status",
+  "required",
+  // Also fills the form's "Required" field, and is saved as "required".
+  "required_customer_info",
+  "restrictions",
+  "valid_until",
+  "pickup_location",
+  // Added by PostListing.
+  "published_at",
+];
+
+// One bulk tier: [units in the bundle, total price for the bundle].
+type BulkTier = [number, number];
+
 interface ProductFormProps {
   handleModalToggle: () => void;
   showModal: boolean;
@@ -123,8 +157,8 @@ export default function ProductForm({
             ? oldValues.bulkPrices.size > 0
             : false,
           "Bulk Prices": oldValues.bulkPrices
-            ? oldValues.bulkPrices
-            : new Map<number, number>(),
+            ? Array.from(oldValues.bulkPrices).sort((a, b) => a[0] - b[0])
+            : [],
           Condition: oldValues.condition ? oldValues.condition : "",
           Status: oldValues.status ? oldValues.status : "",
           Required: oldValues.required ? oldValues.required : "",
@@ -187,6 +221,23 @@ export default function ProductForm({
     }
     if (publishFlashSale && quantity === 0) return;
 
+    // A volume or weight price replaces the main price, so a missing one
+    // would sell that option for nothing.
+    for (const [optionsField, pricesField, label] of [
+      ["Volumes", "Volume Prices", "volume"],
+      ["Weights", "Weight Prices", "weight"],
+    ] as const) {
+      const optionList = getOptionNames(data[optionsField]);
+      const prices = data[pricesField] as Map<string, number> | undefined;
+      if (optionList.some((option) => !((prices?.get(option) ?? 0) >= 1))) {
+        setShowOptionalTags(true);
+        setError(pricesField, {
+          message: `Set a price of at least 1 for each ${label}.`,
+        });
+        return;
+      }
+    }
+
     if (images.length === 0) {
       setImageError("At least one image is required.");
       return;
@@ -230,10 +281,10 @@ export default function ProductForm({
       tags.push(["image", image]);
     });
 
-    (data["Category"] as string).split(",").forEach((category) => {
-      tags.push(["t", category]);
-    });
-    tags.push(["t", "shopstr"]);
+    // An edited listing already has "shopstr" among its categories.
+    new Set([...(data["Category"] as string).split(","), "shopstr"]).forEach(
+      (category) => tags.push(["t", category])
+    );
 
     if (quantity !== undefined) {
       tags.push(["quantity", String(quantity)]);
@@ -251,10 +302,7 @@ export default function ProductForm({
     }
 
     if (data["Volumes"]) {
-      const volumesArray = Array.isArray(data["Volumes"])
-        ? data["Volumes"]
-        : (data["Volumes"] as string).split(",").filter(Boolean);
-      volumesArray.forEach((volume) => {
+      getOptionNames(data["Volumes"]).forEach((volume) => {
         const price =
           (data["Volume Prices"] as Map<string, number>).get(volume) || 0;
         tags.push(["volume", volume, price.toString()]);
@@ -262,10 +310,7 @@ export default function ProductForm({
     }
 
     if (data["Weights"]) {
-      const weightsArray = Array.isArray(data["Weights"])
-        ? data["Weights"]
-        : (data["Weights"] as string).split(",").filter(Boolean);
-      weightsArray.forEach((weight) => {
+      getOptionNames(data["Weights"]).forEach((weight) => {
         const price =
           (data["Weight Prices"] as Map<string, number>).get(weight) || 0;
         tags.push(["weight", weight, price.toString()]);
@@ -273,8 +318,8 @@ export default function ProductForm({
     }
 
     if (data["Bulk Pricing Enabled"] && data["Bulk Prices"]) {
-      const bulkPrices = data["Bulk Prices"] as unknown as Map<number, number>;
-      bulkPrices.forEach((price, units) => {
+      const bulkPrices = data["Bulk Prices"] as unknown as BulkTier[];
+      bulkPrices.forEach(([units, price]) => {
         if (units > 0 && price > 0) {
           tags.push(["bulk", units.toString(), price.toString()]);
         }
@@ -321,6 +366,27 @@ export default function ProductForm({
 
     const isListingRevision =
       oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
+    // Other clients and the MCP server write tags the form does not know, such
+    // as a content warning. The new event replaces the old one, so keep them.
+    if (isListingRevision && oldValues.rawEvent) {
+      const replaced = new Set([
+        ...tags.map(([name]) => name),
+        ...OPTIONAL_FORM_TAGS,
+      ]);
+      // These repeat a form field, so they are out of date once it changes.
+      const oldExpiration = oldValues.expiration
+        ? formatUnixTimestampAsDateTimeLocalValue(oldValues.expiration)
+        : "";
+      if (quantity !== oldValues.quantity) replaced.add("stock");
+      if (data["Location"] !== oldValues.location) replaced.add("g");
+      if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
+      tags.push(
+        ...(oldValues.rawEvent.tags as ProductFormValues).filter(
+          ([name]) => !replaced.has(name)
+        )
+      );
+    }
+
     const newListing = await PostListing(
       tags,
       signer!,
@@ -1009,48 +1075,37 @@ export default function ProductForm({
             <Controller
               name="Bulk Prices"
               control={control}
+              rules={{
+                validate: (tiers: BulkTier[] = []) => {
+                  if (!watch("Bulk Pricing Enabled")) return true;
+                  const units = tiers
+                    .filter(([tierUnits, price]) => tierUnits > 0 && price > 0)
+                    .map(([tierUnits]) => tierUnits);
+                  return (
+                    new Set(units).size === units.length ||
+                    "Each bulk tier needs a different number of units."
+                  );
+                },
+              }}
               render={({
-                field: { onChange, value = new Map<number, number>() },
+                field: { onChange, value = [] },
+                fieldState: { error },
               }) => {
                 const bulkEnabled = watch("Bulk Pricing Enabled");
                 if (!bulkEnabled) return <></>;
 
-                const handleAddTier = () => {
-                  const newPrices = new Map(value);
-                  newPrices.set(0, 0);
-                  onChange(newPrices);
-                };
+                // Tiers stay a list in the order they were added, so editing
+                // the units never merges two tiers or moves a row while the
+                // seller is typing in it.
+                const tiers = value as BulkTier[];
 
-                const handleRemoveTier = (units: number) => {
-                  const newPrices = new Map(value);
-                  newPrices.delete(units);
-                  onChange(newPrices);
-                };
+                const handleAddTier = () => onChange([...tiers, [0, 0]]);
 
-                const handleUnitsChange = (
-                  oldUnits: number,
-                  newUnits: number
-                ) => {
-                  const newPrices = new Map<number, number>();
-                  value.forEach((price: number, units: number) => {
-                    if (units === oldUnits) {
-                      newPrices.set(newUnits, price);
-                    } else {
-                      newPrices.set(units, price);
-                    }
-                  });
-                  onChange(newPrices);
-                };
+                const handleRemoveTier = (index: number) =>
+                  onChange(tiers.filter((_, i) => i !== index));
 
-                const handlePriceChange = (units: number, price: number) => {
-                  const newPrices = new Map(value);
-                  newPrices.set(units, price);
-                  onChange(newPrices);
-                };
-
-                const entries = Array.from(value.entries()).sort(
-                  (a: [number, number], b: [number, number]) => a[0] - b[0]
-                );
+                const updateTier = (index: number, tier: BulkTier) =>
+                  onChange(tiers.map((t, i) => (i === index ? tier : t)));
 
                 return (
                   <div className="mt-2 space-y-3">
@@ -1058,54 +1113,52 @@ export default function ProductForm({
                       Set prices for different unit quantities. These prices
                       override the single-unit price.
                     </p>
-                    {entries.map(
-                      ([units, price]: [number, number], index: number) => (
-                        <div key={index} className="flex items-center gap-2">
-                          <Input
-                            type="number"
-                            min="1"
-                            label="Units"
-                            labelPlacement="inside"
-                            value={units > 0 ? units.toString() : ""}
-                            onChange={(e) =>
-                              handleUnitsChange(
-                                units,
-                                parseInt(e.target.value) || 0
-                              )
-                            }
-                            className="w-24"
-                          />
-                          <Input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            label="Total Price"
-                            labelPlacement="inside"
-                            value={price > 0 ? price.toString() : ""}
-                            onChange={(e) =>
-                              handlePriceChange(
-                                units,
-                                parseFloat(e.target.value) || 0
-                              )
-                            }
-                            className="flex-1"
-                            endContent={
-                              <span className="text-small text-default-400">
-                                {watchCurrency}
-                              </span>
-                            }
-                          />
-                          <Button
-                            isIconOnly
-                            color="danger"
-                            variant="light"
-                            onClick={() => handleRemoveTier(units)}
-                          >
-                            <TrashIcon className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      )
-                    )}
+                    {tiers.map(([units, price]: BulkTier, index: number) => (
+                      <div key={index} className="flex items-center gap-2">
+                        <Input
+                          type="number"
+                          min="1"
+                          label="Units"
+                          labelPlacement="inside"
+                          value={units > 0 ? units.toString() : ""}
+                          onChange={(e) =>
+                            updateTier(index, [
+                              parseInt(e.target.value) || 0,
+                              price,
+                            ])
+                          }
+                          className="w-24"
+                        />
+                        <Input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          label="Total Price"
+                          labelPlacement="inside"
+                          value={price > 0 ? price.toString() : ""}
+                          onChange={(e) =>
+                            updateTier(index, [
+                              units,
+                              parseFloat(e.target.value) || 0,
+                            ])
+                          }
+                          className="flex-1"
+                          endContent={
+                            <span className="text-small text-default-400">
+                              {watchCurrency}
+                            </span>
+                          }
+                        />
+                        <Button
+                          isIconOnly
+                          color="danger"
+                          variant="light"
+                          onClick={() => handleRemoveTier(index)}
+                        >
+                          <TrashIcon className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    ))}
                     {theme === "dark" ? (
                       <Button
                         variant="bordered"
@@ -1125,7 +1178,12 @@ export default function ProductForm({
                         Add Bulk Tier
                       </Button>
                     )}
-                    {entries.length > 0 && (
+                    {error?.message && (
+                      <p role="alert" className="text-danger text-sm">
+                        {error.message}
+                      </p>
+                    )}
+                    {tiers.length > 0 && (
                       <div className="text-light-text dark:text-dark-text w-full text-xs opacity-75">
                         Note: Bulk prices override the single-unit price when a
                         buyer selects a bundle option.
@@ -1312,6 +1370,7 @@ export default function ProductForm({
                         ? newValue
                         : newValue.split(",").filter(Boolean);
                       onChange(newVolumes);
+                      clearErrors("Volume Prices");
                     };
 
                     return (
@@ -1351,6 +1410,7 @@ export default function ProductForm({
                   control={control}
                   render={({
                     field: { onChange, value = new Map<string, number>() },
+                    fieldState: { error },
                   }) => {
                     const handlePriceChange = (
                       volume: string,
@@ -1359,17 +1419,10 @@ export default function ProductForm({
                       const newPrices = new Map(value);
                       newPrices.set(volume, price);
                       onChange(newPrices);
+                      clearErrors("Volume Prices");
                     };
 
-                    const volumes = watch("Volumes");
-                    const volumeArray = Array.isArray(volumes)
-                      ? volumes
-                      : typeof volumes === "string"
-                        ? volumes
-                            .split(",")
-                            .filter(Boolean)
-                            .map((v) => v.trim())
-                        : [];
+                    const volumeArray = getOptionNames(watch("Volumes"));
 
                     return (
                       <div className="mt-4 flex flex-wrap gap-4">
@@ -1382,6 +1435,7 @@ export default function ProductForm({
                               type="number"
                               step="0.01"
                               min="0"
+                              aria-label={`${volume} price`}
                               value={(value.get(volume) || 0).toString()}
                               onChange={(e) =>
                                 handlePriceChange(
@@ -1400,6 +1454,14 @@ export default function ProductForm({
                             />
                           </div>
                         ))}
+                        {error?.message && (
+                          <p
+                            role="alert"
+                            className="text-danger w-full text-sm"
+                          >
+                            {error.message}
+                          </p>
+                        )}
                         {volumeArray.length > 0 && (
                           <div className="text-light-text dark:text-dark-text w-full text-xs opacity-75">
                             Note: Volume prices will override the main product
@@ -1434,6 +1496,7 @@ export default function ProductForm({
                         ? newValue
                         : newValue.split(",").filter(Boolean);
                       onChange(newWeights);
+                      clearErrors("Weight Prices");
                     };
 
                     return (
@@ -1478,6 +1541,7 @@ export default function ProductForm({
                   control={control}
                   render={({
                     field: { onChange, value = new Map<string, number>() },
+                    fieldState: { error },
                   }) => {
                     const handlePriceChange = (
                       weight: string,
@@ -1486,17 +1550,10 @@ export default function ProductForm({
                       const newPrices = new Map(value);
                       newPrices.set(weight, price);
                       onChange(newPrices);
+                      clearErrors("Weight Prices");
                     };
 
-                    const weights = watch("Weights");
-                    const weightArray = Array.isArray(weights)
-                      ? weights
-                      : typeof weights === "string"
-                        ? weights
-                            .split(",")
-                            .filter(Boolean)
-                            .map((w) => w.trim())
-                        : [];
+                    const weightArray = getOptionNames(watch("Weights"));
 
                     return (
                       <div className="mt-4 flex flex-wrap gap-4">
@@ -1509,6 +1566,7 @@ export default function ProductForm({
                               type="number"
                               step="0.01"
                               min="0"
+                              aria-label={`${weight} price`}
                               value={(value.get(weight) || 0).toString()}
                               onChange={(e) =>
                                 handlePriceChange(
@@ -1527,6 +1585,14 @@ export default function ProductForm({
                             />
                           </div>
                         ))}
+                        {error?.message && (
+                          <p
+                            role="alert"
+                            className="text-danger w-full text-sm"
+                          >
+                            {error.message}
+                          </p>
+                        )}
                         {weightArray.length > 0 && (
                           <div className="text-light-text dark:text-dark-text w-full text-xs opacity-75">
                             Note: Weight prices will override the main product

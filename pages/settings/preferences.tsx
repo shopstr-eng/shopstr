@@ -45,6 +45,7 @@ import ProtectedRoute from "@/components/utility-components/protected-route";
 import EditAddressForm from "@/components/utility-components/edit-address-form";
 import SavedAddressesList from "@/components/utility-components/saved-addresses-list";
 import { CashuWalletContext } from "@/utils/context/context";
+import { promoteToPrimary } from "@/utils/preferences/preferences-helpers";
 
 const RELAY_LIST_LABELS = {
   all: "Read/Write",
@@ -189,14 +190,8 @@ const PreferencesPage = () => {
       if (response.ok) {
         const result = (await response.json()) as { mintUrl?: string };
         const validatedMint = result.mintUrl ?? newMint;
-        const updatedMints = !mints.includes(validatedMint)
-          ? [validatedMint, ...mints]
-          : [validatedMint, ...mints.filter((mint) => mint !== validatedMint)];
-        if (!mints.includes(validatedMint)) {
-          setMints(updatedMints);
-        } else {
-          setMints(updatedMints);
-        }
+        const updatedMints = promoteToPrimary(mints, validatedMint);
+        setMints(updatedMints);
         await publishUpdatedWalletMints(updatedMints);
         handleToggleMintModal();
       } else {
@@ -214,6 +209,12 @@ const PreferencesPage = () => {
       setFailureText(`Failed to add mint! Could not validate ${newMint}.`);
       setShowFailureModal(true);
     }
+  };
+
+  const setActiveMint = async (targetMint: string) => {
+    const updatedMints = promoteToPrimary(mints, targetMint);
+    setMints(updatedMints);
+    await publishUpdatedWalletMints(updatedMints);
   };
 
   const deleteMint = async (mintToDelete: string) => {
@@ -334,14 +335,7 @@ const PreferencesPage = () => {
         );
       }
 
-      if (!blossomServers.includes(newServer)) {
-        setBlossomServers([newServer, ...blossomServers]);
-      } else {
-        setBlossomServers([
-          newServer,
-          ...blossomServers.filter((server) => server !== newServer),
-        ]);
-      }
+      setBlossomServers(promoteToPrimary(blossomServers, newServer));
       handleToggleBlossomServerModal();
       setBlossomServersAreChanged(true);
     } catch (error) {
@@ -350,6 +344,11 @@ const PreferencesPage = () => {
       setFailureText(errorMessage);
       setShowFailureModal(true);
     }
+  };
+
+  const setPrimaryBlossomServer = (targetServer: string) => {
+    setBlossomServers(promoteToPrimary(blossomServers, targetServer));
+    setBlossomServersAreChanged(true);
   };
 
   const deleteBlossomServer = (serverToDelete: string) => {
@@ -376,7 +375,7 @@ const PreferencesPage = () => {
           <div>
             {mints.length === 0 && (
               <div className="mt-8 flex items-center justify-center">
-                <p className="text-liht-text dark:text-dark-text text-center text-xl break-words">
+                <p className="text-light-text dark:text-dark-text text-center text-xl break-words">
                   No mint added . . .
                 </p>
               </div>
@@ -385,7 +384,7 @@ const PreferencesPage = () => {
               {mints.map((mint, index) => (
                 <div
                   key={mint}
-                  className={`mb-2 flex items-center justify-between rounded-md border-2 ${
+                  className={`mb-2 flex items-center justify-between gap-2 rounded-md border-2 ${
                     index === 0
                       ? "relative border-purple-500 dark:border-yellow-500"
                       : "border-light-fg dark:border-dark-fg"
@@ -399,12 +398,30 @@ const PreferencesPage = () => {
                       </span>
                     )}
                   </div>
-                  {mints.length > 1 && (
-                    <MinusCircleIcon
-                      onClick={() => deleteMint(mint)}
-                      className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                    />
-                  )}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {index !== 0 && (
+                      <Button
+                        size="sm"
+                        variant="flat"
+                        aria-label={`Set ${mint} as active mint`}
+                        onClick={() => setActiveMint(mint)}
+                      >
+                        Set Active
+                      </Button>
+                    )}
+                    {mints.length > 1 && (
+                      <Button
+                        isIconOnly
+                        size="sm"
+                        variant="light"
+                        color="danger"
+                        aria-label={`Delete mint ${mint}`}
+                        onClick={() => deleteMint(mint)}
+                      >
+                        <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                      </Button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -541,10 +558,16 @@ const PreferencesPage = () => {
                   {relay}
                 </div>
                 {relays.length > 1 && (
-                  <MinusCircleIcon
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="light"
+                    color="danger"
+                    aria-label={`Delete relay ${relay}`}
                     onClick={() => deleteRelay(relay, "all")}
-                    className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                  />
+                  >
+                    <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                  </Button>
                 )}
               </div>
             ))}
@@ -671,10 +694,16 @@ const PreferencesPage = () => {
                   {relay}
                 </div>
                 {readRelays.length > 1 && (
-                  <MinusCircleIcon
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="light"
+                    color="danger"
+                    aria-label={`Delete read relay ${relay}`}
                     onClick={() => deleteRelay(relay, "read")}
-                    className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                  />
+                  >
+                    <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                  </Button>
                 )}
               </div>
             ))}
@@ -719,10 +748,16 @@ const PreferencesPage = () => {
                   {relay}
                 </div>
                 {writeRelays.length > 1 && (
-                  <MinusCircleIcon
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="light"
+                    color="danger"
+                    aria-label={`Delete write relay ${relay}`}
                     onClick={() => deleteRelay(relay, "write")}
-                    className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                  />
+                  >
+                    <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                  </Button>
                 )}
               </div>
             ))}
@@ -761,7 +796,7 @@ const PreferencesPage = () => {
             {blossomServers.map((server, index) => (
               <div
                 key={server}
-                className={`mb-2 flex items-center justify-between rounded-md border-2 ${
+                className={`mb-2 flex items-center justify-between gap-2 rounded-md border-2 ${
                   index === 0
                     ? "relative border-purple-500 dark:border-yellow-500"
                     : "border-light-fg dark:border-dark-fg"
@@ -775,12 +810,30 @@ const PreferencesPage = () => {
                     </span>
                   )}
                 </div>
-                {blossomServers.length > 1 && (
-                  <MinusCircleIcon
-                    onClick={() => deleteBlossomServer(server)}
-                    className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                  />
-                )}
+                <div className="flex shrink-0 items-center gap-2">
+                  {index !== 0 && (
+                    <Button
+                      size="sm"
+                      variant="flat"
+                      aria-label={`Set ${server} as primary server`}
+                      onClick={() => setPrimaryBlossomServer(server)}
+                    >
+                      Set Primary
+                    </Button>
+                  )}
+                  {blossomServers.length > 1 && (
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="light"
+                      color="danger"
+                      aria-label={`Delete server ${server}`}
+                      onClick={() => deleteBlossomServer(server)}
+                    >
+                      <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                    </Button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

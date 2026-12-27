@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   Input,
   Button,
@@ -19,6 +19,30 @@ import { formatWithCommas } from "@/components/utility-components/display-moneta
 import ProtectedRoute from "@/components/utility-components/protected-route";
 import { NWCContext } from "@/components/utility-components/nostr-context-provider";
 
+interface NwcWalletInfo {
+  alias?: string;
+  node?: { alias?: string };
+  methods?: Array<string | undefined>;
+}
+
+const supportsGetBalance = (info: NwcWalletInfo | null | undefined) => {
+  const methods = Array.isArray(info?.methods) ? info.methods : [];
+  return methods.includes("getBalance") || methods.includes("get_balance");
+};
+
+const getWalletAlias = (info: NwcWalletInfo | null | undefined) =>
+  info?.alias || info?.node?.alias || "Unknown";
+
+const getSupportedMethodsText = (info: NwcWalletInfo | null | undefined) => {
+  const methods = Array.isArray(info?.methods)
+    ? info.methods.filter(
+        (method: unknown): method is string =>
+          typeof method === "string" && method.trim().length > 0
+      )
+    : [];
+  return methods.length > 0 ? methods.join(", ") : "None";
+};
+
 const NWCSettingsPage = () => {
   const {
     nwcString: unlockedNWCString,
@@ -34,36 +58,20 @@ const NWCSettingsPage = () => {
   } = useContext(NWCContext);
   const [nwcString, setNwcString] = useState("");
   const [passphrase, setPassphrase] = useState("");
-  const [walletInfo, setWalletInfo] = useState<any>(null);
+  const [walletInfo, setWalletInfo] = useState<NwcWalletInfo | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
+  const [isBalanceLoading, setIsBalanceLoading] = useState(false);
+  const [balanceError, setBalanceError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSaved, setIsSaved] = useState(false);
+  const balanceRequestIdRef = useRef(0);
 
-  useEffect(() => {
-    setWalletInfo(storedNWCInfo || null);
-    if (unlockedNWCString) {
-      setNwcString(unlockedNWCString);
-      if (storedNWCInfo?.methods?.includes("get_balance")) {
-        fetchBalance(unlockedNWCString);
-      }
-    } else if (hasLegacyConnection && legacyNWCString) {
-      setNwcString(legacyNWCString);
-      setBalance(null);
-    } else {
-      setNwcString("");
-      setBalance(null);
-    }
-  }, [
-    hasLegacyConnection,
-    hasStoredConnection,
-    legacyNWCString,
-    storedNWCInfo,
-    unlockedNWCString,
-  ]);
-
-  const fetchBalance = async (connectionString: string | null) => {
+  const fetchBalance = useCallback(async (connectionString: string | null) => {
     if (!connectionString) return;
+    const requestId = ++balanceRequestIdRef.current;
+    setIsBalanceLoading(true);
+    setBalanceError(null);
     let nwc: NostrWebLNProvider | null = null;
     try {
       nwc = new NostrWebLNProvider({
@@ -71,22 +79,65 @@ const NWCSettingsPage = () => {
       });
       await nwc.enable();
       const balanceRes = await nwc.getBalance();
+      if (requestId !== balanceRequestIdRef.current) return;
       setBalance(balanceRes.balance / 1000); // Convert msats to sats
     } catch (e) {
       console.error("Failed to fetch balance", e);
+      if (requestId !== balanceRequestIdRef.current) return;
       setBalance(null); // Clear balance on error
+      setBalanceError("Unable to fetch balance.");
     } finally {
       nwc?.close();
+      if (requestId === balanceRequestIdRef.current) {
+        setIsBalanceLoading(false);
+      }
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    setWalletInfo(storedNWCInfo || null);
+    if (unlockedNWCString) {
+      setNwcString(unlockedNWCString);
+      if (supportsGetBalance(storedNWCInfo)) {
+        void fetchBalance(unlockedNWCString);
+      } else {
+        balanceRequestIdRef.current += 1;
+        setBalance(null);
+        setIsBalanceLoading(false);
+        setBalanceError(null);
+      }
+    } else if (hasLegacyConnection && legacyNWCString) {
+      balanceRequestIdRef.current += 1;
+      setNwcString(legacyNWCString);
+      setBalance(null);
+      setIsBalanceLoading(false);
+      setBalanceError(null);
+    } else {
+      balanceRequestIdRef.current += 1;
+      setNwcString("");
+      setBalance(null);
+      setIsBalanceLoading(false);
+      setBalanceError(null);
+    }
+  }, [
+    fetchBalance,
+    hasLegacyConnection,
+    hasStoredConnection,
+    legacyNWCString,
+    storedNWCInfo,
+    unlockedNWCString,
+  ]);
 
   const handleSave = async () => {
     let nwc: NostrWebLNProvider | null = null;
+    balanceRequestIdRef.current += 1;
     setIsLoading(true);
     setError(null);
     setIsSaved(false);
     setWalletInfo(null);
     setBalance(null);
+    setIsBalanceLoading(false);
+    setBalanceError(null);
 
     try {
       if (!nwcString || !nwcString.startsWith("nostr+walletconnect://")) {
@@ -120,7 +171,7 @@ const NWCSettingsPage = () => {
       setIsSaved(true);
       setPassphrase("");
 
-      if (info.methods && info.methods.includes("get_balance")) {
+      if (supportsGetBalance(info)) {
         await fetchBalance(nwcString);
       }
     } catch (e: any) {
@@ -144,7 +195,7 @@ const NWCSettingsPage = () => {
     setError(null);
     try {
       const connectionString = await ensureUnlocked?.();
-      if (walletInfo?.methods?.includes("get_balance")) {
+      if (supportsGetBalance(walletInfo)) {
         await fetchBalance(connectionString || null);
       }
     } catch (e: any) {
@@ -155,24 +206,30 @@ const NWCSettingsPage = () => {
   };
 
   const handleRemove = () => {
+    balanceRequestIdRef.current += 1;
     setNwcString("");
     setPassphrase("");
     setWalletInfo(null);
     setBalance(null);
+    setIsBalanceLoading(false);
+    setBalanceError(null);
     setError(null);
     removeConnection?.();
   };
 
   const handleLock = () => {
+    balanceRequestIdRef.current += 1;
     setBalance(null);
+    setIsBalanceLoading(false);
+    setBalanceError(null);
     setError(null);
     lockConnection?.();
   };
 
   return (
     <ProtectedRoute>
-      <div className="bg-light-bg dark:bg-dark-bg flex h-full flex-col pt-24">
-        <div className="bg mx-auto h-screen w-full lg:w-1/2 lg:pl-4">
+      <div className="bg-light-bg dark:bg-dark-bg flex min-h-screen flex-col pt-24 pb-6">
+        <div className="mx-auto w-full px-4 lg:w-1/2 lg:pl-4">
           <SettingsBreadCrumbs />
           <div className="p-4">
             <h2 className="text-light-text dark:text-dark-text mb-4 text-xl font-bold">
@@ -289,23 +346,38 @@ const NWCSettingsPage = () => {
                 <CardHeader>
                   <WalletIcon className="text-light-text dark:text-dark-text mr-2 h-5 w-5" />
                   <h3 className="text-light-text dark:text-dark-text font-bold">
-                    Connected Wallet: {walletInfo.alias || "Unknown"}
+                    Connected Wallet: {getWalletAlias(walletInfo)}
                   </h3>
                 </CardHeader>
                 <CardBody>
-                  {balance !== null ? (
+                  {!supportsGetBalance(walletInfo) ? (
+                    <p className="text-sm text-gray-500">
+                      Balance: Not available
+                    </p>
+                  ) : hasStoredConnection && !isUnlocked ? (
+                    <p className="text-sm text-gray-500">
+                      Balance: Unlock wallet to view
+                    </p>
+                  ) : isBalanceLoading ? (
+                    <div className="flex items-center gap-2">
+                      <Spinner size="sm" />
+                      <span className="text-sm text-gray-500">
+                        Fetching balance...
+                      </span>
+                    </div>
+                  ) : balance !== null ? (
                     <p className="text-light-text dark:text-dark-text">
                       Balance: {formatWithCommas(balance, "sats")}
                     </p>
-                  ) : walletInfo.methods.includes("get_balance") ? (
-                    <Spinner size="sm" />
+                  ) : balanceError ? (
+                    <p className="text-sm text-red-500">{balanceError}</p>
                   ) : (
                     <p className="text-sm text-gray-500">
                       Balance: Not available
                     </p>
                   )}
                   <p className="mt-2 text-sm text-gray-500">
-                    Supports: {walletInfo.methods.join(", ")}
+                    Supports: {getSupportedMethodsText(walletInfo)}
                   </p>
                 </CardBody>
               </Card>

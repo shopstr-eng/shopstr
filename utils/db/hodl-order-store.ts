@@ -18,6 +18,7 @@ export type StoredHodlOrder = {
   amountSats: number;
   status: string;
   payoutStatus: string | null;
+  payoutConfirmedAt?: number;
   createdAt: number;
   details: HodlOrderDetails | null;
   invoice?: string;
@@ -34,7 +35,8 @@ export type StoredHodlOrder = {
 const COLUMNS = `o.payment_hash, o.buyer_nostr_pubkey, o.seller_nostr_pubkey, o.arbiter_nostr_pubkey,
  o.amount_sats, o.status, o.invoice, EXTRACT(EPOCH FROM o.accepted_at) AS accepted_at,
  o.hold_expiry_height, o.observed_block_height, EXTRACT(EPOCH FROM o.deadline_observed_at) AS deadline_observed_at,
- o.order_details, o.fulfillment_updates, o.fulfillment_status, p.status AS payout_status, p.last_error, p.attempt_count`;
+ o.order_details, o.fulfillment_updates, o.fulfillment_status, p.status AS payout_status, p.last_error, p.attempt_count,
+ EXTRACT(EPOCH FROM p.paid_at) AS payout_confirmed_at`;
 function unpack(row: Record<string, any>, actor: string): StoredHodlOrder {
   const hash = row.payment_hash;
   // Legacy TIMESTAMP columns have no timezone. BOLT11 binds these exact times
@@ -48,6 +50,11 @@ function unpack(row: Record<string, any>, actor: string): StoredHodlOrder {
     amountSats: Number(row.amount_sats),
     status: row.status,
     payoutStatus: row.payout_status,
+    ...(actor === row.seller_nostr_pubkey &&
+    row.payout_status === "paid" &&
+    row.payout_confirmed_at != null
+      ? { payoutConfirmedAt: Number(row.payout_confirmed_at) }
+      : {}),
     createdAt: invoice.timestamp,
     expiresAt: invoice.timestamp + (invoice.expiry ?? 3600),
     acceptedAt: row.accepted_at == null ? null : Number(row.accepted_at),

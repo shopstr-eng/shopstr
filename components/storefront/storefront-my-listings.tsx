@@ -24,14 +24,25 @@ export default function StorefrontMyListings({
   const productContext = useContext(ProductContext);
   const { pubkey: viewerPubkey, isLoggedIn } = useContext(SignerContext);
 
+  // Listing links need every seller's listings, not only this shop's, to
+  // tell apart two listings with the same title.
+  const allListings = useMemo(
+    () =>
+      productContext.productEvents
+        .filter((event) => event.kind !== 1)
+        .map(parseTags)
+        .filter(
+          (p: ProductData | undefined): p is ProductData => p !== undefined
+        ),
+    [productContext.productEvents]
+  );
+
   const sellerProducts = useMemo(() => {
-    if (!shopPubkey || !productContext.productEvents.length) return [];
-    return productContext.productEvents
-      .filter((event) => event.pubkey === shopPubkey)
-      .map(parseTags)
-      .filter((p: ProductData | undefined): p is ProductData => p !== undefined)
+    if (!shopPubkey) return [];
+    return allListings
+      .filter((product) => product.pubkey === shopPubkey)
       .filter(productSatisfiesPriceFilter);
-  }, [shopPubkey, productContext.productEvents]);
+  }, [shopPubkey, allListings]);
 
   const isOwner = isLoggedIn && viewerPubkey === shopPubkey;
   const visibleProducts = isOwner
@@ -55,7 +66,7 @@ export default function StorefrontMyListings({
         ) : (
           <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {visibleProducts.map((product) => {
-              const slug = getListingSlug(product, sellerProducts);
+              const slug = getListingSlug(product, allListings);
               return (
                 <ProductCard
                   key={product.id || product.d}

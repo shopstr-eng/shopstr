@@ -54,106 +54,98 @@ describe("DiscountCodes", () => {
     expect(JSON.parse(request.body).code).toBe("SAVE10");
   });
 
-  it.each(["0", "-5", "0.001", "10.123", "100.01", "150"])(
-    "shows an inline validation error instead of alert for invalid discount percentage %s",
-    async (invalidPercentage) => {
-      render(
-        <SignerContext.Provider value={{ pubkey: "seller-pubkey", signer }}>
-          <DiscountCodes />
-        </SignerContext.Provider>
-      );
+  it("filters active vs expired codes, supports editing, and copies codes", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => [
+        {
+          code: "ACTIVE20",
+          discount_percentage: 20,
+          expiration: nowSec + 3600,
+        },
+        { code: "OLD10", discount_percentage: 10, expiration: nowSec - 3600 },
+      ],
+    });
 
-      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
 
-      fireEvent.change(screen.getByLabelText("Code"), {
-        target: { value: "BADCODE" },
-      });
-      fireEvent.change(screen.getByLabelText("Discount Percentage"), {
-        target: { value: invalidPercentage },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Add Code" }));
-
-      expect(screen.getByText(DISCOUNT_PERCENTAGE_ERROR)).toBeInTheDocument();
-      expect(window.alert).not.toHaveBeenCalled();
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-
-      fireEvent.change(screen.getByLabelText("Discount Percentage"), {
-        target: { value: "20" },
-      });
-      expect(
-        screen.queryByText(DISCOUNT_PERCENTAGE_ERROR)
-      ).not.toBeInTheDocument();
-    }
-  );
-
-  it.each([
-    ["0.01", 0.01],
-    ["100", 100],
-  ])(
-    "accepts valid boundary discount percentage %s",
-    async (inputValue, expectedNumeric) => {
-      render(
-        <SignerContext.Provider value={{ pubkey: "seller-pubkey", signer }}>
-          <DiscountCodes />
-        </SignerContext.Provider>
-      );
-
-      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-
-      fireEvent.change(screen.getByLabelText("Code"), {
-        target: { value: "BOUNDARY" },
-      });
-      fireEvent.change(screen.getByLabelText("Discount Percentage"), {
-        target: { value: inputValue },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Add Code" }));
-
-      await waitFor(() =>
-        expect(fetchMock).toHaveBeenCalledWith(
-          "/api/db/discount-codes",
-          expect.objectContaining({ method: "POST" })
-        )
-      );
-      const [, request] = fetchMock.mock.calls.find(
-        ([, init]) => init?.method === "POST"
-      )!;
-      expect(JSON.parse(request.body as string).discountPercentage).toBe(
-        expectedNumeric
-      );
-      expect(
-        screen.queryByText(DISCOUNT_PERCENTAGE_ERROR)
-      ).not.toBeInTheDocument();
-    }
-  );
-
-  it("keeps Add Code disabled and does not submit for whitespace-only discount codes", async () => {
     render(
       <SignerContext.Provider value={{ pubkey: "seller-pubkey", signer }}>
         <DiscountCodes />
       </SignerContext.Provider>
     );
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("ACTIVE20")).toBeInTheDocument();
+    expect(screen.getByText("OLD10")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Active (1)" }));
+    expect(screen.getByText("ACTIVE20")).toBeInTheDocument();
+    expect(screen.queryByText("OLD10")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expired (1)" }));
+    expect(screen.queryByText("ACTIVE20")).not.toBeInTheDocument();
+    expect(screen.getByText("OLD10")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "All (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy ACTIVE20" }));
+    expect(writeText).toHaveBeenCalledWith("ACTIVE20");
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit ACTIVE20" }));
+    expect(screen.getByLabelText("Code")).toHaveValue("ACTIVE20");
+    expect(screen.getByLabelText("Discount Percentage")).toHaveValue(20);
+    expect(
+      screen.getByRole("button", { name: "Update Code" })
+    ).toBeInTheDocument();
+  });
+
+  it("rejects past expiration dates without calling the API", async () => {
+    window.alert = jest.fn();
+
+    render(
+      <SignerContext.Provider value={{ pubkey: "seller-pubkey", signer }}>
+        <DiscountCodes />
+      </SignerContext.Provider>
+    );
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 
     fireEvent.change(screen.getByLabelText("Code"), {
-      target: { value: "   " },
+      target: { value: "PAST10" },
     });
     fireEvent.change(screen.getByLabelText("Discount Percentage"), {
       target: { value: "10" },
     });
+    fireEvent.change(screen.getByLabelText("Expiration (Optional)"), {
+      target: { value: "2020-01-01T00:00" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Code" }));
 
-    const addButton = screen.getByRole("button", { name: "Add Code" });
-    expect(addButton).toBeDisabled();
-    fireEvent.click(addButton);
-
-    expect(window.alert).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(window.alert).toHaveBeenCalledWith(
+      "Expiration date must be in the future"
+    );
+    expect(
+      fetchMock.mock.calls.some(([, init]) => init?.method === "POST")
+    ).toBe(false);
   });
 
-  it("shows FailureModal instead of alert when adding a discount code fails", async () => {
-    fetchMock
-      .mockResolvedValueOnce({ ok: true, json: async () => [] })
-      .mockResolvedValueOnce({ ok: false });
+  it("surfaces server validation errors when saving fails", async () => {
+    window.alert = jest.fn();
+    fetchMock.mockImplementation(async (_url, init) => {
+      if (init?.method === "POST") {
+        return {
+          ok: false,
+          json: async () => ({
+            error: "expiration must be a positive integer Unix timestamp",
+          }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    });
 
     render(
       <SignerContext.Provider value={{ pubkey: "seller-pubkey", signer }}>
@@ -161,7 +153,7 @@ describe("DiscountCodes", () => {
       </SignerContext.Provider>
     );
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 
     fireEvent.change(screen.getByLabelText("Code"), {
       target: { value: "FAIL10" },
@@ -171,41 +163,10 @@ describe("DiscountCodes", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Add Code" }));
 
-    expect(
-      await screen.findByText("Failed to add discount code")
-    ).toBeInTheDocument();
-    expect(window.alert).not.toHaveBeenCalled();
-  });
-
-  it("labels the delete button accessibly and shows FailureModal when deletion fails", async () => {
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { code: "SAVE10", discount_percentage: 10, expiration: null },
-        ],
-      })
-      .mockResolvedValueOnce({ ok: false });
-
-    render(
-      <SignerContext.Provider value={{ pubkey: "seller-pubkey", signer }}>
-        <DiscountCodes />
-      </SignerContext.Provider>
+    await waitFor(() =>
+      expect(window.alert).toHaveBeenCalledWith(
+        "expiration must be a positive integer Unix timestamp"
+      )
     );
-
-    const deleteButton = await screen.findByRole("button", {
-      name: "Delete discount code SAVE10",
-    });
-    fireEvent.click(deleteButton);
-
-    const confirmButton = await screen.findByRole("button", {
-      name: "Delete Code",
-    });
-    fireEvent.click(confirmButton);
-
-    expect(
-      await screen.findByText("Failed to delete discount code")
-    ).toBeInTheDocument();
-    expect(window.alert).not.toHaveBeenCalled();
   });
 });

@@ -52,6 +52,7 @@ import {
   fetchReports,
   getUniqueProofs,
 } from "@/utils/nostr/fetch-service";
+import { addLatestCommunity } from "@/utils/nostr/community";
 import { fetchAllPostsAbortable } from "@/utils/nostr/fetch-all-posts-abortable";
 import { dedupeProductEvents } from "@/utils/nostr/product-events";
 import type { ProfileCacheRead } from "@/utils/nostr/profile-cache";
@@ -461,7 +462,17 @@ function Shopstr({ props }: { props: AppProps }) {
       addCommunity: (community: Community) => {
         setCommunityContext((prev) => {
           const newCommunities = new Map(prev.communities);
-          newCommunities.set(community.id, community);
+          addLatestCommunity(newCommunities, community);
+          return {
+            ...prev,
+            communities: newCommunities,
+          };
+        });
+      },
+      removeCommunity: (communityId: string) => {
+        setCommunityContext((prev) => {
+          const newCommunities = new Map(prev.communities);
+          newCommunities.delete(communityId);
           return {
             ...prev,
             communities: newCommunities,
@@ -1070,7 +1081,9 @@ function Shopstr({ props }: { props: AppProps }) {
           const mergedProofs = getUniqueProofs([
             ...(currentTokens as Proof[]),
             ...walletResult.cashuProofs,
-          ]);
+          ]).filter(
+            (proof) => !walletResult.spentProofSecrets?.has(proof.secret)
+          );
 
           storage.setJson(STORAGE_KEYS.MINTS, walletResult.cashuMints);
           storage.setJson(STORAGE_KEYS.TOKENS, mergedProofs);
@@ -1230,6 +1243,12 @@ function Shopstr({ props }: { props: AppProps }) {
                               } as ChatsContextInterface
                             }
                           >
+                            <a
+                              href="#main-content"
+                              className="focus:bg-light-fg focus:text-light-text focus:ring-shopstr-purple dark:focus:bg-dark-fg dark:focus:text-dark-text dark:focus:ring-shopstr-yellow sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-md focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:shadow-lg focus:ring-2 focus:outline-none"
+                            >
+                              Skip to main content
+                            </a>
                             {![
                               "/",
                               "/about",
@@ -1244,7 +1263,11 @@ function Shopstr({ props }: { props: AppProps }) {
                               />
                             )}
                             <div className="flex">
-                              <main className="flex-1">
+                              <main
+                                id="main-content"
+                                tabIndex={-1}
+                                className="flex-1 focus:outline-none"
+                              >
                                 <Component
                                   {...pageProps}
                                   focusedPubkey={focusedPubkey}

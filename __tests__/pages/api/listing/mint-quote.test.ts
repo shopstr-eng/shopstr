@@ -312,6 +312,38 @@ describe("/api/listing/mint-quote", () => {
     expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["rejects a bundle with more units than the stock", "2", 400],
+    ["quotes a bundle whose units fit the stock", "3", 200],
+  ])("%s", async (_name, stock, status) => {
+    const listing = {
+      ...productEvent,
+      tags: [...productEvent.tags, ["quantity", stock]],
+    };
+    fetchProductByIdFromDbMock.mockResolvedValue(listing);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(listing);
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        productId: "product-1",
+        formType: "shipping",
+        selectedBulkOption: 3,
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(status);
+    if (status === 400) {
+      expect(res.jsonBody).toEqual({
+        error: "Insufficient stock for this bundle",
+      });
+      expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    } else {
+      expect(createMintQuoteBolt11Mock).toHaveBeenCalled();
+    }
+  });
+
   it("prices the latest event for the listing d-tag", async () => {
     fetchProductByDTagAndPubkeyMock.mockResolvedValue({
       ...productEvent,

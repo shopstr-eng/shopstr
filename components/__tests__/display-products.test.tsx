@@ -104,11 +104,6 @@ jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
 jest.mock("@/utils/db/db-client", () => ({
   cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
 }));
-jest.mock("@/utils/url-slugs", () => ({
-  getListingSlug: jest.fn((product: { id: string; title?: string }) =>
-    product.title ? product.title.replace(/\s+/g, "-") : product.id
-  ),
-}));
 
 const buildDisplayProducts = ({
   focusedPubkey,
@@ -1312,6 +1307,25 @@ describe("DisplayProducts empty state", () => {
       await Promise.resolve();
     });
     expect(screen.queryByText("No products found...")).not.toBeInTheDocument();
+  });
+
+  it("links to the trusted listing when an untrusted seller uses the same title", async () => {
+    renderDisplayProducts({
+      nostr: { fetch: jest.fn().mockResolvedValue([]) },
+      selectedSearch: "",
+      productEvents: [
+        { ...listing, id: "untrusted", pubkey: "untrusted-seller" },
+        { ...listing, id: "trusted", pubkey: "trusted-seller" },
+      ],
+      wotFilter: true,
+      followList: ["trusted-seller"],
+      firstDegreeFollowsLength: 1,
+    });
+
+    expect(await screen.findByRole("link")).toHaveAttribute(
+      "href",
+      "/listing/Coffee-Beans-trusted-"
+    );
   });
 
   it("still shows no products found when there are no products", async () => {
