@@ -8,7 +8,6 @@ import { updateHodlOrderFulfillment } from "@/utils/lightning/hodl-order-client"
 import { useHodlOrders } from "@/utils/hooks/use-hodl-orders";
 import { useEffect, useState, useContext, useMemo, useRef } from "react";
 import { useForm, Controller } from "react-hook-form";
-import { nip19 } from "nostr-tools";
 import {
   Modal,
   ModalContent,
@@ -59,6 +58,7 @@ import {
   isCheckoutOrderSubject,
   parseOrderItemQuantity,
   readAddressChange,
+  readOrderShipment,
   readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
@@ -68,11 +68,8 @@ import {
   type OrderReturnRequest,
   type ReturnRequestType,
 } from "@/utils/messages/order-message-utils";
-import { generateKeys } from "@/utils/nostr/key-utilities";
 import {
   constructGiftWrappedEvent,
-  constructMessageSeal,
-  constructMessageGiftWrap,
   createGiftWrapEvent,
   sendGiftWrappedMessageEvent,
 } from "@/utils/nostr/gift-wrap";
@@ -226,10 +223,6 @@ const OrdersDashboard = ({
   const [isSendingShipping, setIsSendingShipping] = useState(false);
   const [fulfillmentError, setFulfillmentError] = useState("");
 
-  const randomNpubForSenderRef = useRef<string>("");
-  const randomNsecForSenderRef = useRef<string>("");
-  const randomNpubForReceiverRef = useRef<string>("");
-  const randomNsecForReceiverRef = useRef<string>("");
   const failedStatusPersistKeysRef = useRef<Set<string>>(new Set());
 
   const [showReviewModal, setShowReviewModal] = useState(false);
@@ -290,20 +283,6 @@ const OrdersDashboard = ({
       "Tracking Number": "",
     },
   });
-
-  useEffect(() => {
-    const fetchKeys = async () => {
-      const { nsec: nsecForSender, npub: npubForSender } = await generateKeys();
-      randomNpubForSenderRef.current = npubForSender;
-      randomNsecForSenderRef.current = nsecForSender;
-      const { nsec: nsecForReceiver, npub: npubForReceiver } =
-        await generateKeys();
-      randomNpubForReceiverRef.current = npubForReceiver;
-      randomNsecForReceiverRef.current = nsecForReceiver;
-    };
-
-    fetchKeys();
-  }, []);
 
   useEffect(() => {
     const fetchCurrencyRates = async () => {
@@ -448,7 +427,20 @@ const OrdersDashboard = ({
         }
 
         if (Object.keys(loaded).length > 0) {
-          setCachedStatuses((previous) => ({ ...previous, ...loaded }));
+          // A status set on this page may not be saved yet, so a reload never
+          // moves an order back.
+          setCachedStatuses((previous) => {
+            const next = { ...previous };
+            for (const [key, status] of Object.entries(loaded)) {
+              if (
+                getOrderStatusPriority(status) >=
+                getOrderStatusPriority(previous[key])
+              ) {
+                next[key] = status;
+              }
+            }
+            return next;
+          });
         }
       }
     }
@@ -916,9 +908,33 @@ const OrdersDashboard = ({
       const ordersById = new Map(
         consolidatedOrders.map((order) => [order.orderId, order])
       );
+      const isNewer = (event: NostrMessageEvent, current?: NostrMessageEvent) =>
+        !current ||
+        event.created_at > current.created_at ||
+        (event.created_at === current.created_at && event.id < current.id);
+      const latestShipments = new Map<string, NostrMessageEvent>();
       for (const entry of chatsContext?.chatsMap ?? []) {
         const chat = entry[1] as NostrMessageEvent[];
         for (const messageEvent of chat) {
+          const shipment = readOrderShipment(messageEvent);
+          if (shipment) {
+            const order = ordersById.get(shipment.orderId);
+            const participants = trustedParticipants[shipment.orderId];
+            // Escrow orders keep their tracking in the server record.
+            if (
+              order &&
+              !order.hodlPaymentHash &&
+              participants &&
+              messageEvent.pubkey === participants.sellerPubkey &&
+              shipment.buyerPubkey === participants.buyerPubkey &&
+              isNewer(messageEvent, latestShipments.get(shipment.orderId))
+            ) {
+              latestShipments.set(shipment.orderId, messageEvent);
+              order.tracking = shipment.tracking;
+              order.carrier = shipment.carrier;
+            }
+            continue;
+          }
           const returnRequest = readReturnRequest(messageEvent);
           const addressChange = readAddressChange(messageEvent);
           const request = returnRequest ?? addressChange;
@@ -941,12 +957,7 @@ const OrdersDashboard = ({
           const current = (
             returnRequest ? order.returnRequest : order.addressChange
           )?.event;
-          if (
-            !current ||
-            request.event.created_at > current.created_at ||
-            (request.event.created_at === current.created_at &&
-              request.event.id < current.id)
-          ) {
+          if (isNewer(request.event, current)) {
             if (returnRequest) {
               order.returnRequest = returnRequest;
             } else if (addressChange && !savedEscrow) {
@@ -1238,19 +1249,6 @@ const OrdersDashboard = ({
     setFulfillmentError("");
 
     try {
-      const decodedRandomPubkeyForSender = nip19.decode(
-        randomNpubForSenderRef.current
-      );
-      const decodedRandomPrivkeyForSender = nip19.decode(
-        randomNsecForSenderRef.current
-      );
-      const decodedRandomPubkeyForReceiver = nip19.decode(
-        randomNpubForReceiverRef.current
-      );
-      const decodedRandomPrivkeyForReceiver = nip19.decode(
-        randomNsecForReceiverRef.current
-      );
-
       const futureTimestamp = shippingEta(
         data["Delivery Time"],
         selectedOrder.hodlPaymentHash ? "minutes" : "days"
@@ -1305,8 +1303,11 @@ const OrdersDashboard = ({
         " tracking number is: " +
         trackingNumber;
 
-      const giftWrappedMessageEvent = await constructGiftWrappedEvent(
-        decodedRandomPubkeyForSender.data as string,
+      // Sent from the seller's own key: the buyer's Orders page only reads the
+      // tracking number from the order's recorded seller.
+      const sellerPubkey = await signer.getPubKey();
+      const rumor = await constructGiftWrappedEvent(
+        sellerPubkey,
         selectedOrder.buyerPubkey,
         message,
         "shipping-info",
@@ -1323,31 +1324,29 @@ const OrdersDashboard = ({
           buyerPubkey: selectedOrder.buyerPubkey,
         }
       );
-
-      const sealedEvent = await constructMessageSeal(
-        signer,
-        giftWrappedMessageEvent,
-        decodedRandomPubkeyForSender.data as string,
+      const payload = JSON.stringify(rumor);
+      const buyerWrap = await createGiftWrapEvent(
+        payload,
         selectedOrder.buyerPubkey,
-        decodedRandomPrivkeyForSender.data as Uint8Array
+        { signer }
       );
+      const sellerWrap = await createGiftWrapEvent(payload, sellerPubkey, {
+        signer,
+      });
 
-      const giftWrappedEvent = await constructMessageGiftWrap(
-        sealedEvent,
-        decodedRandomPubkeyForReceiver.data as string,
-        decodedRandomPrivkeyForReceiver.data as Uint8Array,
-        selectedOrder.buyerPubkey
-      );
+      await sendGiftWrappedMessageEvent(nostr, buyerWrap, signer);
+      await sendGiftWrappedMessageEvent(nostr, sellerWrap, signer, {
+        waitForRelayPublish: false,
+      });
 
-      await sendGiftWrappedMessageEvent(nostr, giftWrappedEvent, signer);
-
-      // Update local state to shipped status (removes Send Shipping Update button)
-      setOrders((prevOrders) =>
-        prevOrders.map((order) =>
-          order.orderId === selectedOrder.orderId
-            ? { ...order, status: "shipped" }
-            : order
-        )
+      // Shows the order as shipped (removes Send Shipping Update button)
+      setCachedStatuses((previous) => ({
+        ...previous,
+        [selectedOrder.orderId]: "shipped",
+      }));
+      chatsContext?.addNewlyCreatedMessageEvent(
+        { ...rumor, sig: "", read: true },
+        true
       );
 
       // Persist status to database
