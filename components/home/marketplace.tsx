@@ -57,6 +57,7 @@ import {
   isNpub,
 } from "@/utils/url-slugs";
 import { useDebounce } from "@/utils/hooks/useDebounce";
+import { ProductSortOption } from "@/utils/parsers/product-filter-helpers";
 import { isThumbUp, ratingLabel } from "@/utils/parsers/product-reviews";
 import { getCountedRatings } from "@/utils/parsers/review-parser-functions";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
@@ -125,6 +126,7 @@ function MarketplacePage({
   const [categorySearch, setCategorySearch] = useState("");
   const [selectedLocation, setSelectedLocation] = useState("");
   const [selectedSearch, setSelectedSearch] = useState("");
+  const [sortBy, setSortBy] = useState<ProductSortOption>("newest");
   const debouncedSearch = useDebounce(selectedSearch, 500);
   const { isOpen, onOpen, onClose } = useDisclosure();
 
@@ -588,6 +590,22 @@ function MarketplacePage({
                   setSelectedLocation(event.target.value);
                 }}
               />
+              <Select
+                aria-label="Sort products"
+                className="text-light-text dark:text-dark-text max-w-[180px]"
+                selectedKeys={[sortBy]}
+                onChange={(event) => {
+                  if (event.target.value) {
+                    setSortBy(event.target.value as ProductSortOption);
+                  }
+                }}
+              >
+                <SelectItem key="newest">Newest</SelectItem>
+                <SelectItem key="oldest">Oldest</SelectItem>
+                <SelectItem key="price-asc">Price: Low to High</SelectItem>
+                <SelectItem key="price-desc">Price: High to Low</SelectItem>
+                <SelectItem key="title-asc">Name: A–Z</SelectItem>
+              </Select>
               {!isFetchingFollows && hasTrustGraph ? (
                 <ShopstrSwitch
                   wotFilter={wotFilter}
@@ -619,6 +637,7 @@ function MarketplacePage({
             selectedCategories={selectedCategories}
             selectedLocation={selectedLocation}
             selectedSearch={debouncedSearch}
+            sortBy={sortBy}
             wotFilter={wotFilter}
             setCategories={setCategories}
             onFilteredProductsChange={handleFilteredProductsChange}

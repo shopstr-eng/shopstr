@@ -207,3 +207,38 @@ export const productSatisfiesAllFilters = (
     )
   );
 };
+
+export type ProductSortOption =
+  "newest" | "oldest" | "price-asc" | "price-desc" | "title-asc";
+
+/**
+ * Returns a sorted copy of products without mutating the input array.
+ */
+export const sortProducts = (
+  products: readonly ProductData[],
+  sortBy: ProductSortOption = "newest"
+): ProductData[] => {
+  const copy = [...products];
+
+  return copy.sort((a, b) => {
+    switch (sortBy) {
+      case "oldest":
+        return (a.createdAt || 0) - (b.createdAt || 0);
+      case "price-asc": {
+        const diff = (Number(a.price) || 0) - (Number(b.price) || 0);
+        return diff !== 0 ? diff : (b.createdAt || 0) - (a.createdAt || 0);
+      }
+      case "price-desc": {
+        const diff = (Number(b.price) || 0) - (Number(a.price) || 0);
+        return diff !== 0 ? diff : (b.createdAt || 0) - (a.createdAt || 0);
+      }
+      case "title-asc": {
+        const diff = (a.title || "").localeCompare(b.title || "");
+        return diff !== 0 ? diff : (b.createdAt || 0) - (a.createdAt || 0);
+      }
+      case "newest":
+      default:
+        return (b.createdAt || 0) - (a.createdAt || 0);
+    }
+  });
+};

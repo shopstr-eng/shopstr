@@ -188,12 +188,12 @@ describe("MarketplacePage Component", () => {
     (isNpub as jest.Mock).mockReturnValue(true);
   });
 
-  it("renders general view when no shop is focused", () => {
+  it("renders general view with the sort selector when no shop is focused", () => {
     renderComponent({});
     expect(screen.getByTestId("mock-display-products")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("Sort products").length).toBeGreaterThan(0);
     expect(screen.queryByTestId("mock-side-shop-nav")).not.toBeInTheDocument();
   });
-
   it("renders shop-specific view when a shop is focused", () => {
     renderComponent({ focusedPubkey: "shop1" });
     expect(screen.getByTestId("mock-side-shop-nav")).toBeInTheDocument();

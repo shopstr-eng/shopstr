@@ -26,6 +26,7 @@ import {
   DEFAULT_NIP50_SEARCH_RELAYS,
   NIP50_SEARCH_TIMEOUT_MS,
 } from "@/utils/nostr/fetch-service";
+import type { ProductSortOption } from "@/utils/parsers/product-filter-helpers";
 
 jest.mock("next/router", () => ({
   __esModule: true,
@@ -121,6 +122,7 @@ const buildDisplayProducts = ({
   isMyListings = false,
   wotFilter,
   followsLoading = false,
+  sortBy,
 }: {
   focusedPubkey?: string;
   nostr: { fetch: jest.Mock };
@@ -137,6 +139,7 @@ const buildDisplayProducts = ({
   isMyListings?: boolean;
   wotFilter?: boolean;
   followsLoading?: boolean;
+  sortBy?: ProductSortOption;
 }) => (
   <SignerContext.Provider value={{ pubkey: "viewer-pubkey", isLoggedIn: true }}>
     <NostrContext.Provider value={{ nostr: nostr as unknown as NostrManager }}>
@@ -192,6 +195,7 @@ const buildDisplayProducts = ({
                     selectedCategories={new Set()}
                     selectedLocation=""
                     selectedSearch={selectedSearch}
+                    sortBy={sortBy}
                     isMyListings={isMyListings}
                     wotFilter={wotFilter}
                   />
@@ -1336,5 +1340,45 @@ describe("DisplayProducts empty state", () => {
     });
 
     expect(await screen.findByText("No products found...")).toBeInTheDocument();
+  });
+
+  it("sorts products according to the sortBy prop", async () => {
+    const expensive = {
+      ...listing,
+      id: "product-expensive",
+      created_at: 20,
+      tags: [
+        ["d", "expensive-item"],
+        ["title", "Expensive Item"],
+        ["price", "100", "USD"],
+        ["image", "https://example.com/a.png"],
+      ],
+    } as NostrEvent;
+    const cheap = {
+      ...listing,
+      id: "product-cheap",
+      created_at: 10,
+      tags: [
+        ["d", "cheap-item"],
+        ["title", "Cheap Item"],
+        ["price", "5", "USD"],
+        ["image", "https://example.com/b.png"],
+      ],
+    } as NostrEvent;
+
+    render(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        selectedSearch: "",
+        productEvents: [expensive, cheap],
+        sortBy: "price-asc",
+      })
+    );
+
+    const links = await screen.findAllByRole("link");
+    expect(links.map((el) => el.textContent)).toEqual([
+      "Cheap Item",
+      "Expensive Item",
+    ]);
   });
 });

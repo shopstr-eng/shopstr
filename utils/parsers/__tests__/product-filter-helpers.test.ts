@@ -4,6 +4,7 @@ import {
   productSatisfiesPriceFilter,
   productSatisfiesSearchFilter,
   productSatisfiesAllFilters,
+  sortProducts,
 } from "../product-filter-helpers";
 import { ProductData } from "../product-parser-functions";
 import { nip19 } from "nostr-tools";
@@ -448,6 +449,65 @@ describe("product-filter-helpers", () => {
           sellerContext,
         })
       ).toBe(true);
+    });
+  });
+
+  describe("sortProducts", () => {
+    const items: ProductData[] = [
+      {
+        ...mockProduct,
+        id: "a",
+        title: "Zebra Mug",
+        price: 50,
+        createdAt: 100,
+      },
+      {
+        ...mockProduct,
+        id: "b",
+        title: "Alpha Hat",
+        price: 10,
+        createdAt: 300,
+      },
+      {
+        ...mockProduct,
+        id: "c",
+        title: "Mango Tee",
+        price: 50,
+        createdAt: 200,
+      },
+    ];
+
+    it("sorts by newest and oldest without mutating the input array", () => {
+      const originalIds = items.map((i) => i.id);
+      expect(sortProducts(items, "newest").map((i) => i.id)).toEqual([
+        "b",
+        "c",
+        "a",
+      ]);
+      expect(sortProducts(items, "oldest").map((i) => i.id)).toEqual([
+        "a",
+        "c",
+        "b",
+      ]);
+      expect(items.map((i) => i.id)).toEqual(originalIds);
+    });
+
+    it("sorts by price-asc, price-desc (breaking ties by newest), and title-asc", () => {
+      expect(sortProducts(items, "price-asc").map((i) => i.id)).toEqual([
+        "b",
+        "c",
+        "a",
+      ]);
+      expect(sortProducts(items, "price-desc").map((i) => i.id)).toEqual([
+        "c",
+        "a",
+        "b",
+      ]);
+      expect(sortProducts(items, "title-asc").map((i) => i.id)).toEqual([
+        "b",
+        "c",
+        "a",
+      ]);
     });
   });
 });

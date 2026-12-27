@@ -31,6 +31,8 @@ import {
   getNip19SearchType,
   isProductDiscoverable,
   productSatisfiesAllFilters,
+  ProductSortOption,
+  sortProducts,
 } from "@/utils/parsers/product-filter-helpers";
 import { fetchNip50ProductSearch } from "@/utils/nostr/fetch-service";
 import {
@@ -55,6 +57,7 @@ const DisplayProducts = ({
   selectedCategories,
   selectedLocation,
   selectedSearch,
+  sortBy,
   wotFilter,
   isMyListings,
   setCategories,
@@ -65,6 +68,7 @@ const DisplayProducts = ({
   selectedCategories: Set<string>;
   selectedLocation: string;
   selectedSearch: string;
+  sortBy?: ProductSortOption;
   wotFilter?: boolean;
   isMyListings?: boolean;
   setCategories?: (categories: string[]) => void;
@@ -306,18 +310,17 @@ const DisplayProducts = ({
       return true;
     });
 
-    setFilteredProducts(filtered);
+    const sorted = sortBy ? sortProducts(filtered, sortBy) : filtered;
+
+    setFilteredProducts(sorted);
     setFilteredFrom(productEvents);
-    const newTotalPages = Math.max(
-      1,
-      Math.ceil(filtered.length / itemsPerPage)
-    );
+    const newTotalPages = Math.max(1, Math.ceil(sorted.length / itemsPerPage));
     setTotalPages(newTotalPages);
 
     // Check if filter actually changed (not just from initialization)
     const prevFiltersRef = `${selectedSearch}-${selectedLocation}-${Array.from(
       selectedCategories
-    ).join(",")}`;
+    ).join(",")}-${sortBy ?? ""}`;
     const currentFiltersRef = storage.getSessionItem(
       STORAGE_KEYS.LAST_FILTERS_REF
     );
@@ -341,12 +344,13 @@ const DisplayProducts = ({
 
     storage.setSessionItem(STORAGE_KEYS.LAST_FILTERS_REF, prevFiltersRef);
 
-    onFilteredProductsChange?.(filtered);
+    onFilteredProductsChange?.(sorted);
   }, [
     productEvents,
     selectedSearch,
     selectedLocation,
     selectedCategories,
+    sortBy,
     focusedPubkey,
     isMyListings,
     isInitialized,
