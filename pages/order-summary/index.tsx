@@ -13,6 +13,8 @@ import { ProductContext } from "@/utils/context/context";
 import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
+import { productSatisfiesPriceFilter } from "@/utils/parsers/product-filter-helpers";
+import { isRecommendableProduct } from "@/utils/parsers/related-products";
 import ProductCard from "@/components/utility-components/product-card";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import ProtectedRoute from "@/components/utility-components/protected-route";
@@ -107,7 +109,11 @@ export default function OrderSummary() {
       for (const event of productContext.productEvents) {
         try {
           const parsed = parseTags(event);
-          if (parsed && parsed.title && parsed.images.length > 0) {
+          if (
+            parsed &&
+            isRecommendableProduct(parsed) &&
+            productSatisfiesPriceFilter(parsed)
+          ) {
             products.push(parsed);
           }
         } catch {}

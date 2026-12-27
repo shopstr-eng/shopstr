@@ -1,70 +1,68 @@
 import { NostrEvent } from "nostr-tools";
 import { Community, CommunityRelays } from "../types/types";
 
+function getTagStringValue(
+  tags: unknown[][],
+  tagName: string
+): string | undefined {
+  const value = tags.find((tag) => tag[0] === tagName)?.[1];
+  return typeof value === "string" ? value : undefined;
+}
+
 // Helper: push into categorized relays
-function addRelayToMap(
-  map: Record<string, string[]>,
-  url: string,
-  type?: string
-) {
+function addRelayToMap(map: CommunityRelays, url: string, type?: string) {
   if (!url) return;
-  map.all = map.all || [];
   if (!map.all.includes(url)) map.all.push(url);
   if (!type) {
     // no type -> treat as request relay by default (backwards compat)
-    map.requests = map.requests || [];
     if (!map.requests.includes(url)) map.requests.push(url);
     return;
   }
   const key = type.toLowerCase();
-  map[key] = map[key] || [];
-  const list = map[key];
-  if (list && !list.includes(url)) list.push(url);
+  if (key === "approvals" || key === "requests" || key === "metadata") {
+    if (!map[key].includes(url)) map[key].push(url);
+  }
 }
 
 export const parseCommunityEvent = (event: NostrEvent): Community | null => {
-  if (event.kind !== 34550) return null;
+  if (!event || event.kind !== 34550 || !Array.isArray(event.tags)) return null;
 
-  const dTag = event.tags.find((tag) => tag[0] === "d")?.[1];
+  const validTags = event.tags.filter((tag): tag is string[] =>
+    Array.isArray(tag)
+  );
+
+  const dTag = getTagStringValue(validTags, "d");
   if (!dTag) return null; // d tag is required by NIP-72
 
-  const nameTag = event.tags.find((tag) => tag[0] === "name")?.[1];
-  const descriptionTag = event.tags.find(
-    (tag) => tag[0] === "description"
-  )?.[1];
-  const imageTag = event.tags.find((tag) => tag[0] === "image")?.[1];
+  const nameTag = getTagStringValue(validTags, "name");
+  const descriptionTag = getTagStringValue(validTags, "description");
+  const imageTag = getTagStringValue(validTags, "image");
 
   // moderators: p tags that optionally use the 4th element as role marker "moderator"
-  const moderators = event.tags
+  const moderators = validTags
     .filter(
       (tag) => tag[0] === "p" && (tag[3] === "moderator" || tag.length >= 2)
     )
     .map((tag) => tag[1])
-    .filter((pubkey): pubkey is string => !!pubkey);
+    .filter(
+      (pubkey): pubkey is string => typeof pubkey === "string" && !!pubkey
+    );
 
   // parse relay tags: ["relay", "<url>", "<type>"] where type may be "approvals", "requests", "metadata"
-  const relayMap: Record<string, string[]> = {
+  const relays: CommunityRelays = {
     approvals: [],
     requests: [],
     metadata: [],
     all: [],
   };
-  const relayTags = event.tags.filter((tag) => tag[0] === "relay");
+  const relayTags = validTags.filter((tag) => tag[0] === "relay");
   for (const r of relayTags) {
-    const url = r[1];
+    const url = typeof r[1] === "string" ? r[1] : "";
     if (url) {
-      const type = r.length >= 3 ? r[2] : undefined;
-      addRelayToMap(relayMap, url, type);
+      const type = typeof r[2] === "string" ? r[2] : undefined;
+      addRelayToMap(relays, url, type);
     }
   }
-
-  // fallback: if no relays declared at all, leave all empty
-  const relays: CommunityRelays = {
-    approvals: relayMap.approvals || [],
-    requests: relayMap.requests || [],
-    metadata: relayMap.metadata || [],
-    all: relayMap.all || [],
-  };
 
   return {
     id: event.id,
@@ -78,6 +76,6 @@ export const parseCommunityEvent = (event: NostrEvent): Community | null => {
     moderators: Array.from(new Set([event.pubkey, ...moderators])),
     relays,
     relaysList: relays.all.length ? relays.all : undefined,
-    tags: event.tags,
+    tags: validTags,
   };
 };

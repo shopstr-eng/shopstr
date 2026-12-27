@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import CommunityManagementPage from "@/pages/settings/community";
@@ -9,6 +9,7 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { finalizeAndSendNostrEvent } from "@/utils/nostr/nostr-helper-functions";
 import { cacheEventToDatabase } from "@/utils/db/db-client";
+import { addLatestCommunity } from "@/utils/nostr/community";
 import { parseCommunityEvent } from "@/utils/parsers/community-parser-functions";
 import { Community } from "@/utils/types/types";
 
@@ -78,22 +79,46 @@ const OWNER_PUBKEY = "a".repeat(64);
 const signer = { sign: jest.fn() };
 const nostr = { fetch: jest.fn() };
 
+// Holds the communities like _app does, so the page sees its own changes.
+const CommunityProvider = ({
+  initial,
+  children,
+}: {
+  initial: Community[];
+  children: React.ReactNode;
+}) => {
+  const [communities, setCommunities] = useState(
+    new Map(initial.map((c) => [c.id, c]))
+  );
+  const update = (change: (next: Map<string, Community>) => void) =>
+    setCommunities((prev) => {
+      const next = new Map(prev);
+      change(next);
+      return next;
+    });
+
+  return (
+    <CommunityContext.Provider
+      value={{
+        communities,
+        posts: new Map(),
+        isLoading: false,
+        addCommunity: (c) => update((next) => addLatestCommunity(next, c)),
+        removeCommunity: (id) => update((next) => next.delete(id)),
+      }}
+    >
+      {children}
+    </CommunityContext.Provider>
+  );
+};
+
 const renderPage = (communities: Community[] = []) =>
   render(
     <SignerContext.Provider value={{ signer, pubkey: OWNER_PUBKEY } as any}>
       <NostrContext.Provider value={{ nostr } as any}>
-        <CommunityContext.Provider
-          value={
-            {
-              communities: new Map(communities.map((c) => [c.id, c])),
-              posts: new Map(),
-              isLoading: false,
-              addCommunity: jest.fn(),
-            } as any
-          }
-        >
+        <CommunityProvider initial={communities}>
           <CommunityManagementPage />
-        </CommunityContext.Provider>
+        </CommunityProvider>
       </NostrContext.Provider>
     </SignerContext.Provider>
   );
@@ -188,6 +213,48 @@ describe("CommunityManagementPage save", () => {
     expect(
       await screen.findByRole("button", { name: "Create New" })
     ).toBeInTheDocument();
+  });
+
+  describe("with a signed event", () => {
+    beforeEach(() => {
+      jest
+        .mocked(finalizeAndSendNostrEvent)
+        .mockImplementation(async (_signer, _nostr, template) => ({
+          ...template,
+          id: "saved-version",
+          pubkey: OWNER_PUBKEY,
+          sig: "sig",
+        }));
+    });
+
+    it("shows the edited community in the list instead of the old version", async () => {
+      await submitEdit([makeCommunity("v1", 100, [OWNER_TAG])]);
+
+      expect(await screen.findByText("Coffee Lovers")).toBeInTheDocument();
+      expect(screen.queryByText("Old name")).not.toBeInTheDocument();
+    });
+
+    it("doesn't bring back a deleted community when another one is saved", async () => {
+      const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(true);
+      renderPage([
+        {
+          ...makeCommunity("tea", 100, [OWNER_TAG]),
+          d: "tea-drinkers",
+          name: "Tea Drinkers",
+        },
+      ]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      await waitFor(() =>
+        expect(screen.queryByText("Tea Drinkers")).not.toBeInTheDocument()
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Create New" }));
+      fireEvent.click(screen.getByRole("button", { name: "Submit community" }));
+
+      expect(await screen.findByText("Coffee Lovers")).toBeInTheDocument();
+      expect(screen.queryByText("Tea Drinkers")).not.toBeInTheDocument();
+      confirmSpy.mockRestore();
+    });
   });
 
   it("reports failure and keeps the form open when publishing fails", async () => {

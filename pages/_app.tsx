@@ -52,6 +52,7 @@ import {
   fetchReports,
   getUniqueProofs,
 } from "@/utils/nostr/fetch-service";
+import { addLatestCommunity } from "@/utils/nostr/community";
 import { fetchAllPostsAbortable } from "@/utils/nostr/fetch-all-posts-abortable";
 import { dedupeProductEvents } from "@/utils/nostr/product-events";
 import type { ProfileCacheRead } from "@/utils/nostr/profile-cache";
@@ -461,7 +462,17 @@ function Shopstr({ props }: { props: AppProps }) {
       addCommunity: (community: Community) => {
         setCommunityContext((prev) => {
           const newCommunities = new Map(prev.communities);
-          newCommunities.set(community.id, community);
+          addLatestCommunity(newCommunities, community);
+          return {
+            ...prev,
+            communities: newCommunities,
+          };
+        });
+      },
+      removeCommunity: (communityId: string) => {
+        setCommunityContext((prev) => {
+          const newCommunities = new Map(prev.communities);
+          newCommunities.delete(communityId);
           return {
             ...prev,
             communities: newCommunities,
@@ -1070,7 +1081,9 @@ function Shopstr({ props }: { props: AppProps }) {
           const mergedProofs = getUniqueProofs([
             ...(currentTokens as Proof[]),
             ...walletResult.cashuProofs,
-          ]);
+          ]).filter(
+            (proof) => !walletResult.spentProofSecrets?.has(proof.secret)
+          );
 
           storage.setJson(STORAGE_KEYS.MINTS, walletResult.cashuMints);
           storage.setJson(STORAGE_KEYS.TOKENS, mergedProofs);

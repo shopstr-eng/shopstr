@@ -1,9 +1,12 @@
 import { StorefrontColorScheme } from "@/utils/types/types";
-import type { ProductData } from "@/utils/parsers/product-parser-functions";
+import parseTags, {
+  type ProductData,
+} from "@/utils/parsers/product-parser-functions";
 import { isProductDiscoverable } from "@/utils/parsers/product-filter-helpers";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
-import { useState } from "react";
+import { useContext, useMemo, useState } from "react";
+import { ProductContext } from "@/utils/context/context";
 import { Pagination } from "@heroui/react";
 import { getNavTextColor } from "@/utils/storefront-colors";
 
@@ -23,6 +26,18 @@ export default function StorefrontProductGrid({
   colors,
 }: StorefrontProductGridProps) {
   const [currentPage, setCurrentPage] = useState(1);
+  const { productEvents } = useContext(ProductContext);
+
+  // Listing links need every seller's listings, not only this shop's, to
+  // tell apart two listings with the same title.
+  const allListings = useMemo(
+    () =>
+      productEvents
+        .filter((event) => event.kind !== 1)
+        .map(parseTags)
+        .filter((p): p is ProductData => p !== undefined),
+    [productEvents]
+  );
 
   const publicProducts = products.filter(isProductDiscoverable);
   const catalog = limit ? publicProducts.slice(0, limit) : publicProducts;
@@ -90,7 +105,7 @@ export default function StorefrontProductGrid({
                 </span>
               </div>
               <a
-                href={`/listing/${getListingSlug(featuredProduct, products)}`}
+                href={`/listing/${getListingSlug(featuredProduct, allListings)}`}
                 className="mt-6 inline-block rounded-lg px-6 py-3 text-center font-bold transition-transform hover:-translate-y-0.5"
                 style={{
                   backgroundColor: colors.primary,
@@ -112,7 +127,7 @@ export default function StorefrontProductGrid({
         }
       >
         {remainingProducts.map((product) => {
-          const slug = getListingSlug(product, products);
+          const slug = getListingSlug(product, allListings);
           const href = `/listing/${slug}`;
           return (
             <div key={product.id || product.d}>

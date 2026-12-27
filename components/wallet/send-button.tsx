@@ -44,6 +44,20 @@ import {
 import { NostrNIP46Signer } from "@/utils/nostr/signers/nostr-nip46-signer";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 
+const proofKey = (proof: Partial<Proof>): string | undefined =>
+  proof.secret || proof.C;
+
+const dedupeProofs = (proofs: Proof[]): Proof[] => {
+  const seen = new Set<string>();
+  return proofs.filter((proof) => {
+    const key = proofKey(proof);
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
 const SendButton = () => {
   const [showSendModal, setShowSendModal] = useState(false);
   const [showTokenCard, setShowTokenCard] = useState(false);
@@ -56,10 +70,6 @@ const SendButton = () => {
 
   const { signer } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
-
-  const mints = getStoredMints();
-  const tokens = storage.getJson<any[]>(STORAGE_KEYS.TOKENS, []);
-  const history = storage.getJson<any[]>(STORAGE_KEYS.HISTORY, []);
 
   const {
     handleSubmit: handleSendSubmit,
@@ -89,13 +99,19 @@ const SendButton = () => {
   const handleSend = async (numSats: number) => {
     setSendFailed(false);
     try {
-      const mint = new CashuMint(mints[0]!);
+      const mints = getStoredMints();
+      const activeMint = mints[0];
+      if (!activeMint) {
+        throw new Error("No active Cashu mint configured.");
+      }
+      const mint = new CashuMint(activeMint);
       const wallet = new CashuWallet(mint);
       await wallet.loadMint();
       const mintKeySetIds = await wallet.keyChain.getKeysets();
-      const filteredProofs = tokens.filter((p: Proof) =>
+      const currentTokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
+      const filteredProofs = currentTokens.filter((p: Proof) =>
         mintKeySetIds?.some((keysetId: MintKeyset) => keysetId.id === p.id)
-      ) as Proof[];
+      );
       const sendTotal = numSats;
       const swapOutcome = await safeSwap(wallet, sendTotal, filteredProofs, {
         sendConfig: { includeFees: true },
@@ -137,35 +153,41 @@ const SendButton = () => {
       ];
 
       const encodedSendToken = getEncodedToken({
-        mint: mints[0]!,
+        mint: activeMint,
         proofs: send,
       });
       setShowTokenCard(true);
       setNewToken(encodedSendToken);
       const changeProofs = keep;
-      const remainingProofs = tokens.filter(
-        (p: Proof) =>
-          !mintKeySetIds?.some((keysetId: MintKeyset) => keysetId.id === p.id)
-      ) as Proof[];
-      let proofArray;
-      if (changeProofs.length >= 1 && changeProofs) {
-        proofArray = [...remainingProofs, ...changeProofs];
-      } else {
-        proofArray = [...remainingProofs];
-      }
+      const spentKeys = new Set(
+        filteredProofs
+          .map((proof) => proofKey(proof))
+          .filter((key): key is string => Boolean(key))
+      );
+      const spentSet = new Set(filteredProofs);
+      const latestTokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
+      const remainingProofs = latestTokens.filter((proof) => {
+        const key = proofKey(proof);
+        return key ? !spentKeys.has(key) : !spentSet.has(proof);
+      });
+      const proofArray =
+        changeProofs && changeProofs.length >= 1
+          ? dedupeProofs([...remainingProofs, ...changeProofs])
+          : remainingProofs;
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
+      const latestHistory = storage.getJson<any[]>(STORAGE_KEYS.HISTORY, []);
       storage.setJson(STORAGE_KEYS.HISTORY, [
         {
           type: TRANSACTION_TYPES.SEND,
           amount: numSats,
           date: Math.floor(Date.now() / 1000),
         },
-        ...history,
+        ...latestHistory,
       ]);
       await publishProofEvent(
         nostr!,
         signer!,
-        mints[0]!,
+        activeMint,
         changeProofs && changeProofs.length >= 1 ? changeProofs : [],
         "out",
         sendTotal.toString(),

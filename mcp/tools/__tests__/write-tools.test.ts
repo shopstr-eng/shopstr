@@ -12,6 +12,7 @@ import {
   fetchCachedEvents,
   fetchShopProfileByPubkeyFromDb,
 } from "@/utils/db/db-service";
+import { readAddressChange } from "@/utils/messages/order-message-utils";
 import { createGiftWrapEvent } from "@/utils/nostr/gift-wrap";
 import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
 import {
@@ -1167,6 +1168,43 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
     }
   );
 
+  it.each(["create_product_listing", "update_product_listing"])(
+    "%s refuses prices the seller form refuses",
+    (name) => {
+      getTool(registerToolsForTest(fullAccessApiKey), name);
+      const schema = z.object(toolRegistry.get(name)!.options.inputSchema);
+      const accepts = (fields: Record<string, unknown>) =>
+        schema.safeParse({
+          dTag: "t",
+          title: "Raw Milk",
+          description: "Fresh",
+          price: "10",
+          currency: "USD",
+          ...fields,
+        }).success;
+
+      expect(accepts({ price: "1" })).toBe(true);
+      expect(accepts({ volumes: [{ volume: "1 L", price: "1" }] })).toBe(true);
+      expect(accepts({ weights: [{ weight: "1 lb", price: "1" }] })).toBe(true);
+
+      for (const price of ["0", "0.5", "0.99"]) {
+        expect(accepts({ price })).toBe(false);
+        expect(accepts({ volumes: [{ volume: "1 L", price }] })).toBe(false);
+        expect(accepts({ weights: [{ weight: "1 lb", price }] })).toBe(false);
+      }
+      for (const price of ["$5", ""]) {
+        expect(accepts({ volumes: [{ volume: "1 L", price }] })).toBe(false);
+        expect(accepts({ weights: [{ weight: "1 lb", price }] })).toBe(false);
+      }
+
+      expect(accepts({ bulk: [{ units: "5", price: "0.5" }] })).toBe(true);
+      expect(accepts({ bulk: [{ units: "5", price: "0" }] })).toBe(false);
+      expect(accepts({ bulk: [{ units: "5", price: "$40" }] })).toBe(false);
+      expect(accepts({ bulk: [{ units: "0", price: "40" }] })).toBe(false);
+      expect(accepts({ bulk: [{ units: "2.5", price: "40" }] })).toBe(false);
+    }
+  );
+
   describe("update_product_listing", () => {
     function getCallback() {
       return getTool(
@@ -2227,6 +2265,16 @@ describe("registerWriteTools — (community & messaging)", () => {
         "seller-pubkey",
         expect.objectContaining({ signer: expect.anything() })
       );
+      // The Orders page applies it only in this shape, from the buyer's key.
+      const rumor = JSON.parse(
+        jest.mocked(createGiftWrapEvent).mock.lastCall![0]
+      );
+      expect(readAddressChange(rumor)).toMatchObject({
+        orderId: "order-1",
+        sellerPubkey: "seller-pubkey",
+        address: "456 New St",
+        event: { pubkey: TEST_PUBKEY },
+      });
       expect(mockRelayManagerMethods.publish).toHaveBeenCalledTimes(1);
       const payload = textPayload(result);
       expect(payload.orderUpdated).toBe(true);
