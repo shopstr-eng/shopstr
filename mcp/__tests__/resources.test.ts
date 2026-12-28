@@ -88,6 +88,34 @@ describe("product catalog resource", () => {
     expect(body).toMatchObject({ count: 500, nextCursor: null });
   });
 
+  it("leaves hidden listings out of a page", async () => {
+    const [visible, hidden, hiddenUpperCase, preOrder] = listings(4);
+    hidden!.tags.push(["visibility", "hidden"]);
+    hiddenUpperCase!.tags.push(["visibility", "HIDDEN"]);
+    preOrder!.tags.push(["visibility", "pre-order"]);
+    jest
+      .mocked(fetchProductPageFromDb)
+      .mockResolvedValue([visible!, hidden!, hiddenUpperCase!, preOrder!]);
+
+    const body = await readCatalog(CATALOG_URI);
+
+    expect(body.count).toBe(2);
+    expect(body.products.map(({ id }: { id: string }) => id)).toEqual([
+      "listing-0",
+      "listing-3",
+    ]);
+  });
+
+  it("keeps paging when the last listing of a page is hidden", async () => {
+    const events = listings(501);
+    events[499]!.tags.push(["visibility", "hidden"]);
+    jest.mocked(fetchProductPageFromDb).mockResolvedValue(events);
+
+    const body = await readCatalog(CATALOG_URI);
+
+    expect(body).toMatchObject({ count: 499, nextCursor: "9501_listing-499" });
+  });
+
   it("rejects a malformed cursor without querying", async () => {
     await expect(
       readCatalog(`${CATALOG_URI}?cursor=not-a-cursor`)
