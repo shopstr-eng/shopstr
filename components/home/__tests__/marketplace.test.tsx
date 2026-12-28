@@ -19,10 +19,12 @@ jest.mock("@/utils/url-slugs", () => ({
   isNpub: jest.fn(() => true),
 }));
 
+const mockDisplayProductsProps = jest.fn();
 jest.mock(
   "../../display-products",
   () =>
-    function MockDisplayProducts() {
+    function MockDisplayProducts(props: Record<string, unknown>) {
+      mockDisplayProductsProps(props);
       return <div data-testid="mock-display-products" />;
     }
 );
@@ -310,5 +312,28 @@ describe("MarketplacePage Component", () => {
     expect(() => renderComponent({ routerQuery })).not.toThrow();
     expect(nip19.decode).not.toHaveBeenCalled();
     expect(findPubkeyByProfileSlug).not.toHaveBeenCalled();
+  });
+
+  it("shows Clear filters in the filter bar when search is active and resets filters when clicked", async () => {
+    renderComponent({});
+
+    expect(
+      screen.queryByRole("button", { name: "Clear filters" })
+    ).not.toBeInTheDocument();
+
+    const searchInput = screen.getByPlaceholderText(
+      "Search by name, price, or seller"
+    );
+    await userEvent.type(searchInput, "zzz");
+
+    const clearButton = screen.getByRole("button", { name: "Clear filters" });
+    expect(clearButton).toBeInTheDocument();
+
+    await userEvent.click(clearButton);
+
+    expect(searchInput).toHaveValue("");
+    expect(
+      screen.queryByRole("button", { name: "Clear filters" })
+    ).not.toBeInTheDocument();
   });
 });
