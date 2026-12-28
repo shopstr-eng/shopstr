@@ -1838,7 +1838,8 @@ describe("registerPurchaseTools: direct-DB tools", () => {
       expect(listMcpOrdersAsSellerMock).toHaveBeenCalledWith(
         BUYER_PUBKEY,
         50,
-        0
+        0,
+        undefined
       );
     });
 
@@ -1850,19 +1851,25 @@ describe("registerPurchaseTools: direct-DB tools", () => {
       expect(listMcpOrdersAsSellerMock).toHaveBeenCalledWith(
         BUYER_PUBKEY,
         5,
-        15
+        15,
+        undefined
       );
     });
 
-    it("filters by status client-side only when params.status is provided", async () => {
+    it("passes the status filter to the query instead of filtering one page", async () => {
       listMcpOrdersAsSellerMock.mockResolvedValueOnce([
-        makeOrder({ order_id: "s-1", order_status: "pending" }),
         makeOrder({ order_id: "s-2", order_status: "shipped" }),
       ]);
       const listSellerOrders = await getToolCallback("list_seller_orders");
 
       const result = await listSellerOrders({ status: "shipped" });
 
+      expect(listMcpOrdersAsSellerMock).toHaveBeenCalledWith(
+        BUYER_PUBKEY,
+        50,
+        0,
+        "shipped"
+      );
       const parsed = parseResultJson<{
         total: number;
         orders: Array<{ orderId: string }>;

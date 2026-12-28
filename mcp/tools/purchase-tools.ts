@@ -382,16 +382,19 @@ export async function listMcpOrders(
 export async function listMcpOrdersAsSeller(
   sellerPubkey: string,
   limit: number = DEFAULT_ORDER_LIST_LIMIT,
-  offset: number = 0
+  offset: number = 0,
+  status?: string
 ): Promise<McpOrder[]> {
   const pagination = normalizeOrderListPagination(limit, offset);
   const pool = getDbPool();
   let client;
   try {
     client = await pool.connect();
+    const params: any[] = [sellerPubkey, pagination.limit, pagination.offset];
+    if (status) params.push(status);
     const result = await client.query(
-      `SELECT * FROM mcp_orders WHERE seller_pubkey = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
-      [sellerPubkey, pagination.limit, pagination.offset] as any[]
+      `SELECT * FROM mcp_orders WHERE seller_pubkey = $1${status ? " AND order_status = $4" : ""} ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+      params
     );
     return result.rows;
   } finally {
