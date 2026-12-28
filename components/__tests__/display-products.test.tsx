@@ -1079,6 +1079,56 @@ describe("DisplayProducts search filtering", () => {
   });
 });
 
+describe("DisplayProducts pages", () => {
+  const buildListings = (pubkey: string, count: number): NostrEvent[] =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `${pubkey}-${index}`,
+      pubkey,
+      created_at: index + 1,
+      kind: 30402,
+      tags: [
+        ["d", `${pubkey}-${index}`],
+        ["title", `Listing ${index}`],
+        ["price", "10", "USD"],
+        ["image", "https://example.com/listing.png"],
+      ],
+      content: "",
+      sig: "sig",
+    }));
+
+  beforeEach(() => sessionStorage.clear());
+
+  it("opens another shop on its first page and keeps the page of the previous one", async () => {
+    const productEvents = [
+      ...buildListings("large-shop", 100),
+      ...buildListings("small-shop", 50),
+    ];
+    const buildShop = (focusedPubkey: string) =>
+      buildDisplayProducts({
+        focusedPubkey,
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        productEvents,
+        selectedSearch: "",
+      });
+
+    const { rerender } = render(buildShop("large-shop"));
+    fireEvent.click(await screen.findByLabelText("pagination item 3"));
+    expect(
+      await screen.findByText("Showing 85 to 100 of 100 products")
+    ).toBeInTheDocument();
+
+    rerender(buildShop("small-shop"));
+    expect(
+      await screen.findByText("Showing 1 to 42 of 50 products")
+    ).toBeInTheDocument();
+
+    rerender(buildShop("large-shop"));
+    expect(
+      await screen.findByText("Showing 85 to 100 of 100 products")
+    ).toBeInTheDocument();
+  });
+});
+
 describe("DisplayProducts deletion", () => {
   const deleteOwnProduct = async (productEvent: NostrEvent) => {
     const nostr = { fetch: jest.fn().mockResolvedValue([]) };

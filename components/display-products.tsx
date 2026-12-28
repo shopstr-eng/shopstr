@@ -139,19 +139,15 @@ const DisplayProducts = ({
     .filter(Boolean)
     .join("|");
 
-  // Load saved page from session storage on mount
+  // Load saved page from session storage
   useEffect(() => {
     if (typeof window !== "undefined") {
       const storageKey = focusedPubkey
         ? createStorageKey(STORAGE_KEY_PREFIXES.MARKETPLACE_PAGE, focusedPubkey)
         : STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL;
-      const savedPage = storage.getSessionItem(storageKey);
-      if (savedPage) {
-        const pageNum = parseInt(savedPage, 10);
-        if (!isNaN(pageNum) && pageNum > 0) {
-          setCurrentPage(pageNum);
-        }
-      }
+      const savedPage = parseInt(storage.getSessionItem(storageKey) ?? "", 10);
+      // Without a saved page, start at 1 and not at the previous shop's page
+      setCurrentPage(savedPage > 0 ? savedPage : 1);
       setIsInitialized(true);
     }
   }, [focusedPubkey]);
@@ -338,9 +334,9 @@ const DisplayProducts = ({
           : STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL;
         storage.setSessionItem(storageKey, "1");
       }
-    } else if (currentPage > newTotalPages) {
+    } else {
       // Current page exceeds total pages, go to last page
-      setCurrentPage(newTotalPages);
+      setCurrentPage((page) => Math.min(page, newTotalPages));
     }
 
     storage.setSessionItem(STORAGE_KEYS.LAST_FILTERS_REF, prevFiltersRef);
