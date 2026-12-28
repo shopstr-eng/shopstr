@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { InputHTMLAttributes, ReactNode } from "react";
@@ -36,10 +37,18 @@ jest.mock("@heroui/react", () => ({
   }: InputHTMLAttributes<HTMLInputElement> & { label: string }) => (
     <input aria-label={label} value={value} onChange={onChange} />
   ),
-  Modal: () => null,
-  ModalContent: () => null,
-  ModalHeader: () => null,
-  ModalBody: () => null,
+  Modal: ({ isOpen, children }: { isOpen?: boolean; children?: ReactNode }) =>
+    isOpen ? <div role="dialog">{children}</div> : null,
+  ModalContent: ({ children }: { children?: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  ModalHeader: ({ children }: { children?: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  ModalBody: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ModalFooter: ({ children }: { children?: ReactNode }) => (
+    <div>{children}</div>
+  ),
 }));
 
 jest.mock("@/components/utility-components/protected-route", () => ({
@@ -441,4 +450,53 @@ it.each([
   }
 
   expect((await openCheckout()).discountCodes?.[pubkey]).toBe(expected);
+});
+
+it("renders per-seller headers with subtotals and clears cart only after confirmation", async () => {
+  const sellerAEvent = listing([]);
+  const sellerBEvent: NostrEvent = {
+    ...listing([]),
+    id: "mug",
+    pubkey: "b".repeat(64),
+    tags: [
+      ["d", "mug"],
+      ["title", "Mug"],
+      ["price", "250", "SAT"],
+    ],
+  };
+
+  storage.setJson(STORAGE_KEYS.CART, [
+    parseTags(sellerAEvent)!,
+    parseTags(sellerBEvent)!,
+  ]);
+  storage.setJson(STORAGE_KEYS.CART_DISCOUNTS, {
+    ["a".repeat(64)]: { code: "SAVE10" },
+  });
+
+  render(<CartPage />);
+
+  expect(await screen.findByText("1 item · 100 sats")).toBeInTheDocument();
+  expect(screen.getByText("1 item · 250 sats")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Clear Cart" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText("Clear shopping cart?")).toBeInTheDocument();
+
+  // Cancelling preserves the cart
+  fireEvent.click(within(dialog).getByRole("button", { name: "Keep Items" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(storage.getJson(STORAGE_KEYS.CART, [])).toHaveLength(2);
+
+  // Confirming clears cart items and discounts
+  fireEvent.click(screen.getByRole("button", { name: "Clear Cart" }));
+  const confirmDialog = screen.getByRole("dialog");
+  fireEvent.click(
+    within(confirmDialog).getByRole("button", { name: "Clear Cart" })
+  );
+
+  expect(
+    await screen.findByText("Your cart is empty . . .")
+  ).toBeInTheDocument();
+  expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual([]);
+  expect(storage.getItem(STORAGE_KEYS.CART_DISCOUNTS)).toBeNull();
 });

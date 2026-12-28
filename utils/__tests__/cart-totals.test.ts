@@ -6,6 +6,7 @@ import {
   computeWaivedShippingInSats,
   getCartUnitShippingCost,
   getFreeShippingThresholdsToConvert,
+  summarizeSellerCartGroup,
   sumProductTotalsInSats,
 } from "../cart-totals";
 
@@ -483,6 +484,43 @@ describe("cart totals helpers", () => {
           getShopProfileContent: (pubkey) => profiles[pubkey],
         })
       ).toEqual([{ pubkey: "seller-a", threshold: 50, currency: "USD" }]);
+    });
+  });
+
+  describe("summarizeSellerCartGroup", () => {
+    it("sums unit counts and sats subtotals when all items are priced", () => {
+      expect(
+        summarizeSellerCartGroup({
+          sellerProducts: [
+            { id: "p1", pubkey: "seller-a" },
+            { id: "p3", pubkey: "seller-a" },
+          ],
+          quantities: { p1: 2, p3: 1 },
+          productTotalsInSats: { p1: 400, p3: 300 },
+          satPrices: { p1: 400, p3: 300 },
+        })
+      ).toEqual({
+        itemCount: 2,
+        unitCount: 3,
+        subtotalSats: 700,
+        allPriced: true,
+      });
+    });
+
+    it("marks allPriced false when an item conversion failed or is pending", () => {
+      expect(
+        summarizeSellerCartGroup({
+          sellerProducts: [{ id: "p1", pubkey: "seller-a" }],
+          quantities: { p1: 2 },
+          productTotalsInSats: {},
+          satPrices: { p1: null },
+        })
+      ).toEqual({
+        itemCount: 1,
+        unitCount: 2,
+        subtotalSats: 0,
+        allPriced: false,
+      });
     });
   });
 });
