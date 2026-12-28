@@ -442,3 +442,44 @@ it.each([
 
   expect((await openCheckout()).discountCodes?.[pubkey]).toBe(expected);
 });
+
+it("shows stock limits and out-of-stock state for listings using Gamma stock tags", async () => {
+  storeListing([
+    ["stock", "0"],
+    ["quantity", "5"],
+  ]);
+  const soldOutView = render(<CartPage />);
+  expect(await screen.findByText("Out of stock")).toBeInTheDocument();
+  soldOutView.unmount();
+
+  localStorage.clear();
+  storeListing([["stock", "2"]]);
+  render(<CartPage />);
+  expect(await screen.findByText("2 in stock")).toBeInTheDocument();
+});
+
+it("flags a cart item for review when a listing revision drops its Gamma stock below cart quantity", async () => {
+  storeListing([["stock", "5"]]);
+  render(<CartPage />);
+
+  const input = await screen.findByRole("spinbutton");
+  fireEvent.change(input, { target: { value: "3" } });
+  fireEvent.blur(input);
+
+  const checkout = await openCheckout();
+  const updated = {
+    ...listing([["stock", "2"]]),
+    id: "updated-shirt",
+    created_at: 2,
+  };
+  act(() =>
+    checkout.onListingsChanged?.([{ productId: "shirt", event: updated }])
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Review listing updates" })
+  );
+
+  expect(
+    await screen.findByText(/The quantity is no longer available/i)
+  ).toBeInTheDocument();
+});

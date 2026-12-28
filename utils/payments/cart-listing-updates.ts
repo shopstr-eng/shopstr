@@ -4,6 +4,7 @@ import {
 } from "@/utils/parsers/product-parser-functions";
 import {
   computeListingUnitPricing,
+  getAvailableStock,
   getStockUnits,
   PricingValidationError,
 } from "@/utils/payments/listing-pricing";
@@ -65,9 +66,7 @@ export function refreshCartListings(
         throw new PricingValidationError("A selected option is unavailable");
       }
 
-      const stock = selectedSize
-        ? latest.sizeQuantities?.get(selectedSize)
-        : latest.quantity;
+      const stock = getAvailableStock(latest, selectedSize);
       if (
         stock !== undefined &&
         getStockUnits(quantity, selectedBulkOption) > stock

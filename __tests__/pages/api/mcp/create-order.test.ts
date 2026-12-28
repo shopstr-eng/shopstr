@@ -863,6 +863,25 @@ describe("handleCreateOrder validation & pricing", () => {
         requested: 5,
       });
     });
+
+    it("enforces Gamma stock tag over stale legacy quantity tag", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["stock", "2"],
+          ["quantity", "10"],
+        ]),
+      ]);
+
+      const res = await createOrder({ productId: "product-1", quantity: 5 });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: "Insufficient stock",
+        available: 2,
+        requested: 5,
+      });
+    });
   });
 
   describe("listing availability", () => {
@@ -878,6 +897,21 @@ describe("handleCreateOrder validation & pricing", () => {
     it.each([
       ["marked sold", [["status", "sold"]], {}, "Listing is sold out"],
       ["expired", [["valid_until", past]], {}, "Listing has expired"],
+      [
+        "out of stock via Gamma stock tag",
+        [["stock", "0"]],
+        {},
+        "Listing is sold out",
+      ],
+      [
+        "out of stock via Gamma stock tag with stale quantity",
+        [
+          ["stock", "0"],
+          ["quantity", "5"],
+        ],
+        {},
+        "Listing is sold out",
+      ],
       [
         "out of stock with a size selected",
         [

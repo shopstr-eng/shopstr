@@ -47,15 +47,17 @@ import {
   refreshCartListings,
   type CartListingUpdate,
 } from "@/utils/payments/cart-listing-updates";
+import { getListingStock } from "@/utils/payments/listing-pricing";
 
 const CART_PRICE_CONVERSION_CONCURRENCY = 6;
 
 function getCartItemStock(product: ProductData): number | undefined {
+  const listingStock = getListingStock(product);
   if (
     !product.selectedSize ||
-    (product.quantity !== undefined && product.quantity < 1)
+    (listingStock !== undefined && listingStock < 1)
   ) {
-    return product.quantity;
+    return listingStock;
   }
 
   if (product.sizeQuantities instanceof Map) {

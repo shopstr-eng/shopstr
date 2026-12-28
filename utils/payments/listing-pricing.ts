@@ -95,7 +95,8 @@ export function requireAvailableListing(product: ProductData) {
     throw new PricingValidationError("Listing has expired");
   }
 
-  if (product.quantity !== undefined && product.quantity < 1) {
+  const listingStock = getListingStock(product);
+  if (listingStock !== undefined && listingStock < 1) {
     throw new PricingValidationError("Listing is sold out");
   }
 
@@ -140,16 +141,26 @@ export function getMissingListingSelection(
 }
 
 /**
+ * Effective listing-level stock: Gamma/NIP-99 `stock` takes precedence over
+ * legacy `quantity`. Undefined means unlimited.
+ */
+export function getListingStock(
+  product: Pick<ProductData, "stock" | "quantity">
+): number | undefined {
+  return product.stock ?? product.quantity;
+}
+
+/**
  * Stock left for an order: the selected size's stock when a size is chosen,
- * otherwise the listing quantity. Undefined means unlimited.
+ * otherwise the listing stock. Undefined means unlimited.
  */
 export function getAvailableStock(
-  product: Pick<ProductData, "quantity" | "sizeQuantities">,
+  product: Pick<ProductData, "stock" | "quantity" | "sizeQuantities">,
   selectedSize?: string
 ): number | undefined {
   return selectedSize
     ? product.sizeQuantities?.get(selectedSize)
-    : product.quantity;
+    : getListingStock(product);
 }
 
 /**
