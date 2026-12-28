@@ -62,7 +62,7 @@ jest.mock("nostr-tools", () => ({
 
 const defaultProps = {
   handleGoBack: jest.fn(),
-  handleSendMessage: jest.fn().mockResolvedValue(undefined),
+  handleSendMessage: jest.fn().mockResolvedValue(true),
   currentChatPubkey: "test-pubkey-1",
   chatsMap: new Map([
     [
@@ -163,6 +163,18 @@ describe("ChatPanel Component", () => {
         );
       });
       expect(input).toHaveValue("");
+    });
+
+    it("keeps the text in the input when sending fails", async () => {
+      const handleSendMessage = jest.fn().mockResolvedValue(false);
+      await renderComponent({ handleSendMessage });
+      const input = screen.getByPlaceholderText("Type your message...");
+      await userEvent.type(input, "Is this still available?{enter}");
+
+      expect(handleSendMessage).toHaveBeenCalledWith(
+        "Is this still available?"
+      );
+      expect(input).toHaveValue("Is this still available?");
     });
 
     it("should send a message by clicking the send button", async () => {

@@ -56,7 +56,7 @@ const ChatPanel = ({
   initialMessage,
 }: {
   handleGoBack: () => void;
-  handleSendMessage: (message: string) => Promise<void>;
+  handleSendMessage: (message: string) => Promise<boolean>;
   currentChatPubkey: string;
   chatsMap: Map<string, ChatObject>;
   isSendingDMLoading: boolean;
@@ -317,8 +317,8 @@ const ChatPanel = ({
     );
 
   const sendMessage = async () => {
-    await handleSendMessage(messageInput);
-    setMessageInput("");
+    // Keep the text when sending fails, so it can be sent again
+    if (await handleSendMessage(messageInput)) setMessageInput("");
   };
 
   return (

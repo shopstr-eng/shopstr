@@ -20,6 +20,8 @@ jest.mock("../../utility-components/shopstr-spinner", () => {
   };
 });
 
+const mockSendResult = jest.fn();
+
 jest.mock("../chat-panel", () => {
   return function MockChatPanel({
     handleSendMessage,
@@ -28,7 +30,9 @@ jest.mock("../chat-panel", () => {
     return (
       <div data-testid="chat-panel">
         <button
-          onClick={() => handleSendMessage("Test message")}
+          onClick={async () =>
+            mockSendResult(await handleSendMessage("Test message"))
+          }
           disabled={isSendingDMLoading}
         >
           Send
@@ -315,6 +319,7 @@ describe("Messages Component", () => {
         "listing-inquiry"
       );
     });
+    expect(mockSendResult).toHaveBeenCalledWith(true);
   });
 
   it("should handle errors when sending a message", async () => {
@@ -335,5 +340,6 @@ describe("Messages Component", () => {
     await waitFor(() => {
       expect(screen.getByTestId("failure-modal")).toBeInTheDocument();
     });
+    expect(mockSendResult).toHaveBeenCalledWith(false);
   });
 });
