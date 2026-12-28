@@ -23,11 +23,11 @@ export function cashuAmountToNumber(amount: unknown): number {
   return value;
 }
 
-export function proofAmountToNumber(proof: Pick<Proof, "amount">): number {
+export function proofAmountToNumber(proof: { amount: unknown }): number {
   return cashuAmountToNumber(proof.amount);
 }
 
-export function sumProofAmounts(proofs: Array<Pick<Proof, "amount">>): number {
+export function sumProofAmounts(proofs: Array<{ amount: unknown }>): number {
   return proofs.reduce((sum, proof) => sum + proofAmountToNumber(proof), 0);
 }
 
@@ -56,7 +56,7 @@ export function summarizeMintBalances({
   failedMints = {},
 }: {
   mints: readonly string[];
-  proofs: ReadonlyArray<Pick<Proof, "id" | "amount">>;
+  proofs: ReadonlyArray<Pick<Proof, "id"> & { amount: unknown }>;
   mintKeysetIds: Record<string, readonly string[]>;
   failedMints?: Record<string, boolean>;
 }): WalletMintBalancesSummary {
