@@ -4,6 +4,9 @@ import {
   productSatisfiesPriceFilter,
   productSatisfiesSearchFilter,
   productSatisfiesAllFilters,
+  getMyListingStatus,
+  countMyListingsByStatus,
+  productMatchesStatusFilter,
 } from "../product-filter-helpers";
 import { ProductData } from "../product-parser-functions";
 import { nip19 } from "nostr-tools";
@@ -448,6 +451,59 @@ describe("product-filter-helpers", () => {
           sellerContext,
         })
       ).toBe(true);
+    });
+  });
+
+  describe("my-listings status helpers", () => {
+    const NOW = 1_750_000_000;
+    const activeItem: ProductData = {
+      ...mockProduct,
+      id: "active-1",
+      status: "active",
+      visibility: "on-sale",
+      expiration: NOW + 3600,
+    };
+    const soldItem: ProductData = {
+      ...mockProduct,
+      id: "sold-1",
+      status: "sold",
+      visibility: "on-sale",
+      expiration: NOW - 10,
+    };
+    const hiddenItem: ProductData = {
+      ...mockProduct,
+      id: "hidden-1",
+      status: "active",
+      visibility: "hidden",
+    };
+    const outdatedItem: ProductData = {
+      ...mockProduct,
+      id: "outdated-1",
+      status: "active",
+      visibility: "on-sale",
+      expiration: NOW - 10,
+    };
+
+    it("classifies listings and counts mutually exclusive status buckets", () => {
+      const catalog = [activeItem, soldItem, hiddenItem, outdatedItem];
+      expect(getMyListingStatus(activeItem, NOW)).toBe("active");
+      expect(getMyListingStatus(soldItem, NOW)).toBe("sold");
+      expect(getMyListingStatus(hiddenItem, NOW)).toBe("hidden");
+      expect(getMyListingStatus(outdatedItem, NOW)).toBe("outdated");
+
+      expect(countMyListingsByStatus(catalog, NOW)).toEqual({
+        all: 4,
+        active: 1,
+        sold: 1,
+        hidden: 1,
+        outdated: 1,
+      });
+
+      expect(productMatchesStatusFilter(activeItem, "all", NOW)).toBe(true);
+      expect(productMatchesStatusFilter(outdatedItem, "outdated", NOW)).toBe(
+        true
+      );
+      expect(productMatchesStatusFilter(hiddenItem, "active", NOW)).toBe(false);
     });
   });
 });

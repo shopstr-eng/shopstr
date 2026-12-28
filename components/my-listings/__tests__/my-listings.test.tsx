@@ -28,8 +28,28 @@ jest.mock("@heroui/react", () => ({
 jest.mock(
   "../../display-products",
   () =>
-    function MockDisplayProducts() {
-      return <div data-testid="display-products-mock" />;
+    function MockDisplayProducts({
+      selectedSearch,
+      statusFilter,
+      onClearFilters,
+    }: {
+      selectedSearch?: string;
+      statusFilter?: string;
+      onClearFilters?: () => void;
+    }) {
+      return (
+        <div
+          data-testid="display-products-mock"
+          data-search={selectedSearch}
+          data-status-filter={statusFilter}
+        >
+          {onClearFilters && (
+            <button type="button" onClick={onClearFilters}>
+              Trigger clear
+            </button>
+          )}
+        </div>
+      );
     }
 );
 jest.mock(
@@ -51,6 +71,7 @@ jest.mock("@braintree/sanitize-url", () => ({
 }));
 jest.mock("@heroicons/react/24/outline", () => ({
   Bars3Icon: () => <div data-testid="bars3-icon-mock">Open Menu</div>,
+  MagnifyingGlassIcon: () => <div data-testid="search-icon-mock" />,
 }));
 
 import MyListingsPage from "../my-listings";
@@ -351,6 +372,37 @@ describe("MyListingsPage", () => {
       expect(
         screen.queryByText("Listings", { selector: ".absolute button" })
       ).toBeNull();
+    });
+
+    test("wires search input, status chips, and clear callback to DisplayProducts", () => {
+      expect(
+        screen.getByRole("button", { name: "All (0)" })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Active (0)" })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Sold (0)" })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Hidden (0)" })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Outdated (0)" })
+      ).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("Search my listings"), {
+        target: { value: "miner" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Sold (0)" }));
+
+      const mockDisplay = screen.getByTestId("display-products-mock");
+      expect(mockDisplay).toHaveAttribute("data-search", "miner");
+      expect(mockDisplay).toHaveAttribute("data-status-filter", "sold");
+
+      fireEvent.click(screen.getByRole("button", { name: "Trigger clear" }));
+      expect(mockDisplay).toHaveAttribute("data-search", "");
+      expect(mockDisplay).toHaveAttribute("data-status-filter", "all");
     });
   });
 });

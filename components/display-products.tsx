@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext, useMemo } from "react";
+import { useState, useEffect, useContext, useMemo, useRef } from "react";
 import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { NostrEvent } from "../utils/types/types";
 import {
@@ -28,8 +28,12 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { getListingSlug } from "@/utils/url-slugs";
 import {
+  countMyListingsByStatus,
   getNip19SearchType,
   isProductDiscoverable,
+  MyListingStatusCounts,
+  MyListingStatusFilter,
+  productMatchesStatusFilter,
   productSatisfiesAllFilters,
 } from "@/utils/parsers/product-filter-helpers";
 import { fetchNip50ProductSearch } from "@/utils/nostr/fetch-service";
@@ -55,20 +59,26 @@ const DisplayProducts = ({
   selectedCategories,
   selectedLocation,
   selectedSearch,
+  statusFilter,
   wotFilter,
   isMyListings,
   setCategories,
   onFilteredProductsChange,
+  onMyListingsCountsChange,
+  onClearFilters,
   searchBarRef,
 }: {
   focusedPubkey?: string;
   selectedCategories: Set<string>;
   selectedLocation: string;
   selectedSearch: string;
+  statusFilter?: MyListingStatusFilter;
   wotFilter?: boolean;
   isMyListings?: boolean;
   setCategories?: (categories: string[]) => void;
   onFilteredProductsChange?: (products: ProductData[]) => void;
+  onMyListingsCountsChange?: (counts: MyListingStatusCounts) => void;
+  onClearFilters?: () => void;
   searchBarRef?: React.RefObject<HTMLDivElement | null>;
 }) => {
   const [productEvents, setProductEvents] = useState<ProductData[]>([]);
@@ -103,6 +113,9 @@ const DisplayProducts = ({
   const [filteredFrom, setFilteredFrom] = useState<ProductData[] | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   const [isInitialized, setIsInitialized] = useState(false);
+  const prevStatusFilterRef = useRef<MyListingStatusFilter | undefined>(
+    statusFilter
+  );
 
   const router = useRouter();
 
@@ -282,7 +295,7 @@ const DisplayProducts = ({
   useEffect(() => {
     if (!productEvents || !isInitialized) return;
 
-    const filtered = productEvents.filter((product) => {
+    const baseFiltered = productEvents.filter((product) => {
       if (!isMyListings && !isProductDiscoverable(product)) return false;
       if (focusedPubkey && product.pubkey !== focusedPubkey) return false;
       if (
@@ -306,6 +319,17 @@ const DisplayProducts = ({
       return true;
     });
 
+    if (isMyListings) {
+      onMyListingsCountsChange?.(countMyListingsByStatus(baseFiltered));
+    }
+
+    const filtered =
+      isMyListings && statusFilter && statusFilter !== "all"
+        ? baseFiltered.filter((product) =>
+            productMatchesStatusFilter(product, statusFilter)
+          )
+        : baseFiltered;
+
     setFilteredProducts(filtered);
     setFilteredFrom(productEvents);
     const newTotalPages = Math.max(
@@ -321,8 +345,13 @@ const DisplayProducts = ({
     const currentFiltersRef = storage.getSessionItem(
       STORAGE_KEYS.LAST_FILTERS_REF
     );
+    const statusFilterChanged = prevStatusFilterRef.current !== statusFilter;
+    prevStatusFilterRef.current = statusFilter;
 
-    if (currentFiltersRef && currentFiltersRef !== prevFiltersRef) {
+    if (
+      (currentFiltersRef && currentFiltersRef !== prevFiltersRef) ||
+      statusFilterChanged
+    ) {
       // Filters changed, reset to page 1
       setCurrentPage(1);
       if (typeof window !== "undefined") {
@@ -347,6 +376,7 @@ const DisplayProducts = ({
     selectedSearch,
     selectedLocation,
     selectedCategories,
+    statusFilter,
     focusedPubkey,
     isMyListings,
     isInitialized,
@@ -570,6 +600,29 @@ const DisplayProducts = ({
                 <p className="text-light-text dark:text-dark-text mt-4 text-lg">
                   Try changing your search or clearing some filters.
                 </p>
+              </div>
+            </div>
+          )}
+        {isMyListings &&
+          !isLoadingProducts &&
+          filteredProducts.length === 0 &&
+          productEvents.some((product) => product.pubkey === userPubkey) && (
+            <div className="mt-20 flex flex-grow items-center justify-center py-10">
+              <div className="bg-light-fg dark:bg-dark-fg w-full max-w-lg rounded-lg p-8 text-center shadow-lg">
+                <p className="text-light-text dark:text-dark-text text-3xl font-semibold">
+                  No listings match your filter.
+                </p>
+                <p className="text-light-text dark:text-dark-text mt-4 text-lg">
+                  Try adjusting your search or status filter.
+                </p>
+                {onClearFilters && (
+                  <Button
+                    className={`${SHOPSTRBUTTONCLASSNAMES} mt-6`}
+                    onClick={onClearFilters}
+                  >
+                    Clear filters
+                  </Button>
+                )}
               </div>
             </div>
           )}
