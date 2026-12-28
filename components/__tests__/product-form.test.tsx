@@ -66,7 +66,7 @@ jest.mock("@heroui/react", () => {
     }) => (
       <input
         aria-label={label}
-        defaultValue={[...(selectedKeys ?? defaultSelectedKeys ?? [])].join()}
+        value={[...(selectedKeys ?? defaultSelectedKeys ?? [])].join()}
         onChange={onChange}
       />
     ),
@@ -108,8 +108,8 @@ jest.mock("react-responsive-carousel", () => ({
 jest.mock(
   "../utility-components/dropdowns/location-dropdown",
   () =>
-    ({ onChange }: ComponentProps<"input">) => (
-      <input aria-label="Location" onChange={onChange} />
+    ({ onChange, value }: ComponentProps<"input">) => (
+      <input aria-label="Location" value={value ?? ""} onChange={onChange} />
     )
 );
 jest.mock(
@@ -269,6 +269,40 @@ it("turns off flash sale broadcasting when the seller hides a listing", async ()
 
   await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
   expect(finalizeAndSendNostrEvent).not.toHaveBeenCalled();
+});
+
+it("gives separate listings with the same name different addresses", async () => {
+  jest.mocked(PostListing).mockResolvedValue(previousEvent);
+  renderWithCheckoutContext(
+    <ProductForm showModal handleModalToggle={jest.fn()} />,
+    { signer: { pubkey: previousEvent.pubkey } }
+  );
+  for (const description of ["Blue ceramic mug", "Green ceramic mug"]) {
+    fireEvent.click(screen.getAllByRole("button", { name: "Upload" })[0]!);
+    for (const [field, value] of Object.entries({
+      "Product name": "Mug",
+      Description: description,
+      Price: "500",
+      Location: "USA",
+      Category: "Art",
+    })) {
+      fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "List Product" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Product name")).toHaveValue("")
+    );
+  }
+
+  const addresses = jest.mocked(PostListing).mock.calls.map(([tags]) => {
+    const d = tags.find(([key]) => key === "d")?.[1];
+    expect(d).toBeTruthy();
+    expect(tags.find(([key]) => key === "client")?.[2]).toBe(
+      `31990:${previousEvent.pubkey}:${d}`
+    );
+    return d;
+  });
+  expect(new Set(addresses).size).toBe(2);
 });
 
 it("publishes an edit at the same address and only removes the old card locally", async () => {
