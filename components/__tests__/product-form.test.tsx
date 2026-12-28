@@ -443,9 +443,7 @@ it("creates a new listing with untouched Size Quantities and priced Volumes and 
     }
   );
 
-  fireEvent.click(
-    screen.getAllByRole("button", { name: "Mock Upload Image" })[0]!
-  );
+  fireEvent.click(screen.getAllByRole("button", { name: "Upload" })[0]!);
   fireEvent.change(screen.getByRole("textbox", { name: "Product name" }), {
     target: { value: "Cotton T-Shirt" },
   });

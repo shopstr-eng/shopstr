@@ -252,45 +252,10 @@ export default function ProductForm({
 
     setPublishError(null);
     setIsPostingOrUpdatingProduct(true);
-    const hashHex = CryptoJS.SHA256(data["Product Name"] as string).toString(
-      CryptoJS.enc.Hex
-    );
-
-    const tags: ProductFormValues = [
-      ["d", oldValues?.d || hashHex],
-      ["alt", ("Product listing: " + data["Product Name"]) as string],
-      [
-        "client",
-        "Shopstr",
-        "31990:" + pubkey + ":" + (oldValues?.d || hashHex),
-        relayHint,
-      ],
-      ["title", data["Product Name"] as string],
-      ["summary", data["Description"] as string],
-      ["price", data["Price"] as string, data["Currency"] as string],
-      ["location", data["Location"] as string],
-      [
-        "shipping",
-        data["Shipping Option"] as string,
-        data["Shipping Cost"] ? (data["Shipping Cost"] as string) : "0",
-        data["Currency"] as string,
-      ],
-    ];
-
-    if (isHidden) {
-      tags.push(["visibility", "hidden"]);
-    } else if (oldValues?.visibility === "pre-order") {
-      tags.push(["visibility", "pre-order"]);
-    }
-
-    images.forEach((image) => {
-      tags.push(["image", image]);
-    });
-
-    // An edited listing already has "shopstr" among its categories.
-    new Set([...(data["Category"] as string).split(","), "shopstr"]).forEach(
-      (category) => tags.push(["t", category])
-    );
+    try {
+      const hashHex = CryptoJS.SHA256(data["Product Name"] as string).toString(
+        CryptoJS.enc.Hex
+      );
 
       const tags: ProductFormValues = [
         ["d", oldValues?.d || hashHex],
@@ -323,10 +288,10 @@ export default function ProductForm({
         tags.push(["image", image]);
       });
 
-      (data["Category"] as string).split(",").forEach((category) => {
-        tags.push(["t", category]);
-      });
-      tags.push(["t", "shopstr"]);
+      // An edited listing already has "shopstr" among its categories.
+      new Set([...(data["Category"] as string).split(","), "shopstr"]).forEach(
+        (category) => tags.push(["t", category])
+      );
 
       if (quantity !== undefined) {
         tags.push(["quantity", String(quantity)]);
@@ -387,56 +352,11 @@ export default function ProductForm({
         tags.push(["restrictions", data["Restrictions"] as string]);
       }
 
-    const isListingRevision =
-      oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
-    // Other clients and the MCP server write tags the form does not know, such
-    // as a content warning. The new event replaces the old one, so keep them.
-    if (isListingRevision && oldValues.rawEvent) {
-      const replaced = new Set([
-        ...tags.map(([name]) => name),
-        ...OPTIONAL_FORM_TAGS,
-      ]);
-      // These repeat a form field, so they are out of date once it changes.
-      const oldExpiration = oldValues.expiration
-        ? formatUnixTimestampAsDateTimeLocalValue(oldValues.expiration)
-        : "";
-      if (quantity !== oldValues.quantity) replaced.add("stock");
-      if (data["Location"] !== oldValues.location) replaced.add("g");
-      if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
-      tags.push(
-        ...(oldValues.rawEvent.tags as ProductFormValues).filter(
-          ([name]) => !replaced.has(name)
-        )
-      );
-    }
-
-    const newListing = await PostListing(
-      tags,
-      signer!,
-      isLoggedIn!,
-      nostr!,
-      isListingRevision ? oldValues.createdAt : undefined
-    );
-
-    //Handle Flash Sale (Zapsnag) Publication
-    if (publishFlashSale) {
-      try {
-        const finalContent = `${data["Description"]}\n\nPrice: ${
-          data["Price"]
-        } ${data["Currency"]}\n\n#zapsnag\n${images[0] || ""}`;
-        const flashSaleEvent = {
-          kind: 1,
-          created_at: Math.floor(Date.now() / 1000),
-          tags: [
-            ["t", "zapsnag"],
-            ["t", "shopstr-zapsnag"],
-            ["d", "zapsnag"],
-          ],
-          content: finalContent,
-        };
-
-        if (quantity !== undefined) {
-          flashSaleEvent.tags.push(["quantity", String(quantity)]);
+      if (data["Expiration"]) {
+        const dateObj = new Date(data["Expiration"] as string);
+        if (!isNaN(dateObj.getTime())) {
+          const unixTime = Math.floor(dateObj.getTime() / 1000);
+          tags.push(["valid_until", unixTime.toString()]);
         }
       }
 
@@ -456,6 +376,27 @@ export default function ProductForm({
 
       const isListingRevision =
         oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
+      // Other clients and the MCP server write tags the form does not know, such
+      // as a content warning. The new event replaces the old one, so keep them.
+      if (isListingRevision && oldValues.rawEvent) {
+        const replaced = new Set([
+          ...tags.map(([name]) => name),
+          ...OPTIONAL_FORM_TAGS,
+        ]);
+        // These repeat a form field, so they are out of date once it changes.
+        const oldExpiration = oldValues.expiration
+          ? formatUnixTimestampAsDateTimeLocalValue(oldValues.expiration)
+          : "";
+        if (quantity !== oldValues.quantity) replaced.add("stock");
+        if (data["Location"] !== oldValues.location) replaced.add("g");
+        if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
+        tags.push(
+          ...(oldValues.rawEvent.tags as ProductFormValues).filter(
+            ([name]) => !replaced.has(name)
+          )
+        );
+      }
+
       const newListing = await PostListing(
         tags,
         signer!,
