@@ -1,12 +1,42 @@
+import currencySelection from "@/public/currencySelection.json";
 import { NostrEvent } from "@/utils/types/types";
 import { ProductData } from "./product-parser-functions";
 import { normalizeProductImageUrl } from "@/utils/images";
+
+const SUPPORTED_CURRENCIES = new Set(Object.keys(currencySelection));
+const FREEFORM_CASE_INSENSITIVE_CURRENCIES = new Set(["USD", "EUR"]);
+
+const parseZapsnagCurrency = (
+  rawCurrency: string | undefined,
+  fromPriceLine: boolean
+): string | null => {
+  if (!rawCurrency) return null;
+  const lower = rawCurrency.toLowerCase();
+  if (
+    lower === "sat" ||
+    lower === "sats" ||
+    lower === "satoshi" ||
+    lower === "satoshis"
+  ) {
+    return "sats";
+  }
+  const upper = rawCurrency.toUpperCase();
+  if (!SUPPORTED_CURRENCIES.has(upper)) return null;
+  if (
+    fromPriceLine ||
+    rawCurrency === upper ||
+    FREEFORM_CASE_INSENSITIVE_CURRENCIES.has(upper)
+  ) {
+    return upper;
+  }
+  return null;
+};
 
 export const parseZapsnagNote = (event: NostrEvent): ProductData => {
   const content = event.content;
 
   const priceRegex =
-    /(?:price|cost|⚡)\s*[:=-]?\s*(\d+[\d,]*)\s*(sats?|satoshis?|usd|eur)?/i;
+    /((?:price|cost|⚡)\s*[:=-]?\s*(\d[\d,]*(?:\.\d+)?))(?:\s*([a-zA-Z]{2,8})\b(?![:/]))?/i;
   // The listing form writes its price line last, right before the hashtag. The
   // description can mention other prices, even a whole earlier flash sale.
   const priceLines = [...content.matchAll(/^Price: .*(?=\n\n#zapsnag$)/gm)];
@@ -15,13 +45,16 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
 
   let price = 0;
   let currency = "sats";
+  let matchedCurrency: string | null = null;
 
-  if (match && match[1]) {
-    price = parseInt(match[1].replace(/,/g, ""));
-    if (match[2]) {
-      const curr = match[2].toLowerCase();
-      if (curr.includes("usd")) currency = "USD";
-      else if (curr.includes("eur")) currency = "EUR";
+  if (match && match[2]) {
+    const parsedPrice = Number.parseFloat(match[2].replace(/,/g, ""));
+    if (Number.isFinite(parsedPrice)) {
+      price = parsedPrice;
+    }
+    matchedCurrency = parseZapsnagCurrency(match[3], Boolean(priceLine));
+    if (matchedCurrency) {
+      currency = matchedCurrency;
     }
   }
 
@@ -33,10 +66,22 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
     image = `https://robohash.org/${event.id}`;
   }
 
-  const withoutPrice = priceLine
-    ? content.slice(0, priceLine.index) +
-      content.slice(priceLine.index + priceLine[0].length)
-    : content.replace(priceRegex, "");
+  let withoutPrice = content;
+  if (priceLine) {
+    withoutPrice =
+      content.slice(0, priceLine.index) +
+      content.slice(priceLine.index + priceLine[0].length);
+  } else if (match && match.index !== undefined) {
+    let stripLen = matchedCurrency ? match[0].length : match[1]!.length;
+    if (
+      content[match.index - 1] === " " &&
+      content[match.index + stripLen] === " "
+    ) {
+      stripLen += 1;
+    }
+    withoutPrice =
+      content.slice(0, match.index) + content.slice(match.index + stripLen);
+  }
 
   const cleanContent = withoutPrice
     .replace(/#zapsnag/gi, "")
