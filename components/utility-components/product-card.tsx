@@ -365,7 +365,10 @@ export default function ProductCard({
               ) : (
                 <div className="flex items-center justify-center rounded-md bg-black/10 px-2 py-1 dark:bg-white/10">
                   <span className="text-shopstr-purple dark:text-shopstr-yellow text-sm font-bold">
-                    ⚡ {productData.price} {productData.currency}
+                    ⚡{" "}
+                    {productData.price === undefined
+                      ? "No price"
+                      : `${productData.price} ${productData.currency}`}
                   </span>
                 </div>
               )}

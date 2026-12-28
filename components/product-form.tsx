@@ -133,8 +133,9 @@ export default function ProductForm({
       ? {
           "Product Name": oldValues.title,
           Description: oldValues.summary,
-          Price: String(oldValues.price),
-          Currency: oldValues.currency,
+          // Listings from other clients may have no valid price or currency.
+          Price: String(oldValues.price ?? ""),
+          Currency: oldValues.currency || "SAT",
           Location: oldValues.location,
           "Shipping Option": oldValues.shippingType,
           "Shipping Cost": oldValues.shippingCost,
