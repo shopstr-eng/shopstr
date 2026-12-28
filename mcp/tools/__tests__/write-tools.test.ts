@@ -1255,10 +1255,13 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       ],
     };
 
-    async function publishedUpdate(args: Record<string, unknown>) {
+    async function publishedUpdate(
+      args: Record<string, unknown>,
+      tags = listing.tags
+    ) {
       jest
         .mocked(fetchProductByDTagAndPubkey)
-        .mockResolvedValueOnce(listing as any);
+        .mockResolvedValueOnce({ ...listing, tags } as any);
       await getCallback()({ dTag: "milk", ...args });
       return jest.mocked(signAndPublishEvent).mock.calls[0]![1] as any;
     }
@@ -1279,6 +1282,40 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(
         (template.tags as string[][]).filter((t) => t[0] === "price")
       ).toHaveLength(1);
+    });
+
+    it("uses the listing currency when adding shipping for the first time", async () => {
+      const template = await publishedUpdate(
+        { shippingOption: "Added Cost", shippingCost: "5" },
+        listing.tags.filter(([name]) => name !== "shipping")
+      );
+
+      expect(parseProductEvent(template).pricing).toMatchObject({
+        shippingType: "Added Cost",
+        shippingCost: 5,
+        totalEstimate: 17,
+      });
+      expect(template.tags).toContainEqual([
+        "shipping",
+        "Added Cost",
+        "5",
+        "USD",
+      ]);
+    });
+
+    it("keeps an existing shipping currency when only the fee changes", async () => {
+      const template = await publishedUpdate({ shippingCost: "6" }, [
+        ["d", "milk"],
+        ["price", "12", "USD"],
+        ["shipping", "Added Cost", "5", "CAD"],
+      ]);
+
+      expect(template.tags).toContainEqual([
+        "shipping",
+        "Added Cost",
+        "6",
+        "CAD",
+      ]);
     });
 
     it("replaces a list field, including with an empty list", async () => {
