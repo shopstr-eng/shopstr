@@ -187,4 +187,29 @@ describe("parseCommunityEvent", () => {
 
     expect(parseCommunityEvent(malformedEvent)).toBeNull();
   });
+
+  it("ignores p tags that explicitly carry a non-moderator role", () => {
+    const event: NostrEvent = {
+      ...baseEvent,
+      tags: [
+        ["d", "role-filter-community"],
+        ["p", "mod-explicit", "", "moderator"],
+        ["p", "mod-uppercase", "wss://relay.one", "MODERATOR"],
+        ["p", "mod-legacy"],
+        ["p", "mod-empty-role", "wss://relay.one", ""],
+        ["p", "regular-member", "", "member"],
+        ["p", "guest-author", "wss://relay.one", "author"],
+      ],
+    };
+
+    const result = parseCommunityEvent(event);
+    expect(result).not.toBeNull();
+    expect(result?.moderators).toEqual([
+      "creator-pubkey",
+      "mod-explicit",
+      "mod-uppercase",
+      "mod-legacy",
+      "mod-empty-role",
+    ]);
+  });
 });
