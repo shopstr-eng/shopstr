@@ -409,76 +409,6 @@ const PayButton = () => {
               )}
             </ModalBody>
 
-            {paymentFailed ? (
-              <>
-                <Modal
-                  backdrop="blur"
-                  isOpen={paymentFailed}
-                  onClose={() => setPaymentFailed(false)}
-                  // className="bg-light-fg dark:bg-dark-fg text-black dark:text-white"
-                  classNames={{
-                    body: "py-6 ",
-                    backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
-                    header: "border-b-[1px] border-[#292f46]",
-                    footer: "border-t-[1px] border-[#292f46]",
-                    closeButton: "hover:bg-black/5 active:bg-white/10",
-                  }}
-                  isDismissable={true}
-                  scrollBehavior={"normal"}
-                  placement={"center"}
-                  size="2xl"
-                >
-                  <ModalContent>
-                    <ModalHeader className="text-light-text dark:text-dark-text flex items-center justify-center">
-                      <XCircleIcon className="h-6 w-6 text-red-500" />
-                      <div className="ml-2">Payment failed!</div>
-                    </ModalHeader>
-                    <ModalBody className="text-light-text dark:text-dark-text flex flex-col overflow-hidden">
-                      <div className="flex items-center justify-center">
-                        No routes could be found, or you don&apos;t have enough
-                        funds. Please try again with a new invoice, or change
-                        your mint in settings.
-                      </div>
-                    </ModalBody>
-                  </ModalContent>
-                </Modal>
-              </>
-            ) : null}
-
-            {isPaid ? (
-              <>
-                <Modal
-                  backdrop="blur"
-                  isOpen={isPaid}
-                  onClose={() => setIsPaid(false)}
-                  // className="bg-light-fg dark:bg-dark-fg text-black dark:text-white"
-                  classNames={{
-                    body: "py-6 ",
-                    backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
-                    header: "border-b-[1px] border-[#292f46]",
-                    footer: "border-t-[1px] border-[#292f46]",
-                    closeButton: "hover:bg-black/5 active:bg-white/10",
-                  }}
-                  isDismissable={true}
-                  scrollBehavior={"normal"}
-                  placement={"center"}
-                  size="2xl"
-                >
-                  <ModalContent>
-                    <ModalHeader className="text-light-text dark:text-dark-text flex items-center justify-center">
-                      <CheckCircleIcon className="h-6 w-6 text-green-500" />
-                      <div className="ml-2">Invoice successfully paid!</div>
-                    </ModalHeader>
-                    <ModalBody className="text-light-text dark:text-dark-text flex flex-col overflow-hidden">
-                      <div className="flex items-center justify-center">
-                        Check your external Lightning wallet for your sats.
-                      </div>
-                    </ModalBody>
-                  </ModalContent>
-                </Modal>
-              </>
-            ) : null}
-
             <ModalFooter>
               <Button
                 color="danger"
@@ -505,6 +435,76 @@ const PayButton = () => {
           </form>
         </ModalContent>
       </Modal>
+
+      {paymentFailed ? (
+        <>
+          <Modal
+            backdrop="blur"
+            isOpen={paymentFailed}
+            onClose={() => setPaymentFailed(false)}
+            // className="bg-light-fg dark:bg-dark-fg text-black dark:text-white"
+            classNames={{
+              body: "py-6 ",
+              backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
+              header: "border-b-[1px] border-[#292f46]",
+              footer: "border-t-[1px] border-[#292f46]",
+              closeButton: "hover:bg-black/5 active:bg-white/10",
+            }}
+            isDismissable={true}
+            scrollBehavior={"normal"}
+            placement={"center"}
+            size="2xl"
+          >
+            <ModalContent>
+              <ModalHeader className="text-light-text dark:text-dark-text flex items-center justify-center">
+                <XCircleIcon className="h-6 w-6 text-red-500" />
+                <div className="ml-2">Payment failed!</div>
+              </ModalHeader>
+              <ModalBody className="text-light-text dark:text-dark-text flex flex-col overflow-hidden">
+                <div className="flex items-center justify-center">
+                  No routes could be found, or you don&apos;t have enough funds.
+                  Please try again with a new invoice, or change your mint in
+                  settings.
+                </div>
+              </ModalBody>
+            </ModalContent>
+          </Modal>
+        </>
+      ) : null}
+
+      {isPaid ? (
+        <>
+          <Modal
+            backdrop="blur"
+            isOpen={isPaid}
+            onClose={() => setIsPaid(false)}
+            // className="bg-light-fg dark:bg-dark-fg text-black dark:text-white"
+            classNames={{
+              body: "py-6 ",
+              backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
+              header: "border-b-[1px] border-[#292f46]",
+              footer: "border-t-[1px] border-[#292f46]",
+              closeButton: "hover:bg-black/5 active:bg-white/10",
+            }}
+            isDismissable={true}
+            scrollBehavior={"normal"}
+            placement={"center"}
+            size="2xl"
+          >
+            <ModalContent>
+              <ModalHeader className="text-light-text dark:text-dark-text flex items-center justify-center">
+                <CheckCircleIcon className="h-6 w-6 text-green-500" />
+                <div className="ml-2">Invoice successfully paid!</div>
+              </ModalHeader>
+              <ModalBody className="text-light-text dark:text-dark-text flex flex-col overflow-hidden">
+                <div className="flex items-center justify-center">
+                  Check your external Lightning wallet for your sats.
+                </div>
+              </ModalBody>
+            </ModalContent>
+          </Modal>
+        </>
+      ) : null}
     </div>
   );
 };

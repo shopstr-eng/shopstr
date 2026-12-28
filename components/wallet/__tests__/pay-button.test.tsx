@@ -830,6 +830,103 @@ describe("PayButton Component", () => {
       const loadingElement = screen.getByLabelText("Loading");
       expect(loadingElement).toBeInTheDocument();
     });
+
+    // Let the payment finish, or it writes to the next test's localStorage.
+    expect(
+      await screen.findByText("Invoice successfully paid!")
+    ).toBeInTheDocument();
+  });
+
+  test("shows the success message once the payment closes the Pay modal", async () => {
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(98),
+      fee_reserve: cashuAmount(2),
+      quote: "success-message-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({
+      keep: [],
+      send: [{ id: "00d0a1b24d1c1a53", amount: 100, secret: "send_secret" }],
+    });
+    mockMeltProofs.mockResolvedValue({ quote: { state: "PAID" }, change: [] });
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
+    fireEvent.change(await screen.findByLabelText("Lightning invoice"), {
+      target: { value: "lnbc100n..." },
+    });
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Pay" })
+    );
+
+    const successModal = await screen.findByRole("dialog", {
+      name: /invoice successfully paid/i,
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Pay Lightning Invoice")
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(within(successModal).getByLabelText("Close"));
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Invoice successfully paid!")
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
+    expect(
+      await screen.findByText("Pay Lightning Invoice")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Invoice successfully paid!")
+    ).not.toBeInTheDocument();
+  });
+
+  test("shows the failure message when the Pay modal was closed during the payment", async () => {
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(98),
+      fee_reserve: cashuAmount(2),
+      quote: "failure-message-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({
+      keep: [],
+      send: [{ id: "00d0a1b24d1c1a53", amount: 100, secret: "send_secret" }],
+    });
+    let failMelt: (error: Error) => void = () => {};
+    mockMeltProofs.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          failMelt = reject;
+        })
+    );
+    mockCheckMeltQuote.mockResolvedValue({ state: "UNPAID", change: [] });
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
+    fireEvent.change(await screen.findByLabelText("Lightning invoice"), {
+      target: { value: "lnbc100n..." },
+    });
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Pay" })
+    );
+    await waitFor(() => {
+      expect(mockMeltProofs).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Pay Lightning Invoice")
+      ).not.toBeInTheDocument();
+    });
+    await act(async () => {
+      failMelt(new Error("Payment failed"));
+    });
+
+    expect(await screen.findByText("Payment failed!")).toBeInTheDocument();
   });
 
   test("preserves concurrent same-mint proofs and history added while melt is in flight", async () => {
