@@ -126,10 +126,14 @@ const normalizeCategories = (categories: string[] | undefined) =>
       .filter(Boolean)
   );
 
+const hasAddressableDTag = (product: Pick<ProductData, "d">): boolean =>
+  Boolean(product.d) && product.d !== "zapsnag";
+
 const isSameListing = (a: ProductData, b: ProductData): boolean => {
   if (a.id === b.id) return true;
   // Older revisions of the same addressable listing share pubkey + d tag.
-  return Boolean(a.d) && a.d === b.d && a.pubkey === b.pubkey;
+  // Flash sale notes all reuse "zapsnag" as d, so they are distinct by id.
+  return hasAddressableDTag(a) && a.d === b.d && a.pubkey === b.pubkey;
 };
 
 /**
@@ -182,7 +186,7 @@ export const getRelatedProducts = (
   for (const candidate of candidates) {
     if (isSameListing(candidate, current)) continue;
 
-    const key = candidate.d
+    const key = hasAddressableDTag(candidate)
       ? `${candidate.pubkey}:${candidate.d}`
       : candidate.id;
     const existing = newestByKey.get(key);

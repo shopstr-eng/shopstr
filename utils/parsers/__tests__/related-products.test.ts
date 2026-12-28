@@ -181,4 +181,41 @@ describe("getRelatedProducts", () => {
       getRelatedProducts(current, candidates, { limit: 0, nowSeconds: NOW })
     ).toEqual([]);
   });
+
+  it("keeps a seller's other flash sales instead of treating them as revisions", () => {
+    const firstFlashSale = makeProduct({
+      id: "zap-1",
+      pubkey: "seller-a",
+      d: "zapsnag",
+      title: "SeedKeeper Sticker Pack",
+      categories: ["zapsnag"],
+      createdAt: 10,
+    });
+    const secondFlashSale = makeProduct({
+      id: "zap-2",
+      pubkey: "seller-a",
+      d: "zapsnag",
+      title: "SeedKeeper Steel Case",
+      categories: ["zapsnag"],
+      createdAt: 20,
+    });
+
+    // Viewing one flash sale should still recommend the seller's other flash sales.
+    expect(
+      ids(
+        getRelatedProducts(firstFlashSale, [firstFlashSale, secondFlashSale], {
+          nowSeconds: NOW,
+        })
+      )
+    ).toEqual(["zap-2"]);
+
+    // Viewing a regular listing should keep both flash sales as separate candidates.
+    expect(
+      ids(
+        getRelatedProducts(current, [firstFlashSale, secondFlashSale], {
+          nowSeconds: NOW,
+        })
+      )
+    ).toEqual(["zap-2", "zap-1"]);
+  });
 });
