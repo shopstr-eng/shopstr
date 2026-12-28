@@ -1599,6 +1599,7 @@ describe("OrdersDashboard shipping updates", () => {
         ...messages,
       ]);
       expect(await screen.findByText("shipped")).toBeInTheDocument();
+      expect(screen.getByText("UPS: 1Z999AA1")).toBeInTheDocument();
       expect(await findByTracking("1Z999AA1")).toBe(true);
       reloaded.unmount();
     }
@@ -1618,6 +1619,7 @@ describe("OrdersDashboard shipping updates", () => {
       renderDashboard(ALICE, [paidOrder(), ...shipments]);
 
       await screen.findByText("shipped");
+      expect(screen.getByText("UPS: NEW-0002")).toBeInTheDocument();
       expect(await findByTracking("NEW-0002")).toBe(true);
       for (const { tags } of shipments) {
         const tracking = tags.find(([key]) => key === "tracking")![1]!;

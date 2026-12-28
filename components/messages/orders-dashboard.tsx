@@ -2060,6 +2060,13 @@ const OrdersDashboard = ({
                             >
                               {order.status}
                             </span>
+                            {/* Escrow orders show it in HodlOrderActions. */}
+                            {order.tracking && !order.hodlPaymentHash && (
+                              <span className="text-light-text dark:text-dark-text text-xs">
+                                {order.carrier ? `${order.carrier}: ` : ""}
+                                {order.tracking}
+                              </span>
+                            )}
                             {order.isSale &&
                               (order.hodlPaymentHash
                                 ? order.status === "confirmed"
