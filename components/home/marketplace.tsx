@@ -130,6 +130,21 @@ function MarketplacePage({
 
   const [wotFilter, setWotFilter] = useState(false);
 
+  const hasActiveFilters = Boolean(
+    selectedSearch.trim() ||
+    selectedCategories.size > 0 ||
+    selectedLocation !== "" ||
+    wotFilter
+  );
+
+  const handleClearFilters = () => {
+    setSelectedSearch("");
+    setSelectedCategories(new Set<string>([]));
+    setCategorySearch("");
+    setSelectedLocation("");
+    setWotFilter(false);
+  };
+
   const [filteredProducts, setFilteredProducts] = useState<ProductData[]>([]);
   const [showRawEventModal, setShowRawEventModal] = useState(false);
   const [showEventIdModal, setShowEventIdModal] = useState(false);
