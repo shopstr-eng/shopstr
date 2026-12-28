@@ -77,6 +77,7 @@ jest.mock("@heroui/react", () => ({
 jest.mock("nostr-tools", () => ({
   nip19: {
     decode: jest.fn((key) => ({ data: `${key}-decoded` })),
+    npubEncode: jest.fn((pubkey) => `npub1${pubkey}`),
   },
 }));
 
@@ -335,5 +336,73 @@ describe("Messages Component", () => {
     await waitFor(() => {
       expect(screen.getByTestId("failure-modal")).toBeInTheDocument();
     });
+  });
+
+  it("filters conversations by search query and All/Unread chips with clear state", async () => {
+    mockChatsContextValue.isLoading = false;
+    mockChatsContextValue.chatsMap = new Map([
+      [
+        mockChatPubkey1,
+        [
+          {
+            id: "msg-unread",
+            kind: 14,
+            content: "Is this hardware wallet still available?",
+            pubkey: mockChatPubkey1,
+            created_at: 1005,
+            tags: [["subject", "listing-inquiry"]],
+            read: false,
+          },
+        ],
+      ],
+      [
+        mockChatPubkey2,
+        [
+          {
+            id: "msg-read",
+            kind: 14,
+            content: "Package arrived safely",
+            pubkey: mockChatPubkey2,
+            created_at: 1000,
+            tags: [["subject", "listing-inquiry"]],
+            read: true,
+          },
+        ],
+      ],
+    ]);
+
+    renderComponent();
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "All (2)" })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Unread (1)" })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Unread (1)" }));
+    expect(
+      screen.getByTestId(`chat-button-${mockChatPubkey1}`)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`chat-button-${mockChatPubkey2}`)
+    ).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Search conversations"), {
+      target: { value: "does-not-exist" },
+    });
+    expect(
+      screen.getByText("No conversations match your filter.")
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(
+      screen.getByTestId(`chat-button-${mockChatPubkey1}`)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`chat-button-${mockChatPubkey2}`)
+    ).toBeInTheDocument();
   });
 });
