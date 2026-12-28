@@ -24,9 +24,10 @@ jest.mock("../chat-panel", () => {
   return function MockChatPanel({
     handleSendMessage,
     isSendingDMLoading,
+    currentChatPubkey,
   }: any) {
     return (
-      <div data-testid="chat-panel">
+      <div data-testid="chat-panel" data-chat={currentChatPubkey}>
         <button
           onClick={() => handleSendMessage("Test message")}
           disabled={isSendingDMLoading}
@@ -260,6 +261,63 @@ describe("Messages Component", () => {
         screen.getByTestId("chat-button-new_chat_npub-decrypted")
       ).toBeInTheDocument();
     });
+  });
+
+  it("stays in the chosen chat when a new message arrives", async () => {
+    mockRouter.query.pk = "new_chat_npub";
+    mockChatsContextValue.isLoading = false;
+    mockChatsContextValue.chatsMap = mockChatsMap;
+    const messagesPage = () => (
+      <SignerContext.Provider value={mockSignerContextValue}>
+        <ChatsContext.Provider value={mockChatsContextValue}>
+          <Messages isPayment={false} />
+        </ChatsContext.Provider>
+      </SignerContext.Provider>
+    );
+    const { rerender } = render(messagesPage());
+    await waitFor(() =>
+      expect(screen.getByTestId("chat-panel")).toHaveAttribute(
+        "data-chat",
+        "new_chat_npub-decrypted"
+      )
+    );
+
+    fireEvent.click(
+      await screen.findByTestId(`chat-button-${mockChatPubkey2}`)
+    );
+    mockChatsContextValue = {
+      ...mockChatsContextValue,
+      chatsMap: new Map([
+        ...mockChatsMap,
+        [
+          "chat_pubkey_3",
+          [
+            {
+              id: "msg4",
+              kind: 14,
+              content: "Is it available?",
+              pubkey: "chat_pubkey_3",
+              created_at: 1010,
+              tags: [["subject", "listing-inquiry"]],
+              read: false,
+            },
+          ],
+        ],
+      ]),
+    };
+    rerender(messagesPage());
+
+    expect(
+      await screen.findByTestId("chat-button-chat_pubkey_3")
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("chat-panel")).toHaveAttribute(
+      "data-chat",
+      mockChatPubkey2
+    );
+    // The linked chat has no messages yet, but stays in the list.
+    expect(
+      screen.getByTestId("chat-button-new_chat_npub-decrypted")
+    ).toBeInTheDocument();
   });
 
   it("should ignore malformed pubkeys from router query", async () => {

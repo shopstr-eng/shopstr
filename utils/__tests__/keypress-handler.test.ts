@@ -41,6 +41,25 @@ describe("useKeyPress Hook", () => {
     expect(result.current).toBe(false);
   });
 
+  it("ignores the key while the user is typing if asked to", () => {
+    const { result } = renderHook(() =>
+      useKeyPress("ArrowUp", { ignoreWhileTyping: true })
+    );
+    const input = document.body.appendChild(document.createElement("input"));
+
+    act(() => {
+      fireEvent.keyDown(input, { key: "ArrowUp" });
+    });
+    expect(result.current).toBe(false);
+
+    act(() => {
+      fireEvent.keyDown(document.body, { key: "ArrowUp" });
+    });
+    expect(result.current).toBe(true);
+
+    input.remove();
+  });
+
   it("should correctly add and remove event listeners", () => {
     const addEventSpy = jest.spyOn(window, "addEventListener");
     const removeEventSpy = jest.spyOn(window, "removeEventListener");

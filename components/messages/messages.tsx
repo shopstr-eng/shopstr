@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext } from "react";
+import { useState, useEffect, useContext, useRef } from "react";
 import { nip19 } from "nostr-tools";
 import { useRouter } from "next/router";
 import { Button, useDisclosure } from "@heroui/react";
@@ -28,8 +28,10 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
   const router = useRouter();
   const { isOpen, onOpen, onClose } = useDisclosure();
   const chatsContext = useContext(ChatsContext);
-  const arrowUpPressed = useKeyPress("ArrowUp");
-  const arrowDownPressed = useKeyPress("ArrowDown");
+  const arrowUpPressed = useKeyPress("ArrowUp", { ignoreWhileTyping: true });
+  const arrowDownPressed = useKeyPress("ArrowDown", {
+    ignoreWhileTyping: true,
+  });
   const escapePressed = useKeyPress("Escape");
 
   const [chatsMap, setChatsMap] = useState<Map<string, ChatObject>>(new Map()); // Map<chatPubkey, chat>
@@ -37,6 +39,7 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
     [string, ChatObject][]
   >([]); // [chatPubkey, chat]
   const [currentChatPubkey, setCurrentChatPubkey] = useState("");
+  const openedQueryPubkey = useRef<string | null>(null);
 
   const [isChatsLoading, setIsChatsLoading] = useState(true);
   const [isSendingDMLoading, setIsSendingDMLoading] = useState(false);
@@ -93,15 +96,20 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
                 decryptedChat: [],
               });
             }
-            enterChat(pubkey);
-            const productTitle = router.query.productTitle as
-              string | undefined;
-            const productUrl = router.query.productUrl as string | undefined;
-            if (productTitle) {
-              const draftText = productUrl
-                ? `Re: "${productTitle}" — ${productUrl}\n\n`
-                : `Re: "${productTitle}"\n\n`;
-              setInitialMessage(draftText);
+            // This also runs for every new message. Open the linked chat only
+            // once, so that it doesn't replace the chat the user is in now.
+            if (openedQueryPubkey.current !== pubkey) {
+              openedQueryPubkey.current = pubkey;
+              enterChat(pubkey);
+              const productTitle = router.query.productTitle as
+                string | undefined;
+              const productUrl = router.query.productUrl as string | undefined;
+              if (productTitle) {
+                const draftText = productUrl
+                  ? `Re: "${productTitle}" — ${productUrl}\n\n`
+                  : `Re: "${productTitle}"\n\n`;
+                setInitialMessage(draftText);
+              }
             }
           }
         }
