@@ -22,8 +22,8 @@ jest.mock("@/utils/url-slugs", () => ({
 jest.mock(
   "../../display-products",
   () =>
-    function MockDisplayProducts() {
-      return <div data-testid="mock-display-products" />;
+    function MockDisplayProducts({ sortBy }: { sortBy?: string }) {
+      return <div data-testid="mock-display-products" data-sort-by={sortBy} />;
     }
 );
 jest.mock(
@@ -197,6 +197,29 @@ describe("MarketplacePage Component", () => {
   it("renders shop-specific view when a shop is focused", () => {
     renderComponent({ focusedPubkey: "shop1" });
     expect(screen.getByTestId("mock-side-shop-nav")).toBeInTheDocument();
+  });
+
+  it("renders and applies the sort selector on shops with a banner", async () => {
+    renderComponent({ focusedPubkey: "shop1" });
+
+    const sortElements = screen.getAllByLabelText("Sort products");
+    expect(sortElements.length).toBeGreaterThan(0);
+    expect(screen.getByTestId("mock-display-products")).toHaveAttribute(
+      "data-sort-by",
+      "newest"
+    );
+
+    const trigger = sortElements.find((el) => el.tagName === "BUTTON");
+    expect(trigger).toBeDefined();
+    await userEvent.click(trigger!);
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Oldest" })
+    );
+
+    expect(screen.getByTestId("mock-display-products")).toHaveAttribute(
+      "data-sort-by",
+      "oldest"
+    );
   });
 
   it("calls setFocusedPubkey when npub appears in URL", () => {

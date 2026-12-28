@@ -509,5 +509,24 @@ describe("product-filter-helpers", () => {
         "a",
       ]);
     });
+
+    it("normalizes mixed currencies to satoshis before comparing prices", () => {
+      const mixedCurrencyItems: ProductData[] = [
+        { ...mockProduct, id: "usd", price: 50, currency: "USD" }, // 50,000 sats at 1000 sats/USD
+        { ...mockProduct, id: "sats", price: 1000, currency: "sats" }, // 1,000 sats
+        { ...mockProduct, id: "btc", price: 0.002, currency: "BTC" }, // 200,000 sats
+      ];
+
+      expect(
+        sortProducts(mixedCurrencyItems, "price-asc", { USD: 1000 }).map(
+          (i) => i.id
+        )
+      ).toEqual(["sats", "usd", "btc"]);
+      expect(
+        sortProducts(mixedCurrencyItems, "price-desc", { USD: 1000 }).map(
+          (i) => i.id
+        )
+      ).toEqual(["btc", "usd", "sats"]);
+    });
   });
 });

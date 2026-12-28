@@ -128,6 +128,26 @@ function MarketplacePage({
   const [selectedSearch, setSelectedSearch] = useState("");
   const [sortBy, setSortBy] = useState<ProductSortOption>("newest");
   const debouncedSearch = useDebounce(selectedSearch, 500);
+
+  const sortSelect = (
+    <Select
+      aria-label="Sort products"
+      className="text-light-text dark:text-dark-text w-full shrink-0 sm:w-[180px]"
+      selectedKeys={[sortBy]}
+      onChange={(event) => {
+        if (event.target.value) {
+          setSortBy(event.target.value as ProductSortOption);
+        }
+      }}
+    >
+      <SelectItem key="newest">Newest</SelectItem>
+      <SelectItem key="oldest">Oldest</SelectItem>
+      <SelectItem key="price-asc">Price: Low to High</SelectItem>
+      <SelectItem key="price-desc">Price: High to Low</SelectItem>
+      <SelectItem key="title-asc">Name: A–Z</SelectItem>
+    </Select>
+  );
+
   const { isOpen, onOpen, onClose } = useDisclosure();
 
   const [wotFilter, setWotFilter] = useState(false);
@@ -410,27 +430,30 @@ function MarketplacePage({
       <div className="bg-light-bg dark:bg-dark-bg flex max-w-[100%] flex-col px-3 pb-2">
         {shopBannerURL != "" && focusedPubkey != "" ? (
           <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div ref={searchBarRef} className="w-full sm:order-2 sm:w-auto">
-              <Input
-                className="text-light-text dark:text-dark-text"
-                isClearable
-                placeholder="Search by name, price, or seller"
-                value={selectedSearch}
-                startContent={<MagnifyingGlassIcon height={"1em"} />}
-                endContent={
-                  <Tooltip
-                    content="You can also search by Nostr identifier (naddr1… or npub1…)"
-                    placement="bottom"
-                  >
-                    <InformationCircleIcon className="h-4 w-4 cursor-default text-gray-400" />
-                  </Tooltip>
-                }
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setSelectedSearch(value);
-                }}
-                onClear={() => setSelectedSearch("")}
-              />
+            <div className="flex w-full flex-col gap-2 sm:order-2 sm:w-auto sm:flex-row sm:items-center">
+              <div ref={searchBarRef} className="w-full sm:w-auto">
+                <Input
+                  className="text-light-text dark:text-dark-text"
+                  isClearable
+                  placeholder="Search by name, price, or seller"
+                  value={selectedSearch}
+                  startContent={<MagnifyingGlassIcon height={"1em"} />}
+                  endContent={
+                    <Tooltip
+                      content="You can also search by Nostr identifier (naddr1… or npub1…)"
+                      placement="bottom"
+                    >
+                      <InformationCircleIcon className="h-4 w-4 cursor-default text-gray-400" />
+                    </Tooltip>
+                  }
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setSelectedSearch(value);
+                  }}
+                  onClear={() => setSelectedSearch("")}
+                />
+              </div>
+              {sortSelect}
             </div>
 
             <div className="flex gap-1 sm:order-1">
@@ -440,6 +463,7 @@ function MarketplacePage({
                   setSelectedCategories(new Set<string>([]));
                   setSelectedLocation("");
                   setSelectedSearch("");
+                  setSortBy("newest");
                   setSelectedSection("shop");
                 }}
               >
@@ -590,22 +614,7 @@ function MarketplacePage({
                   setSelectedLocation(event.target.value);
                 }}
               />
-              <Select
-                aria-label="Sort products"
-                className="text-light-text dark:text-dark-text max-w-[180px]"
-                selectedKeys={[sortBy]}
-                onChange={(event) => {
-                  if (event.target.value) {
-                    setSortBy(event.target.value as ProductSortOption);
-                  }
-                }}
-              >
-                <SelectItem key="newest">Newest</SelectItem>
-                <SelectItem key="oldest">Oldest</SelectItem>
-                <SelectItem key="price-asc">Price: Low to High</SelectItem>
-                <SelectItem key="price-desc">Price: High to Low</SelectItem>
-                <SelectItem key="title-asc">Name: A–Z</SelectItem>
-              </Select>
+              {sortSelect}
               {!isFetchingFollows && hasTrustGraph ? (
                 <ShopstrSwitch
                   wotFilter={wotFilter}
