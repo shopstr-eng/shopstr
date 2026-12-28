@@ -78,6 +78,88 @@ describe("combineAndRedeem", () => {
     localStorage.clear();
   });
 
+  function redeem(tokens: Proof[] = []) {
+    return combineAndRedeem({
+      proofs: [mkProof("locked")],
+      sig1: ["buyer"],
+      sig2: ["seller"],
+      tokenMint: "https://mint.example",
+      tokenAmount: 10,
+      nostr: {} as any,
+      signer: {} as any,
+      mints: [],
+      tokens,
+      history: [],
+    });
+  }
+
+  it("preserves wallet changes made while the mint request is pending", async () => {
+    const spent = mkProof("spent");
+    const change = mkProof("change");
+    const claimed = mkProof("claimed");
+    const interveningHistory = { type: 1, amount: 5, date: 123 };
+    storage.setJson(STORAGE_KEYS.TOKENS, [spent]);
+    mockReceive.mockImplementationOnce(async () => {
+      storage.setJson(STORAGE_KEYS.TOKENS, [change, claimed]);
+      storage.setJson(STORAGE_KEYS.MINTS, ["https://other-mint.example"]);
+      storage.setJson(STORAGE_KEYS.HISTORY, [interveningHistory]);
+      return [claimed];
+    });
+
+    expect(await redeem([spent])).toEqual({ success: true });
+
+    expect(storage.getJson(STORAGE_KEYS.TOKENS, [])).toEqual([change, claimed]);
+    expect(storage.getJson(STORAGE_KEYS.MINTS, [])).toEqual([
+      "https://other-mint.example",
+      "https://mint.example",
+    ]);
+    expect(storage.getJson<unknown[]>(STORAGE_KEYS.HISTORY, [])).toEqual([
+      expect.objectContaining({ amount: 10 }),
+      interveningHistory,
+    ]);
+  });
+
+  it("does not restore spent proofs when the wallet was emptied during redemption", async () => {
+    const spent = mkProof("spent");
+    const claimed = mkProof("claimed");
+    storage.setJson(STORAGE_KEYS.TOKENS, [spent]);
+    mockReceive.mockImplementationOnce(async () => {
+      storage.setJson(STORAGE_KEYS.TOKENS, []);
+      return [claimed];
+    });
+
+    expect(await redeem([spent])).toEqual({ success: true });
+    expect(storage.getJson(STORAGE_KEYS.TOKENS, [])).toEqual([claimed]);
+  });
+
+  it("retains both claims when concurrent redemptions finish in reverse order", async () => {
+    let finishFirst!: (proofs: Proof[]) => void;
+    let finishSecond!: (proofs: Proof[]) => void;
+    const firstReply = new Promise<Proof[]>((resolve) => {
+      finishFirst = resolve;
+    });
+    const secondReply = new Promise<Proof[]>((resolve) => {
+      finishSecond = resolve;
+    });
+    mockReceive
+      .mockReturnValueOnce(firstReply)
+      .mockReturnValueOnce(secondReply);
+    const first = redeem();
+    const second = redeem();
+    finishSecond([mkProof("second")]);
+    expect(await second).toEqual({ success: true });
+    finishFirst([mkProof("first")]);
+    expect(await first).toEqual({ success: true });
+
+    expect(storage.getJson(STORAGE_KEYS.TOKENS, [])).toEqual([
+      mkProof("second"),
+      mkProof("first"),
+    ]);
+    expect(storage.getJson<unknown[]>(STORAGE_KEYS.HISTORY, [])).toHaveLength(
+      2
+    );
+  });
+
   it("combines two signature sets into each proof's witness and calls wallet.receive with no privkey option", async () => {
     const setJson = jest.spyOn(storage, "setJson");
     const proofs = [mkProof("secret-a"), mkProof("secret-b")];

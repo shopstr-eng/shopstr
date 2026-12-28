@@ -110,18 +110,7 @@ export async function combineAndRedeem(params: {
   tokens: Proof[];
   history: any[];
 }): Promise<{ success: boolean; error?: string }> {
-  const {
-    proofs,
-    sig1,
-    sig2,
-    tokenMint,
-    tokenAmount,
-    nostr,
-    signer,
-    mints,
-    tokens,
-    history,
-  } = params;
+  const { proofs, sig1, sig2, tokenMint, tokenAmount, nostr, signer } = params;
 
   if (proofs.length !== sig1.length || proofs.length !== sig2.length) {
     return { success: false, error: "Signature count mismatch." };
@@ -141,13 +130,18 @@ export async function combineAndRedeem(params: {
     // validates the threshold.
     const freshProofs = await wallet.receive(proofsWithWitness);
 
+    // Network calls above can outlive another claim or payment. Merge into
+    // saved state now, rather than restoring the caller's old wallet snapshot.
+    const tokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
     const uniqueProofs = freshProofs.filter(
       (proof: Proof) => !tokens.some((t: Proof) => t.C === proof.C)
     );
     storage.setJson(STORAGE_KEYS.TOKENS, [...tokens, ...uniqueProofs]);
+    const mints = storage.getJson<string[]>(STORAGE_KEYS.MINTS, []);
     if (!mints.includes(tokenMint)) {
       storage.setJson(STORAGE_KEYS.MINTS, [...mints, tokenMint]);
     }
+    const history = storage.getJson<unknown[]>(STORAGE_KEYS.HISTORY, []);
     storage.setJson(STORAGE_KEYS.HISTORY, [
       {
         type: TRANSACTION_TYPES.RECEIVE,
