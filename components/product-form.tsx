@@ -113,13 +113,11 @@ export default function ProductForm({
   const [currentSlide, setCurrentSlide] = useState(0);
   const [pubkey, setPubkey] = useState("");
   const [relayHint, setRelayHint] = useState("");
-  const [isEdit, setIsEdit] = useState(false);
   const [isPostingOrUpdatingProduct, setIsPostingOrUpdatingProduct] =
     useState(false);
   const [showOptionalTags, setShowOptionalTags] = useState(false);
-  const [isFlashSale, setIsFlashSale] = useState(false);
+  const [flashSaleChoice, setFlashSaleChoice] = useState<boolean>();
   const [isHidden, setIsHidden] = useState(oldValues?.visibility === "hidden");
-  const publishFlashSale = isFlashSale && !isHidden;
   const productEventContext = useContext(ProductContext);
   const profileContext = useContext(ProfileMapContext);
   const {
@@ -128,6 +126,12 @@ export default function ProductForm({
     pubkey: signerPubKey,
   } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
+  const profile = signerPubKey
+    ? profileContext.profileData.get(signerPubKey)?.content
+    : undefined;
+  // A late profile can supply the default until the seller makes a choice.
+  const defaultFlashSale = !oldValues && !!(profile?.lud16 || profile?.lnurl);
+  const publishFlashSale = !isHidden && (flashSaleChoice ?? defaultFlashSale);
 
   const form = useForm({
     defaultValues: oldValues
@@ -190,17 +194,8 @@ export default function ProductForm({
 
   useEffect(() => {
     setImages(oldValues?.images || []);
-    setIsEdit(oldValues ? true : false);
-    if (showModal && !oldValues && signerPubKey) {
-      const profile = profileContext.profileData.get(signerPubKey);
-      const hasLightning = !!(
-        profile?.content?.lud16 || profile?.content?.lnurl
-      );
-      setIsFlashSale(hasLightning);
-    } else {
-      setIsFlashSale(false);
-    }
-  }, [showModal, signerPubKey, profileContext]);
+    setFlashSaleChoice(undefined);
+  }, [showModal, signerPubKey, oldValues?.id]);
 
   useEffect(() => {
     if (showModal) setIsHidden(oldValues?.visibility === "hidden");
@@ -763,8 +758,7 @@ export default function ProductForm({
               <InformationCircleIcon className="text-light-text dark:text-dark-text h-6 w-6" />
               <p className="text-light-text dark:text-dark-text ml-2 text-xs">
                 Your donation rate on sales is set to{" "}
-                {profileContext.profileData.get(pubkey)?.content
-                  ?.shopstr_donation ?? 2.1}
+                {profile?.shopstr_donation ?? 2.1}
                 %. You can modify this in your{" "}
                 <span
                   className="cursor-pointer underline hover:text-purple-500 dark:hover:text-yellow-500"
@@ -1204,7 +1198,7 @@ export default function ProductForm({
                 isSelected={isHidden}
                 onValueChange={(hidden) => {
                   setIsHidden(hidden);
-                  if (hidden) setIsFlashSale(false);
+                  if (hidden) setFlashSaleChoice(false);
                 }}
               />
             </div>
@@ -1223,7 +1217,7 @@ export default function ProductForm({
                 aria-label="Post as Flash Sale"
                 isSelected={publishFlashSale}
                 isDisabled={isHidden}
-                onValueChange={setIsFlashSale}
+                onValueChange={setFlashSaleChoice}
                 classNames={{
                   wrapper:
                     "group-data-[selected=true]:bg-shopstr-purple dark:group-data-[selected=true]:bg-shopstr-yellow",
@@ -1834,8 +1828,7 @@ export default function ProductForm({
               <InformationCircleIcon className="text-light-text dark:text-dark-text h-6 w-6" />
               <p className="text-light-text dark:text-dark-text ml-2 text-xs">
                 Your payment preference is set to{" "}
-                {profileContext.profileData.get(pubkey)?.content
-                  ?.payment_preference === "lightning"
+                {profile?.payment_preference === "lightning"
                   ? "Lightning"
                   : "Cashu"}
                 . You can modify this in your{" "}
@@ -1881,7 +1874,7 @@ export default function ProductForm({
               isDisabled={isPostingOrUpdatingProduct}
               isLoading={isPostingOrUpdatingProduct}
             >
-              {isEdit ? "Edit Product" : "List Product"}
+              {oldValues ? "Edit Product" : "List Product"}
             </Button>
           </ModalFooter>
         </form>
