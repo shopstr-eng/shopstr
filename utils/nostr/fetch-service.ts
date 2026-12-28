@@ -1868,7 +1868,11 @@ export const fetchAllRelays = async (
 
         const { relayList, readRelayList, writeRelayList } =
           parseLatestRelayList(relayEventsFromDb);
-        if (relayList.length > 0) {
+        if (
+          relayList.length > 0 ||
+          readRelayList.length > 0 ||
+          writeRelayList.length > 0
+        ) {
           editRelaysContext(relayList, readRelayList, writeRelayList, false);
         }
       } catch (error) {

@@ -852,14 +852,25 @@ function Shopstr({ props }: { props: AppProps }) {
 
         if (!isCurrentRun()) return;
 
-        if (relayResult && relayResult.relayList.length !== 0) {
-          storage.setJson(STORAGE_KEYS.RELAYS, relayResult.relayList);
+        if (
+          relayResult &&
+          (relayResult.relayList.length !== 0 ||
+            relayResult.readRelayList.length !== 0 ||
+            relayResult.writeRelayList.length !== 0)
+        ) {
+          // A list can hold only read and write relays. Keep the defaults for
+          // general use then.
+          const generalRelays =
+            relayResult.relayList.length !== 0
+              ? relayResult.relayList
+              : getDefaultRelays();
+          storage.setJson(STORAGE_KEYS.RELAYS, generalRelays);
           storage.setJson(STORAGE_KEYS.READ_RELAYS, relayResult.readRelayList);
           storage.setJson(
             STORAGE_KEYS.WRITE_RELAYS,
             relayResult.writeRelayList
           );
-          allRelays = [...relayResult.relayList, ...relayResult.readRelayList];
+          allRelays = [...generalRelays, ...relayResult.readRelayList];
         }
 
         const initialUserProfileFetch =
