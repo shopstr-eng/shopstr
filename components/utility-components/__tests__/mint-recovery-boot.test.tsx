@@ -71,12 +71,19 @@ type Overrides = {
   nostr?: NostrManager;
   isAuthStateResolved?: boolean;
   isLoggedIn?: boolean;
+  pubkey?: string;
   strictMode?: boolean;
   wallet?: Partial<CashuWalletContextInterface>;
 };
 
 function withContexts(ui: React.ReactElement, overrides?: Overrides) {
-  const signer = overrides?.signer ?? defaultSigner;
+  const signer =
+    overrides?.signer ??
+    (overrides?.pubkey
+      ? ({
+          getPubKey: jest.fn().mockResolvedValue(overrides.pubkey),
+        } as unknown as NostrSigner)
+      : defaultSigner);
   const nostr = overrides?.nostr ?? defaultNostr;
 
   return (
@@ -86,7 +93,7 @@ function withContexts(ui: React.ReactElement, overrides?: Overrides) {
           signer,
           isAuthStateResolved: overrides?.isAuthStateResolved ?? true,
           isLoggedIn: overrides?.isLoggedIn ?? true,
-          pubkey: "a".repeat(64),
+          pubkey: overrides?.pubkey ?? "a".repeat(64),
           npub: "npub1test",
           newSigner: jest.fn(),
         }}
@@ -426,5 +433,203 @@ describe("MintRecoveryBoot", () => {
     act(() => requestMintRecovery());
     await waitFor(() => expect(getPendingMintQuotes()).toHaveLength(0));
     expect(mockMintProofsBolt11).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-runs recovery on account switch while skipping quotes owned by the previous account", async () => {
+    const pubkeyA = "a".repeat(64);
+    const pubkeyB = "b".repeat(64);
+    recordPendingMintQuote({
+      quoteId: "quote-account-a",
+      mintUrl: "https://mint.example",
+      amount: 100,
+      invoice: "lnbc100...",
+      ownerPubkey: pubkeyA,
+      status: "paid_unclaimed",
+    });
+
+    const signerA = {
+      getPubKey: jest.fn().mockResolvedValue(pubkeyA),
+    } as unknown as NostrSigner;
+    const signerB = {
+      getPubKey: jest.fn().mockResolvedValue(pubkeyB),
+    } as unknown as NostrSigner;
+    const nostr = {} as unknown as NostrManager;
+
+    mockMintProofsBolt11.mockResolvedValue([
+      makeProof(100, "secret-acct-a", "02aaa"),
+    ]);
+
+    const { rerender } = renderWithContexts(<MintRecoveryBoot />, {
+      signer: signerA,
+      nostr,
+      pubkey: pubkeyA,
+    });
+
+    await waitFor(() => {
+      expect(getPendingMintQuotes()).toHaveLength(0);
+    });
+
+    // Now account A leaves a new quote and user switches to account B in the
+    // same SPA session: B must run its own pass and must NOT claim A's quote.
+    recordPendingMintQuote({
+      quoteId: "quote-account-a-later",
+      mintUrl: "https://mint.example",
+      amount: 200,
+      invoice: "lnbc200...",
+      ownerPubkey: pubkeyA,
+      status: "paid_unclaimed",
+    });
+    recordPendingMintQuote({
+      quoteId: "quote-account-b",
+      mintUrl: "https://mint.example",
+      amount: 300,
+      invoice: "lnbc300...",
+      ownerPubkey: pubkeyB,
+      status: "paid_unclaimed",
+    });
+    mockMintProofsBolt11.mockResolvedValue([
+      makeProof(300, "secret-acct-b", "02bbb"),
+    ]);
+
+    rerender(
+      withContexts(<MintRecoveryBoot />, {
+        signer: signerB,
+        nostr,
+        pubkey: pubkeyB,
+      })
+    );
+
+    await waitFor(() => {
+      expect(getPendingMintQuotes().map((q) => q.quoteId)).toEqual([
+        "quote-account-a-later",
+      ]);
+    });
+    expect(mockCheckMintQuoteBolt11).not.toHaveBeenCalledWith(
+      "quote-account-a-later"
+    );
+  });
+
+  it("resets session state on logout and recovers again on re-login", async () => {
+    const pubkeyA = "a".repeat(64);
+    const signerA = {
+      getPubKey: jest.fn().mockResolvedValue(pubkeyA),
+    } as unknown as NostrSigner;
+    const nostr = {} as unknown as NostrManager;
+
+    const { rerender } = renderWithContexts(<MintRecoveryBoot />, {
+      signer: signerA,
+      nostr,
+      pubkey: pubkeyA,
+    });
+
+    // Logout
+    rerender(
+      withContexts(<MintRecoveryBoot />, {
+        signer: undefined,
+        nostr,
+        isLoggedIn: false,
+        pubkey: undefined,
+      })
+    );
+
+    recordPendingMintQuote({
+      quoteId: "quote-relogin",
+      mintUrl: "https://mint.example",
+      amount: 150,
+      invoice: "lnbc150...",
+      ownerPubkey: pubkeyA,
+      status: "paid_unclaimed",
+    });
+    mockMintProofsBolt11.mockResolvedValue([
+      makeProof(150, "secret-relogin", "02rel"),
+    ]);
+
+    // Re-login with same pubkey
+    rerender(
+      withContexts(<MintRecoveryBoot />, {
+        signer: signerA,
+        nostr,
+        pubkey: pubkeyA,
+      })
+    );
+
+    await waitFor(() => {
+      expect(getPendingMintQuotes()).toHaveLength(0);
+    });
+    expect(mockMintProofsBolt11).toHaveBeenCalledWith(
+      150,
+      "quote-relogin",
+      undefined,
+      { type: "random" }
+    );
+  });
+
+  it("retries failed recovery with bounded backoff and stops after max retries", async () => {
+    jest.useFakeTimers();
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      recordPendingMintQuote({
+        quoteId: "quote-retry-cap",
+        mintUrl: "https://mint.example",
+        amount: 90,
+        invoice: "lnbc90...",
+        ownerPubkey: "a".repeat(64),
+        status: "paid_unclaimed",
+      });
+
+      mockCheckMintQuoteBolt11.mockRejectedValue(
+        new Error("Mint offline (400)")
+      );
+
+      renderWithContexts(<MintRecoveryBoot />);
+
+      await waitFor(() => {
+        expect(mockCheckMintQuoteBolt11).toHaveBeenCalledTimes(1);
+      });
+
+      // Backoff schedule: 5s, 10s, 20s (3 bounded retries => 4 total attempts)
+      for (const delay of [5_000, 10_000, 20_000, 40_000]) {
+        await act(async () => {
+          jest.advanceTimersByTime(delay);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      }
+
+      expect(mockCheckMintQuoteBolt11).toHaveBeenCalledTimes(4);
+    } finally {
+      warnSpy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it("recovers quotes added after an empty boot when requestMintRecovery is called", async () => {
+    renderWithContexts(<MintRecoveryBoot />);
+
+    recordPendingMintQuote({
+      quoteId: "quote-after-empty-boot",
+      mintUrl: "https://mint.example",
+      amount: 80,
+      invoice: "lnbc80...",
+      ownerPubkey: "a".repeat(64),
+      status: "paid_unclaimed",
+    });
+    mockMintProofsBolt11.mockResolvedValue([
+      makeProof(80, "secret-after-empty", "02aft"),
+    ]);
+
+    act(() => {
+      requestMintRecovery();
+    });
+
+    await waitFor(() => {
+      expect(getPendingMintQuotes()).toHaveLength(0);
+    });
+    expect(mockMintProofsBolt11).toHaveBeenCalledWith(
+      80,
+      "quote-after-empty-boot",
+      undefined,
+      { type: "random" }
+    );
   });
 });
