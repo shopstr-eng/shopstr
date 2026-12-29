@@ -33,8 +33,15 @@ jest.mock("@heroui/react", () => ({
     label,
     value,
     onChange,
-  }: InputHTMLAttributes<HTMLInputElement> & { label: string }) => (
-    <input aria-label={label} value={value} onChange={onChange} />
+    errorMessage,
+  }: InputHTMLAttributes<HTMLInputElement> & {
+    label: string;
+    errorMessage?: string;
+  }) => (
+    <>
+      <input aria-label={label} value={value} onChange={onChange} />
+      {errorMessage}
+    </>
   ),
   Modal: () => null,
   ModalContent: () => null,
@@ -442,3 +449,50 @@ it.each([
 
   expect((await openCheckout()).discountCodes?.[pubkey]).toBe(expected);
 });
+
+it.each([
+  ["both codes are valid", true, true, 170],
+  ["the first code is rejected", false, true, 180],
+  ["the second code is rejected", true, false, 190],
+] as const)(
+  "keeps overlapping seller discounts separate when %s",
+  async (_, firstValid, secondValid, subtotal) => {
+    const shirt = parseTags(listing([]))!;
+    const hat = { ...shirt, id: "hat", title: "Hat", pubkey: "b".repeat(64) };
+    storage.setJson(STORAGE_KEYS.CART, [shirt, hat]);
+    const response = (valid: boolean, percentage: number) => ({
+      ok: true,
+      json: async () =>
+        valid ? { valid, discount_percentage: percentage } : { valid },
+    });
+    const first = Promise.withResolvers<ReturnType<typeof response>>();
+    global.fetch = jest
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(response(secondValid, 20));
+    render(<CartPage />);
+
+    const inputs = await screen.findAllByLabelText("Discount Code");
+    fireEvent.change(inputs[0]!, { target: { value: "SAVE10" } });
+    fireEvent.change(inputs[1]!, { target: { value: "SAVE20" } });
+    const apply = screen.getAllByRole("button", { name: "Apply" });
+    fireEvent.click(apply[0]!);
+    await act(async () => {
+      fireEvent.click(apply[1]!);
+    });
+    await act(async () => first.resolve(response(firstValid, 10)));
+
+    expect(screen.getByText(/Subtotal/)).toHaveTextContent(`${subtotal} sats`);
+    if (!firstValid || !secondValid) {
+      expect(
+        screen.getByText("Invalid or expired discount code")
+      ).toBeInTheDocument();
+    }
+    const checkout = await openCheckout();
+    expect(checkout.subtotalCost).toBe(subtotal);
+    expect(checkout.discountCodes).toEqual({
+      ...(firstValid && { [shirt.pubkey]: "SAVE10" }),
+      ...(secondValid && { [hat.pubkey]: "SAVE20" }),
+    });
+  }
+);
