@@ -4,7 +4,9 @@
  * Use this for any text or icon that sits on a secondary/nav/footer background.
  */
 export function getNavTextColor(hexColor: string): string {
-  const hex = hexColor.replace("#", "");
+  let hex = hexColor.trim().replace("#", "");
+  // Expand CSS shorthand (#fff -> #ffffff); it renders the same color.
+  if (hex.length === 3) hex = hex.replace(/./g, (c) => c + c);
   if (hex.length !== 6) return "#ffffff";
   const r = parseInt(hex.substring(0, 2), 16);
   const g = parseInt(hex.substring(2, 4), 16);
