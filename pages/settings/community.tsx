@@ -17,6 +17,7 @@ import { createOrUpdateCommunity } from "@/utils/nostr/community";
 import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { pickPreferredReplaceableEvent } from "@/utils/nostr/replaceable-events";
 import CreateCommunityForm from "@/components/communities/CreateCommunityForm";
+import { parseCommunityEvent } from "@/utils/parsers/community-parser-functions";
 import { Community } from "@/utils/types/types";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import ProtectedRoute from "@/components/utility-components/protected-route";
@@ -26,7 +27,8 @@ const LATEST_VERSION_TIMEOUT_MS = 10_000;
 const CommunityManagementPage = () => {
   const { signer, pubkey } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
-  const { communities, isLoading } = useContext(CommunityContext);
+  const { communities, isLoading, addCommunity, removeCommunity } =
+    useContext(CommunityContext);
   const [myCommunities, setMyCommunities] = useState<Community[]>([]);
   const [communityToEdit, setCommunityToEdit] = useState<
     Community | "new" | null
@@ -72,13 +74,15 @@ const CommunityManagementPage = () => {
         : [];
       const latest = pickPreferredReplaceableEvent([...loaded, ...published]);
       // createOrUpdateCommunity signs, publishes and caches the event itself.
-      await createOrUpdateCommunity(signer, nostr, {
+      const signedEvent = await createOrUpdateCommunity(signer, nostr, {
         ...data,
         moderators: [pubkey], // Add creator as a moderator
         preservedTags: latest?.tags.filter(
           (tag) => tag[0] === "p" || tag[0] === "relay"
         ),
       });
+      const savedCommunity = signedEvent && parseCommunityEvent(signedEvent);
+      if (savedCommunity) addCommunity(savedCommunity);
       alert("Community saved! It may take a few moments to appear.");
       setCommunityToEdit(null);
     } catch (error) {
@@ -107,6 +111,7 @@ const CommunityManagementPage = () => {
         );
         // Optimistically remove from the local list
         setMyCommunities((prev) => prev.filter((c) => c.id !== community.id));
+        removeCommunity(community.id);
       } catch (error) {
         console.error("Failed to delete community", error);
         alert("Failed to delete community.");

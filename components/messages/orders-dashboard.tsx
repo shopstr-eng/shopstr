@@ -19,6 +19,17 @@ import {
   Button,
 } from "@heroui/react";
 import {
+  ArrowDownTrayIcon,
+  MagnifyingGlassIcon,
+} from "@heroicons/react/24/outline";
+import {
+  buildOrdersCsv,
+  filterDashboardOrders,
+  getOrderStatusCounts,
+  ORDER_STATUS_FILTER_OPTIONS,
+  type OrderStatusFilter,
+} from "@/utils/orders/order-dashboard-helpers";
+import {
   ChatsContext,
   ProductContext,
   ReviewsContext,
@@ -41,16 +52,19 @@ import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
 import {
+  ADDRESS_CHANGE_SUBJECT,
   buildOrderGroupingKey,
   getOrderConsolidationKey,
   getOrderStatusLookupKeys,
   isCheckoutOrderSubject,
   parseOrderItemQuantity,
+  readAddressChange,
   readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
   RETURN_REQUEST_LABELS,
   RETURN_REQUEST_SUBJECT,
+  type OrderAddressChange,
   type OrderReturnRequest,
   type ReturnRequestType,
 } from "@/utils/messages/order-message-utils";
@@ -66,10 +80,12 @@ import {
   NostrContext,
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
+import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import { getOwnReviewScore } from "@/utils/parsers/product-reviews";
 import ReviewStars from "@/components/utility-components/review-stars";
 import ReviewFormModal from "./review-form-modal";
+import SellerPayouts from "./seller-payouts";
 import { createNip98AuthorizationHeader } from "@/utils/nostr/nip98-auth";
 import {
   MAX_ORDER_ID_LENGTH,
@@ -84,6 +100,11 @@ import {
   getOrderStatusPriority,
   getTrustedOrderStatus,
 } from "@/utils/orders/order-status-rules";
+import {
+  getHodlSellerPayout,
+  mergeReportedPayouts,
+  type SellerPayout,
+} from "@/utils/orders/seller-payouts";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import {
   Chart as ChartJS,
@@ -119,6 +140,7 @@ interface OrderData {
   productAddress: string;
   amount: number;
   hasSellerPayout?: boolean;
+  sellerPayout?: SellerPayout;
   // Used to identify the latest message for status updates.
   timestamp: number;
   orderCreatedAt: number;
@@ -156,6 +178,7 @@ interface OrderData {
   subscriptionId?: string;
   hasVerifiedParticipants?: boolean;
   returnRequest?: OrderReturnRequest;
+  addressChange?: OrderAddressChange;
 }
 
 const OrdersDashboard = ({
@@ -165,8 +188,10 @@ const OrdersDashboard = ({
   sellerOnly?: boolean;
   buyerOnly?: boolean;
 }) => {
+  const [showPayouts, setShowPayouts] = useState(false);
   const chatsContext = useContext(ChatsContext);
-  const { productEvents } = useContext(ProductContext);
+  const { productEvents, removeDeletedProductEvent } =
+    useContext(ProductContext);
   const listingsByAddress = useMemo(() => {
     const listings = new Map<string, NostrEvent>();
     for (const event of productEvents ?? []) {
@@ -212,6 +237,8 @@ const OrdersDashboard = ({
   const [displayCurrency, setDisplayCurrency] = useState<"sats" | "USD">(
     "sats"
   );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>("all");
   // null means rates are still loading; an empty map means no quote succeeded.
   const [currencyRates, setCurrencyRates] = useState<Record<
     string,
@@ -245,10 +272,11 @@ const OrdersDashboard = ({
     npub: userNPub,
   } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
-  const { orders: savedHodlOrders, error: hodlOrdersError } = useHodlOrders(
-    signer,
-    userPubkey
-  );
+  const {
+    orders: savedHodlOrders,
+    error: hodlOrdersError,
+    isLoading: hodlOrdersLoading,
+  } = useHodlOrders(signer, userPubkey);
   const reviewsContext = useContext(ReviewsContext);
 
   const {
@@ -439,7 +467,9 @@ const OrdersDashboard = ({
           if (
             messageEvent.tags.some(
               ([key, value]) =>
-                key === "subject" && value === RETURN_REQUEST_SUBJECT
+                key === "subject" &&
+                (value === RETURN_REQUEST_SUBJECT ||
+                  value === ADDRESS_CHANGE_SUBJECT)
             )
           ) {
             continue;
@@ -608,8 +638,15 @@ const OrdersDashboard = ({
             const amount = isSellerPayment
               ? Number(amountTag)
               : parseFloat(amountTag);
+            // Lightning checkout also sends a claimable Cashu fee refund
+            // under the same order id. It is not a second seller payout.
+            const isFeeChange =
+              subject === "order-payment" &&
+              paymentType === "ecash" &&
+              messageEvent.content.startsWith("Overpaid fee change:");
             const hasSellerPayout =
               isSellerPayment &&
+              !isFeeChange &&
               /^[0-9]+$/.test(amountTag) &&
               Number.isSafeInteger(amount) &&
               amount > 0;
@@ -617,7 +654,21 @@ const OrdersDashboard = ({
               ? hasSellerPayout
               : Number.isFinite(amount) && amount > 0;
 
-            const paymentMethod = resolveExplicitPaymentMethod(paymentType);
+            const paymentMethod = resolveExplicitPaymentMethod(
+              isFeeChange ? undefined : paymentType
+            );
+            // Checkout uses a one-off sender. Match its buyer tag only for
+            // reported amounts, never for status changes or confirmation.
+            const reportedBuyer = tagsMap.get("b") ?? messageEvent.pubkey;
+            const sellerPayout: SellerPayout | undefined =
+              hasSellerPayout &&
+              (!participants || participants.buyerPubkey === reportedBuyer)
+                ? {
+                    status: "reported",
+                    amountSats: amount,
+                    method: paymentType === "ecash" ? "Cashu" : "Lightning",
+                  }
+                : undefined;
 
             ordersList.push({
               orderId,
@@ -629,6 +680,7 @@ const OrdersDashboard = ({
               productAddress,
               amount: hasAmount ? amount : productPrice * (quantity ?? 1),
               hasSellerPayout,
+              sellerPayout,
               timestamp: messageEvent.created_at,
               status,
               statusTrusted: trustedStatus !== null,
@@ -756,6 +808,10 @@ const OrdersDashboard = ({
             amount: amountSource.amount,
             currency: amountSource.currency,
             hasSellerPayout: amountSource.hasSellerPayout,
+            sellerPayout: mergeReportedPayouts(
+              existing.sellerPayout,
+              order.sellerPayout
+            ),
             timestamp: Math.max(order.timestamp, existing.timestamp),
             subject:
               order.subject === "order-receipt"
@@ -797,7 +853,8 @@ const OrdersDashboard = ({
         consolidatedOrdersMap.values()
       ).filter(
         (order) =>
-          !order.hodlPaymentHash || !savedHashes.has(order.hodlPaymentHash)
+          !savedHashes.has(order.orderId) &&
+          (!order.hodlPaymentHash || !savedHashes.has(order.hodlPaymentHash))
       );
       for (const saved of savedHodlOrders) {
         const details = saved.details;
@@ -811,6 +868,7 @@ const OrdersDashboard = ({
           productAddress: details?.productAddress ?? "",
           productTitle: details?.productTitle ?? "Lightning escrow order",
           amount: saved.amountSats,
+          sellerPayout: getHodlSellerPayout(saved),
           quantity: details?.quantity ?? 1,
           currency: "sats",
           timestamp: saved.createdAt,
@@ -861,24 +919,41 @@ const OrdersDashboard = ({
       for (const entry of chatsContext?.chatsMap ?? []) {
         const chat = entry[1] as NostrMessageEvent[];
         for (const messageEvent of chat) {
-          const request = readReturnRequest(messageEvent);
+          const returnRequest = readReturnRequest(messageEvent);
+          const addressChange = readAddressChange(messageEvent);
+          const request = returnRequest ?? addressChange;
           if (!request) continue;
           const order = ordersById.get(request.orderId);
+          // Check the sender against the server's record of the order.
+          const savedEscrow = savedHodlOrders.find(
+            (saved) => saved.paymentHash === request.orderId
+          );
+          const participants =
+            savedEscrow ?? trustedParticipants[request.orderId];
           if (
-            !order?.hasVerifiedParticipants ||
-            request.event.pubkey !== order.buyerPubkey ||
-            request.sellerPubkey !== order.sellerPubkey
+            !order ||
+            !participants ||
+            request.event.pubkey !== participants.buyerPubkey ||
+            request.sellerPubkey !== participants.sellerPubkey
           ) {
             continue;
           }
-          const current = order.returnRequest?.event;
+          const current = (
+            returnRequest ? order.returnRequest : order.addressChange
+          )?.event;
           if (
             !current ||
             request.event.created_at > current.created_at ||
             (request.event.created_at === current.created_at &&
               request.event.id < current.id)
           ) {
-            order.returnRequest = request;
+            if (returnRequest) {
+              order.returnRequest = returnRequest;
+            } else if (addressChange && !savedEscrow) {
+              // Escrow orders keep their address in the server record.
+              order.addressChange = addressChange;
+              order.address = addressChange.address;
+            }
           }
         }
       }
@@ -974,6 +1049,40 @@ const OrdersDashboard = ({
     sellerOnly,
     buyerOnly,
   ]);
+
+  const filteredOrders = useMemo(
+    () =>
+      filterDashboardOrders(orders, {
+        query: searchQuery,
+        status: statusFilter,
+      }),
+    [orders, searchQuery, statusFilter]
+  );
+
+  const statusCounts = useMemo(() => getOrderStatusCounts(orders), [orders]);
+  const hasActiveFilters = searchQuery.trim() !== "" || statusFilter !== "all";
+
+  const handleClearFilters = () => {
+    setSearchQuery("");
+    setStatusFilter("all");
+  };
+
+  const handleExportCsv = () => {
+    if (filteredOrders.length === 0) return;
+    const csv = buildOrdersCsv(filteredOrders, {
+      includeTypeColumn: !sellerOnly,
+    });
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.setAttribute("download", `shopstr-orders-${dateStamp}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const isSats = (currency: string) =>
     currency === "sats" || currency === "sat" || currency === "satoshi";
@@ -1095,8 +1204,18 @@ const OrdersDashboard = ({
     setShowProductModal(!showProductModal);
   };
 
-  const handleDelete = () => {
-    setShowProductModal(false);
+  const handleDelete = async (productId: string) => {
+    const product = productEvents.find((event) => event.id === productId);
+    const identifier = product && getProductDTag(product);
+    if (!product || !identifier) return;
+    try {
+      await deleteEvent(nostr!, signer!, [productId], product.kind, [
+        buildProductAddress(product.pubkey, identifier),
+      ]);
+      removeDeletedProductEvent(productId);
+    } catch (error) {
+      console.error("Failed to delete listing", error);
+    }
   };
 
   const handleOpenShippingModal = (order: OrderData) => {
@@ -1483,24 +1602,8 @@ const OrdersDashboard = ({
         return true;
       }
 
-      const decodedRandomPubkeyForSender = nip19.decode(
-        randomNpubForSenderRef.current
-      );
-      const decodedRandomPrivkeyForSender = nip19.decode(
-        randomNsecForSenderRef.current
-      );
-      const decodedRandomPubkeyForReceiver = nip19.decode(
-        randomNpubForReceiverRef.current
-      );
-      const decodedRandomPrivkeyForReceiver = nip19.decode(
-        randomNsecForReceiverRef.current
-      );
-
-      const sellerPubkey =
-        addressChangeOrder.sellerPubkey ||
-        addressChangeOrder.productAddress.split(":")[1];
-
-      if (!sellerPubkey) return;
+      const sellerPubkey = addressChangeOrder.sellerPubkey;
+      if (!sellerPubkey || !userPubkey) return false;
 
       const message =
         `Address change request for order ${addressChangeOrder.orderId.substring(
@@ -1508,44 +1611,38 @@ const OrdersDashboard = ({
           8
         )}...` + `\n\nNew Address: ${newAddress}`;
 
-      const giftWrappedMessageEvent = await constructGiftWrappedEvent(
-        decodedRandomPubkeyForSender.data as string,
+      // Sent from the buyer's own key: the seller only applies a change from
+      // the order's recorded buyer.
+      const rumor = await constructGiftWrappedEvent(
+        userPubkey,
         sellerPubkey,
         message,
-        "address-change",
+        ADDRESS_CHANGE_SUBJECT,
         {
           productAddress: addressChangeOrder.productAddress,
           type: 4,
           isOrder: true,
           orderId: addressChangeOrder.orderId,
           buyerPubkey: addressChangeOrder.buyerPubkey,
+          address: newAddress,
         }
       );
-
-      const sealedEvent = await constructMessageSeal(
+      const payload = JSON.stringify(rumor);
+      const sellerWrap = await createGiftWrapEvent(payload, sellerPubkey, {
         signer,
-        giftWrappedMessageEvent,
-        decodedRandomPubkeyForSender.data as string,
-        sellerPubkey,
-        decodedRandomPrivkeyForSender.data as Uint8Array
-      );
+      });
+      const buyerWrap = await createGiftWrapEvent(payload, userPubkey, {
+        signer,
+      });
 
-      const giftWrappedEvent = await constructMessageGiftWrap(
-        sealedEvent,
-        decodedRandomPubkeyForReceiver.data as string,
-        decodedRandomPrivkeyForReceiver.data as Uint8Array,
-        sellerPubkey
+      await sendGiftWrappedMessageEvent(nostr, sellerWrap, signer, {
+        requireRelayDelivery: true,
+      });
+      chatsContext?.addNewlyCreatedMessageEvent(
+        { ...rumor, sig: "", read: true },
+        true
       );
-
-      await sendGiftWrappedMessageEvent(nostr, giftWrappedEvent, signer);
-
-      setOrders((prevOrders) =>
-        prevOrders.map((order) =>
-          order.orderId === addressChangeOrder.orderId
-            ? { ...order, address: newAddress }
-            : order
-        )
-      );
+      await sendGiftWrappedMessageEvent(nostr, buyerWrap, signer);
 
       handleCloseAddressChangeModal();
       return true;
@@ -1569,6 +1666,19 @@ const OrdersDashboard = ({
     );
   }
 
+  if (sellerOnly && showPayouts) {
+    return (
+      <SellerPayouts
+        orders={orders.filter(
+          (order) => order.isSale && order.sellerPubkey === userPubkey
+        )}
+        isLoading={hodlOrdersLoading || Boolean(chatsContext?.isLoading)}
+        loadError={hodlOrdersError}
+        onBack={() => setShowPayouts(false)}
+      />
+    );
+  }
+
   return (
     <div className="bg-light-bg dark:bg-dark-bg max-w-[98vw] min-w-0 px-4 py-4 sm:py-6">
       <div className="mx-auto w-full max-w-full min-w-0">
@@ -1586,6 +1696,11 @@ const OrdersDashboard = ({
                 : "Orders Dashboard"}
           </h1>
           <div className="flex items-center gap-3">
+            {sellerOnly && (
+              <Button variant="flat" onPress={() => setShowPayouts(true)}>
+                Payouts
+              </Button>
+            )}
             <span className="text-sm font-medium text-gray-600 dark:text-gray-400">
               Currency Displayed:
             </span>
@@ -1685,6 +1800,71 @@ const OrdersDashboard = ({
           </div>
         )}
 
+        <div className="mb-4 flex flex-col gap-3 rounded-lg bg-white p-4 shadow-md dark:bg-gray-800">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <Input
+              aria-label="Search orders"
+              isClearable
+              placeholder="Search by Order ID, product, pubkey/npub, or tracking..."
+              startContent={
+                <MagnifyingGlassIcon className="h-4 w-4 text-gray-400" />
+              }
+              value={searchQuery}
+              onValueChange={setSearchQuery}
+              onClear={() => setSearchQuery("")}
+              className="w-full md:max-w-md"
+              classNames={{
+                input: "text-light-text dark:text-dark-text",
+              }}
+            />
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm text-gray-600 dark:text-gray-400">
+                Showing {filteredOrders.length} of {orders.length}{" "}
+                {orders.length === 1 ? "order" : "orders"}
+              </span>
+              {hasActiveFilters && (
+                <Button size="sm" variant="light" onPress={handleClearFilters}>
+                  Clear filters
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="flat"
+                startContent={<ArrowDownTrayIcon className="h-4 w-4" />}
+                isDisabled={filteredOrders.length === 0}
+                onPress={handleExportCsv}
+              >
+                Export CSV
+              </Button>
+            </div>
+          </div>
+          <div
+            role="group"
+            aria-label="Filter orders by status"
+            className="flex flex-wrap gap-2"
+          >
+            {ORDER_STATUS_FILTER_OPTIONS.map((option) => {
+              const isSelected = statusFilter === option.value;
+              const count = statusCounts[option.value];
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setStatusFilter(option.value)}
+                  className={`cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    isSelected
+                      ? "bg-purple-600 text-white shadow-sm"
+                      : "bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+                  }`}
+                >
+                  {option.label} ({count})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="w-full overflow-hidden rounded-lg shadow-md">
           <div className="max-h-[70vh] overflow-x-auto">
             <table className="min-w-full text-left text-sm text-gray-500 dark:text-gray-400">
@@ -1734,14 +1914,34 @@ const OrdersDashboard = ({
                 {orders.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={13}
+                      colSpan={sellerOnly ? 11 : 12}
                       className="px-6 py-4 text-center text-gray-500 dark:text-gray-400"
                     >
                       No orders yet
                     </td>
                   </tr>
+                ) : filteredOrders.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={sellerOnly ? 11 : 12}
+                      className="px-6 py-6 text-center text-gray-500 dark:text-gray-400"
+                    >
+                      <div className="flex flex-col items-center gap-2">
+                        <span>No orders match your filters</span>
+                        {hasActiveFilters && (
+                          <Button
+                            size="sm"
+                            variant="flat"
+                            onPress={handleClearFilters}
+                          >
+                            Clear filters
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
                 ) : (
-                  orders.map((order) => {
+                  filteredOrders.map((order) => {
                     const isNewOrder =
                       order.messageEvent &&
                       chatsContext?.newOrderIds.has(order.messageEvent.id);
@@ -1904,10 +2104,10 @@ const OrdersDashboard = ({
                             </div>
                             {order.address &&
                               !order.isSale &&
-                              (!order.hodlPaymentHash ||
-                                ["pending", "confirmed"].includes(
-                                  order.status
-                                )) && (
+                              ["pending", "confirmed"].includes(order.status) &&
+                              (order.hodlPaymentHash ||
+                                (order.hasVerifiedParticipants &&
+                                  order.buyerPubkey === userPubkey)) && (
                                 <button
                                   onClick={() =>
                                     handleOpenAddressChangeModal(order)

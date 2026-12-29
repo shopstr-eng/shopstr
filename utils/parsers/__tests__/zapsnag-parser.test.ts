@@ -45,6 +45,39 @@ describe("parseZapsnagNote", () => {
     expect(result.price).toBe(1000000);
   });
 
+  it.each([
+    ["Retail price: 90000 sats, today only", 21000, "SAT", "sats"],
+    ["They cost 5 to ship", 21000, "SAT", "sats"],
+    ["Retail price: 40 USD", 25, "EUR", "EUR"],
+    ["Old listing said\n\nPrice: 100 SAT", 21000, "SAT", "sats"],
+  ])(
+    "reads the form's price line when the description is %j",
+    (description, price, currency, expectedCurrency) => {
+      const result = parseZapsnagNote(
+        createEvent(
+          `${description}\n\nPrice: ${price} ${currency}\n\n#zapsnag\nhttps://img.com/a.jpg`
+        )
+      );
+
+      expect(result.price).toBe(price);
+      expect(result.currency).toBe(expectedCurrency);
+      expect(result.title).toBe(description);
+    }
+  );
+
+  it("reads the last price line when an old flash sale is pasted into the description", () => {
+    const oldSale =
+      "Hat\n\nPrice: 100 SAT\n\n#zapsnag\nhttps://img.com/old.jpg";
+    const result = parseZapsnagNote(
+      createEvent(
+        `${oldSale}\n\nPrice: 21000 SAT\n\n#zapsnag\nhttps://img.com/new.jpg`
+      )
+    );
+
+    expect(result.price).toBe(21000);
+    expect(result.currency).toBe("sats");
+  });
+
   it("extracts the first image URL found", () => {
     const event = createEvent(
       "Check this https://example.com/image.jpg and https://example.com/other.png"

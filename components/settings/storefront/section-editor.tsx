@@ -148,7 +148,7 @@ export default function SectionEditor({
           )}
 
           {/* Image upload for relevant sections */}
-          {["hero", "about", "story", "image"].includes(section.type) && (
+          {["hero", "about", "story"].includes(section.type) && (
             <div>
               <label className="mb-1 block text-xs font-medium text-gray-500 dark:text-gray-400">
                 Image
@@ -569,6 +569,158 @@ export default function SectionEditor({
               >
                 + Add Ingredient
               </button>
+            </div>
+          )}
+
+          {/* Comparison section */}
+          {section.type === "comparison" && (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300">
+                  Features (Rows)
+                </label>
+                {(section.comparisonFeatures || []).map((feature, fi) => (
+                  <div key={fi} className="flex items-center gap-2">
+                    <Input
+                      variant="bordered"
+                      size="sm"
+                      label={`Feature ${fi + 1}`}
+                      value={feature}
+                      onChange={(e) => {
+                        const features = [
+                          ...(section.comparisonFeatures || []),
+                        ];
+                        features[fi] = e.target.value;
+                        update({ comparisonFeatures: features });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Remove feature ${fi + 1}`}
+                      onClick={() => {
+                        const features = (
+                          section.comparisonFeatures || []
+                        ).filter((_, j) => j !== fi);
+                        const columns = (section.comparisonColumns || []).map(
+                          (col) => ({
+                            ...col,
+                            values: col.values.filter((_, j) => j !== fi),
+                          })
+                        );
+                        update({
+                          comparisonFeatures: features,
+                          comparisonColumns: columns,
+                        });
+                      }}
+                      className="text-xs text-red-500"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const features = [
+                      ...(section.comparisonFeatures || []),
+                      "",
+                    ];
+                    const columns = (section.comparisonColumns || []).map(
+                      (col) => ({
+                        ...col,
+                        values: [...col.values, ""],
+                      })
+                    );
+                    update({
+                      comparisonFeatures: features,
+                      comparisonColumns: columns,
+                    });
+                  }}
+                  className="text-xs font-bold text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  + Add Feature
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300">
+                  Columns
+                </label>
+                {(section.comparisonColumns || []).map((col, ci) => (
+                  <div
+                    key={ci}
+                    className="bg-light-bg dark:border-dark-fg dark:bg-dark-bg space-y-2 rounded border border-gray-200 p-2"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Input
+                        variant="bordered"
+                        size="sm"
+                        label={`Column ${ci + 1} Heading`}
+                        value={col.heading}
+                        onChange={(e) => {
+                          const columns = [
+                            ...(section.comparisonColumns || []),
+                          ];
+                          columns[ci] = {
+                            ...columns[ci]!,
+                            heading: e.target.value,
+                          };
+                          update({ comparisonColumns: columns });
+                        }}
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Remove column ${ci + 1}`}
+                        onClick={() => {
+                          const columns = (
+                            section.comparisonColumns || []
+                          ).filter((_, j) => j !== ci);
+                          update({ comparisonColumns: columns });
+                        }}
+                        className="text-xs text-red-500"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    {(section.comparisonFeatures || []).map((feature, fi) => (
+                      <Input
+                        key={fi}
+                        variant="bordered"
+                        size="sm"
+                        label={feature || `Feature ${fi + 1}`}
+                        placeholder="e.g. Yes, Included, —"
+                        value={col.values[fi] || ""}
+                        onChange={(e) => {
+                          const columns = [
+                            ...(section.comparisonColumns || []),
+                          ];
+                          const nextValues = (
+                            section.comparisonFeatures || []
+                          ).map((_, idx) => col.values[idx] || "");
+                          nextValues[fi] = e.target.value;
+                          columns[ci] = { ...col, values: nextValues };
+                          update({ comparisonColumns: columns });
+                        }}
+                      />
+                    ))}
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const features = section.comparisonFeatures || [];
+                    update({
+                      comparisonColumns: [
+                        ...(section.comparisonColumns || []),
+                        { heading: "", values: features.map(() => "") },
+                      ],
+                    });
+                  }}
+                  className="text-xs font-bold text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  + Add Column
+                </button>
+              </div>
             </div>
           )}
 

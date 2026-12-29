@@ -135,19 +135,15 @@ const DisplayProducts = ({
     .filter(Boolean)
     .join("|");
 
-  // Load saved page from session storage on mount
+  // Load saved page from session storage
   useEffect(() => {
     if (typeof window !== "undefined") {
       const storageKey = focusedPubkey
         ? createStorageKey(STORAGE_KEY_PREFIXES.MARKETPLACE_PAGE, focusedPubkey)
         : STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL;
-      const savedPage = storage.getSessionItem(storageKey);
-      if (savedPage) {
-        const pageNum = parseInt(savedPage, 10);
-        if (!isNaN(pageNum) && pageNum > 0) {
-          setCurrentPage(pageNum);
-        }
-      }
+      const savedPage = parseInt(storage.getSessionItem(storageKey) ?? "", 10);
+      // Without a saved page, start at 1 and not at the previous shop's page
+      setCurrentPage(savedPage > 0 ? savedPage : 1);
       setIsInitialized(true);
     }
   }, [focusedPubkey]);
@@ -334,9 +330,9 @@ const DisplayProducts = ({
           : STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL;
         storage.setSessionItem(storageKey, "1");
       }
-    } else if (currentPage > newTotalPages) {
+    } else {
       // Current page exceeds total pages, go to last page
-      setCurrentPage(newTotalPages);
+      setCurrentPage((page) => Math.min(page, newTotalPages));
     }
 
     storage.setSessionItem(STORAGE_KEYS.LAST_FILTERS_REF, prevFiltersRef);
@@ -407,6 +403,19 @@ const DisplayProducts = ({
     setShowModal(!showModal);
   };
 
+  // With the trust filter on, productEvents only holds followed sellers.
+  // Listing links need every seller's listings to tell apart two listings
+  // with the same title.
+  const allListings = useMemo(() => {
+    if (!wotFilter) return productEvents;
+    return (productEventContext.productEvents || [])
+      .filter((event: NostrEvent) => event.kind !== 1)
+      .map((event: NostrEvent) => parseTags(event))
+      .filter(
+        (product: ProductData | undefined): product is ProductData => !!product
+      );
+  }, [wotFilter, productEvents, productEventContext.productEvents]);
+
   const getProductHref = (product: ProductData) => {
     if (product.pubkey === userPubkey) {
       return null;
@@ -440,7 +449,7 @@ const DisplayProducts = ({
       }
     }
 
-    const allParsed = productEvents.filter(
+    const allParsed = allListings.filter(
       (productData) =>
         productData.d !== "zapsnag" &&
         !productData.categories?.includes("zapsnag")

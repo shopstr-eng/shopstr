@@ -19,6 +19,12 @@ import { ToolContext } from "../audit-log";
 import { getTagValue } from "@/utils/nostr/tag-utils";
 
 const DB_TIMEOUT_MS = 15_000;
+const resultLimit = z
+  .number()
+  .int()
+  .positive()
+  .optional()
+  .describe("Maximum number of results to return");
 
 function withTimeout<T>(
   promise: Promise<T>,
@@ -302,10 +308,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         .string()
         .optional()
         .describe("Filter by currency (e.g. 'USD', 'BTC')"),
-      limit: z
-        .number()
-        .optional()
-        .describe("Maximum number of results to return"),
+      limit: resultLimit,
     },
     async ({
       keyword,
@@ -484,10 +487,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
     "list_companies",
     "List all seller/shop profiles",
     {
-      limit: z
-        .number()
-        .optional()
-        .describe("Maximum number of results to return"),
+      limit: resultLimit,
     },
     async ({ limit }) => {
       const startTime = Date.now();

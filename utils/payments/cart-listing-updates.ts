@@ -4,6 +4,7 @@ import {
 } from "@/utils/parsers/product-parser-functions";
 import {
   computeListingUnitPricing,
+  getStockUnits,
   PricingValidationError,
 } from "@/utils/payments/listing-pricing";
 import type { NostrEvent } from "@/utils/types/types";
@@ -67,7 +68,10 @@ export function refreshCartListings(
       const stock = selectedSize
         ? latest.sizeQuantities?.get(selectedSize)
         : latest.quantity;
-      if (stock !== undefined && quantity > stock) {
+      if (
+        stock !== undefined &&
+        getStockUnits(quantity, selectedBulkOption) > stock
+      ) {
         throw new PricingValidationError("The quantity is no longer available");
       }
 

@@ -67,6 +67,8 @@ const makeCommunity = (overrides: Partial<Community> = {}): Community => ({
 const signer = { sign: jest.fn() };
 const nostr = { fetch: jest.fn() };
 
+const removeCommunity = jest.fn();
+
 const renderPage = (communities: Community[]) =>
   render(
     <SignerContext.Provider value={{ signer, pubkey: OWNER_PUBKEY } as any}>
@@ -78,6 +80,7 @@ const renderPage = (communities: Community[]) =>
               posts: new Map(),
               isLoading: false,
               addCommunity: jest.fn(),
+              removeCommunity,
             } as any
           }
         >
@@ -115,6 +118,9 @@ describe("CommunityManagementPage deletion", () => {
       ["community-event-id"],
       COMMUNITY_KIND,
       [`${COMMUNITY_KIND}:${OWNER_PUBKEY}:coffee-lovers`]
+    );
+    await waitFor(() =>
+      expect(removeCommunity).toHaveBeenCalledWith("community-event-id")
     );
   });
 

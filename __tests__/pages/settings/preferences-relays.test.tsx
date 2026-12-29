@@ -16,64 +16,57 @@ jest.mock("nostr-tools", () => ({
   Relay: { connect: jest.fn() },
 }));
 
-jest.mock(
-  "@heroui/react",
-  () => {
-    const React = require("react");
-    return {
-      Modal: ({ isOpen, children }: any) =>
-        isOpen
-          ? React.createElement("div", { role: "dialog" }, children)
-          : null,
-      ModalContent: ({ children }: any) =>
-        React.createElement(
-          React.Fragment,
-          null,
-          typeof children === "function" ? children(() => {}) : children
-        ),
-      ModalHeader: ({ children }: any) =>
-        React.createElement("h2", null, children),
-      ModalBody: ({ children }: any) =>
-        React.createElement("div", null, children),
-      ModalFooter: ({ children }: any) =>
-        React.createElement("div", null, children),
-      Button: ({ children, onClick, type }: any) =>
-        React.createElement(
-          "button",
-          { onClick, type: type ?? "button" },
-          children
-        ),
-      Textarea: ({
-        value,
-        onChange,
-        onBlur,
-        onKeyDown,
-        placeholder,
-        isInvalid,
-        errorMessage,
-      }: any) =>
-        React.createElement(
-          "div",
-          null,
-          React.createElement("textarea", {
-            placeholder,
-            value: value ?? "",
-            onChange,
-            onBlur,
-            onKeyDown,
-          }),
-          isInvalid && errorMessage
-            ? React.createElement("span", null, errorMessage)
-            : null
-        ),
-      Radio: ({ children }: any) =>
-        React.createElement("label", null, children),
-      RadioGroup: ({ children }: any) =>
-        React.createElement("div", null, children),
-    };
-  },
-  { virtual: true }
-);
+jest.mock("@heroui/react", () => {
+  const React = require("react");
+  return {
+    Modal: ({ isOpen, children }: any) =>
+      isOpen ? React.createElement("div", { role: "dialog" }, children) : null,
+    ModalContent: ({ children }: any) =>
+      React.createElement(
+        React.Fragment,
+        null,
+        typeof children === "function" ? children(() => {}) : children
+      ),
+    ModalHeader: ({ children }: any) =>
+      React.createElement("h2", null, children),
+    ModalBody: ({ children }: any) =>
+      React.createElement("div", null, children),
+    ModalFooter: ({ children }: any) =>
+      React.createElement("div", null, children),
+    Button: ({ children, onClick, type, ...props }: any) =>
+      React.createElement(
+        "button",
+        { onClick, type: type ?? "button", "aria-label": props["aria-label"] },
+        children
+      ),
+    Textarea: ({
+      value,
+      onChange,
+      onBlur,
+      onKeyDown,
+      placeholder,
+      isInvalid,
+      errorMessage,
+    }: any) =>
+      React.createElement(
+        "div",
+        null,
+        React.createElement("textarea", {
+          placeholder,
+          value: value ?? "",
+          onChange,
+          onBlur,
+          onKeyDown,
+        }),
+        isInvalid && errorMessage
+          ? React.createElement("span", null, errorMessage)
+          : null
+      ),
+    Radio: ({ children }: any) => React.createElement("label", null, children),
+    RadioGroup: ({ children }: any) =>
+      React.createElement("div", null, children),
+  };
+});
 
 jest.mock("@heroicons/react/24/outline", () => ({
   InformationCircleIcon: () => null,
@@ -242,5 +235,65 @@ describe("PreferencesPage relay management", () => {
       )
     ).toBeInTheDocument();
     expect(mockConnect).not.toHaveBeenCalled();
+  });
+
+  it("promotes secondary mints and Blossom servers and exposes accessible delete labels", async () => {
+    const helpers = jest.requireMock(
+      "@/utils/nostr/nostr-helper-functions"
+    ) as {
+      getStoredMints: jest.Mock;
+      getStoredBlossomServers: jest.Mock;
+    };
+    helpers.getStoredMints.mockReturnValueOnce([
+      "https://mint.first",
+      "https://mint.second",
+    ]);
+    helpers.getStoredBlossomServers.mockReturnValueOnce([
+      "https://blossom.first",
+      "https://blossom.second",
+    ]);
+
+    render(<PreferencesPage />);
+
+    expect(
+      screen.getByRole("button", { name: "Delete mint https://mint.first" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Delete server https://blossom.first",
+      })
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Set https://mint.second as active mint",
+      })
+    );
+    expect(
+      screen.queryByRole("button", {
+        name: "Set https://mint.second as active mint",
+      })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Set https://mint.first as active mint",
+      })
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Set https://blossom.second as primary server",
+      })
+    );
+    expect(
+      screen.queryByRole("button", {
+        name: "Set https://blossom.second as primary server",
+      })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Set https://blossom.first as primary server",
+      })
+    ).toBeInTheDocument();
   });
 });
