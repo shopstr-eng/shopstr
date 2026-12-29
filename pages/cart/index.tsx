@@ -650,13 +650,19 @@ export default function Component() {
     )
   );
 
+  // Other sellers' checks can finish while this seller's request is pending.
+  const setSellerDiscount = (pubkey: string, percentage: number) => {
+    setAppliedDiscounts((prev) => ({ ...prev, [pubkey]: percentage }));
+  };
+
+  const setSellerDiscountError = (pubkey: string, message: string) => {
+    setDiscountErrors((prev) => ({ ...prev, [pubkey]: message }));
+  };
+
   const handleApplyDiscount = async (pubkey: string) => {
     const code = discountCodes[pubkey];
     if (!code?.trim()) {
-      setDiscountErrors({
-        ...discountErrors,
-        [pubkey]: "Please enter a discount code",
-      });
+      setSellerDiscountError(pubkey, "Please enter a discount code");
       return;
     }
 
@@ -668,21 +674,15 @@ export default function Component() {
       );
 
       if (!response.ok) {
-        setDiscountErrors({
-          ...discountErrors,
-          [pubkey]: "Failed to validate discount code",
-        });
+        setSellerDiscountError(pubkey, "Failed to validate discount code");
         return;
       }
 
       const result = await response.json();
 
       if (result.valid && result.discount_percentage) {
-        setAppliedDiscounts({
-          ...appliedDiscounts,
-          [pubkey]: result.discount_percentage,
-        });
-        setDiscountErrors({ ...discountErrors, [pubkey]: "" });
+        setSellerDiscount(pubkey, result.discount_percentage);
+        setSellerDiscountError(pubkey, "");
 
         // Save to storage
         const discounts = storage.getJson<CartDiscountsMap>(
@@ -694,26 +694,20 @@ export default function Component() {
         };
         storage.setJson(STORAGE_KEYS.CART_DISCOUNTS, discounts);
       } else {
-        setDiscountErrors({
-          ...discountErrors,
-          [pubkey]: "Invalid or expired discount code",
-        });
-        setAppliedDiscounts({ ...appliedDiscounts, [pubkey]: 0 });
+        setSellerDiscountError(pubkey, "Invalid or expired discount code");
+        setSellerDiscount(pubkey, 0);
       }
     } catch (error) {
       console.error("Failed to apply discount:", error);
-      setDiscountErrors({
-        ...discountErrors,
-        [pubkey]: "Failed to apply discount code",
-      });
-      setAppliedDiscounts({ ...appliedDiscounts, [pubkey]: 0 });
+      setSellerDiscountError(pubkey, "Failed to apply discount code");
+      setSellerDiscount(pubkey, 0);
     }
   };
 
   const handleRemoveDiscount = (pubkey: string) => {
     setDiscountCodes({ ...discountCodes, [pubkey]: "" });
-    setAppliedDiscounts({ ...appliedDiscounts, [pubkey]: 0 });
-    setDiscountErrors({ ...discountErrors, [pubkey]: "" });
+    setSellerDiscount(pubkey, 0);
+    setSellerDiscountError(pubkey, "");
 
     // Remove from storage
     const discounts = storage.getJson<CartDiscountsMap>(
