@@ -374,4 +374,38 @@ describe("ShopProfileForm", () => {
       await screen.findByDisplayValue("My Awesome Shop")
     ).toBeInTheDocument();
   });
+
+  test("keeps payment method discounts but not a cleared field on save", async () => {
+    const user = userEvent.setup();
+    const content = {
+      name: "Roastery",
+      freeShippingThreshold: 50,
+      freeShippingCurrency: "USD",
+      paymentMethodDiscounts: { bitcoin: 10 },
+      storefront: { shopSlug: "roastery" },
+    };
+    renderWithProviders(
+      <ShopProfileForm />,
+      new Map([[mockUserPubkey, { pubkey: mockUserPubkey, content }]])
+    );
+    const published = (call: number) =>
+      JSON.parse(mockCreateNostrShopEvent.mock.calls[call][2]);
+
+    await user.clear(await screen.findByDisplayValue("50"));
+    await user.click(screen.getByRole("button", { name: "Save Shop" }));
+    await waitFor(() =>
+      expect(mockCreateNostrShopEvent).toHaveBeenCalledTimes(1)
+    );
+    expect(published(0).paymentMethodDiscounts).toEqual({ bitcoin: 10 });
+    expect(published(0)).not.toHaveProperty("freeShippingThreshold");
+
+    await user.click(screen.getByRole("button", { name: "Storefront" }));
+    await user.click(
+      screen.getByRole("button", { name: "Save Storefront Settings" })
+    );
+    await waitFor(() =>
+      expect(mockCreateNostrShopEvent).toHaveBeenCalledTimes(2)
+    );
+    expect(published(1).paymentMethodDiscounts).toEqual({ bitcoin: 10 });
+  });
 });
