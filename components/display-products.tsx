@@ -1,4 +1,5 @@
 import { useState, useEffect, useContext, useMemo, useRef } from "react";
+import { getSatoshiValue } from "@getalby/lightning-tools";
 import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { NostrEvent } from "../utils/types/types";
 import {
@@ -35,6 +36,8 @@ import {
   MyListingStatusFilter,
   productMatchesStatusFilter,
   productSatisfiesAllFilters,
+  ProductSortOption,
+  sortProducts,
 } from "@/utils/parsers/product-filter-helpers";
 import { fetchNip50ProductSearch } from "@/utils/nostr/fetch-service";
 import {
@@ -54,11 +57,15 @@ import {
 } from "@/utils/storage";
 import { nip19 } from "nostr-tools";
 
+const FIAT_RATE_QUOTE_AMOUNT = 1_000_000;
+
 const DisplayProducts = ({
   focusedPubkey,
   selectedCategories,
   selectedLocation,
   selectedSearch,
+  sortBy,
+  isSortReady = true,
   statusFilter,
   wotFilter,
   isMyListings,
@@ -72,6 +79,8 @@ const DisplayProducts = ({
   selectedCategories: Set<string>;
   selectedLocation: string;
   selectedSearch: string;
+  sortBy?: ProductSortOption;
+  isSortReady?: boolean;
   statusFilter?: MyListingStatusFilter;
   wotFilter?: boolean;
   isMyListings?: boolean;
@@ -113,6 +122,14 @@ const DisplayProducts = ({
   const [filteredFrom, setFilteredFrom] = useState<ProductData[] | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   const [isInitialized, setIsInitialized] = useState(false);
+  const currencyRatesRef = useRef<Record<string, number>>({});
+  const inFlightCurrenciesRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+  const [satsPerUnitByCurrency, setSatsPerUnitByCurrency] = useState<
+    Record<string, number>
+  >({});
+  const prevSortByRef = useRef<ProductSortOption | undefined>(sortBy);
+  const wasSortReadyRef = useRef(isSortReady);
   const prevStatusFilterRef = useRef<MyListingStatusFilter | undefined>(
     statusFilter
   );
@@ -148,23 +165,85 @@ const DisplayProducts = ({
     .filter(Boolean)
     .join("|");
 
-  // Load saved page from session storage on mount
+  // Load saved page from session storage
   useEffect(() => {
     if (typeof window !== "undefined") {
       const storageKey = focusedPubkey
         ? createStorageKey(STORAGE_KEY_PREFIXES.MARKETPLACE_PAGE, focusedPubkey)
         : STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL;
-      const savedPage = storage.getSessionItem(storageKey);
-      if (savedPage) {
-        const pageNum = parseInt(savedPage, 10);
-        if (!isNaN(pageNum) && pageNum > 0) {
-          setCurrentPage(pageNum);
-        }
-      }
+      const savedPage = parseInt(storage.getSessionItem(storageKey) ?? "", 10);
+      // Without a saved page, start at 1 and not at the previous shop's page
+      setCurrentPage(savedPage > 0 ? savedPage : 1);
       setIsInitialized(true);
     }
   }, [focusedPubkey]);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sortBy !== "price-asc" && sortBy !== "price-desc") return;
+    if (!productEvents || productEvents.length === 0) return;
+
+    const currenciesToFetch = Array.from(
+      new Set(
+        productEvents
+          .map((product) => (product.currency || "").trim().toUpperCase())
+          .filter(
+            (currency) =>
+              currency !== "" &&
+              currency !== "SAT" &&
+              currency !== "SATS" &&
+              currency !== "BTC" &&
+              currencyRatesRef.current[currency] === undefined &&
+              !inFlightCurrenciesRef.current.has(currency)
+          )
+      )
+    );
+
+    if (currenciesToFetch.length === 0) return;
+
+    currenciesToFetch.forEach((currency) => {
+      inFlightCurrenciesRef.current.add(currency);
+    });
+
+    Promise.all(
+      currenciesToFetch.map(async (currency) => {
+        try {
+          const sats = await getSatoshiValue({
+            amount: FIAT_RATE_QUOTE_AMOUNT,
+            currency,
+          });
+          const ratePerUnit =
+            typeof sats === "number" && Number.isFinite(sats) && sats > 0
+              ? sats / FIAT_RATE_QUOTE_AMOUNT
+              : null;
+          return ratePerUnit !== null && ratePerUnit > 0
+            ? ([currency, ratePerUnit] as const)
+            : null;
+        } catch {
+          return null;
+        } finally {
+          inFlightCurrenciesRef.current.delete(currency);
+        }
+      })
+    ).then((entries) => {
+      const nextRates: Record<string, number> = {};
+      for (const entry of entries) {
+        if (entry) {
+          currencyRatesRef.current[entry[0]] = entry[1];
+          nextRates[entry[0]] = entry[1];
+        }
+      }
+      if (isMountedRef.current && Object.keys(nextRates).length > 0) {
+        setSatsPerUnitByCurrency((prev) => ({ ...prev, ...nextRates }));
+      }
+    });
+  }, [productEvents, sortBy]);
   useEffect(() => {
     const normalizedSearch = selectedSearch.trim();
 
@@ -294,6 +373,14 @@ const DisplayProducts = ({
 
   useEffect(() => {
     if (!productEvents || !isInitialized) return;
+    if (!isSortReady) {
+      wasSortReadyRef.current = false;
+      return;
+    }
+    if (!wasSortReadyRef.current) {
+      wasSortReadyRef.current = true;
+      prevSortByRef.current = sortBy;
+    }
 
     const baseFiltered = productEvents.filter((product) => {
       if (!isMyListings && !isProductDiscoverable(product)) return false;
@@ -304,12 +391,19 @@ const DisplayProducts = ({
           selectedLocation,
           selectedSearch,
           sellerContext: isMyListings ? undefined : sellerSearchContext,
+          includeInvalidPrices: isMyListings,
         })
       )
         return false;
-      if (!product.currency) return false;
-      if (product.images.length === 0) return false;
-      if (product.contentWarning) return false;
+      // Sellers must see all their own listings to edit or delete them.
+      if (
+        !isMyListings &&
+        (!product.currency ||
+          product.images.length === 0 ||
+          product.contentWarning)
+      ) {
+        return false;
+      }
       if (
         product.pubkey === HIDDEN_LISTINGS_PUBKEY &&
         userPubkey !== product.pubkey
@@ -330,12 +424,13 @@ const DisplayProducts = ({
           )
         : baseFiltered;
 
-    setFilteredProducts(filtered);
+    const sorted = sortBy
+      ? sortProducts(filtered, sortBy, satsPerUnitByCurrency)
+      : filtered;
+
+    setFilteredProducts(sorted);
     setFilteredFrom(productEvents);
-    const newTotalPages = Math.max(
-      1,
-      Math.ceil(filtered.length / itemsPerPage)
-    );
+    const newTotalPages = Math.max(1, Math.ceil(sorted.length / itemsPerPage));
     setTotalPages(newTotalPages);
 
     // Check if filter actually changed (not just from initialization)
@@ -346,14 +441,17 @@ const DisplayProducts = ({
       selectedCategories
     ).join(",")}`;
     const currentFiltersRef = storage.getSessionItem(lastFiltersStorageKey);
+    const sortChanged = prevSortByRef.current !== sortBy;
+    prevSortByRef.current = sortBy;
     const statusFilterChanged = prevStatusFilterRef.current !== statusFilter;
     prevStatusFilterRef.current = statusFilter;
 
     if (
       (currentFiltersRef && currentFiltersRef !== prevFiltersRef) ||
+      sortChanged ||
       statusFilterChanged
     ) {
-      // Filters changed, reset to page 1
+      // Filters or sort changed, reset to page 1
       setCurrentPage(1);
       if (typeof window !== "undefined") {
         const storageKey = focusedPubkey
@@ -364,20 +462,23 @@ const DisplayProducts = ({
           : STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL;
         storage.setSessionItem(storageKey, "1");
       }
-    } else if (currentPage > newTotalPages) {
+    } else {
       // Current page exceeds total pages, go to last page
-      setCurrentPage(newTotalPages);
+      setCurrentPage((page) => Math.min(page, newTotalPages));
     }
 
     storage.setSessionItem(lastFiltersStorageKey, prevFiltersRef);
 
-    onFilteredProductsChange?.(filtered);
+    onFilteredProductsChange?.(sorted);
   }, [
     productEvents,
     selectedSearch,
     selectedLocation,
     selectedCategories,
+    sortBy,
     statusFilter,
+    isSortReady,
+    satsPerUnitByCurrency,
     focusedPubkey,
     isMyListings,
     isInitialized,
@@ -429,6 +530,7 @@ const DisplayProducts = ({
           : []
       );
       productEventContext.removeDeletedProductEvent(productId);
+      setNip50ProductEvents((prev) => prev.filter((e) => e.id !== productId));
     } catch {
       return;
     }
@@ -634,8 +736,7 @@ const DisplayProducts = ({
           )}
         {isMyListings &&
           !isProductsLoading &&
-          (!productEvents.some((product) => product.pubkey === userPubkey) ||
-            (filteredProducts.length === 0 && !hasActiveFilter)) && (
+          !productEvents.some((product) => product.pubkey === userPubkey) && (
             <div className="mt-20 flex flex-grow items-center justify-center py-10">
               <div className="bg-light-fg dark:bg-dark-fg w-full max-w-lg rounded-lg p-8 text-center shadow-lg">
                 <p className="text-light-text dark:text-dark-text text-3xl font-semibold">

@@ -38,6 +38,12 @@ export function formatCardAmount(amount: number): string {
   return exactPriceFormatter.format(amount);
 }
 
+function formatCardPrice(price: number | undefined, currency: string) {
+  return price === undefined
+    ? "No price"
+    : `${formatCardAmount(Number(price))} ${currency}`.trim();
+}
+
 export default function CompactPriceDisplay({
   monetaryInfo,
 }: {
@@ -57,7 +63,7 @@ export default function CompactPriceDisplay({
   return (
     <div className="inline-block h-[30px] max-w-[70%] overflow-hidden rounded-md bg-black px-3 text-ellipsis whitespace-nowrap text-cyan-50 opacity-50">
       <span className="font-semibold">
-        {formatCardAmount(Number(price))} {currency}{" "}
+        {formatCardPrice(price, currency)}{" "}
         {monetaryInfo.shippingType ? getShippingLabel() : ""}{" "}
       </span>
     </div>

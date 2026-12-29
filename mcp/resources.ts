@@ -89,7 +89,14 @@ async function readCatalogPage(uri: string, cursor?: string) {
     events.length > CATALOG_PAGE_SIZE && last
       ? `${last.created_at}_${last.id}`
       : null;
-  const catalog = page.map(buildCatalogEntry);
+  // Hidden listings are dropped after the cursor is taken from the full page, so
+  // paging still moves past them.
+  const catalog = page
+    .filter(
+      ({ tags }) =>
+        getTagValue(tags || [], "visibility")?.toLowerCase() !== "hidden"
+    )
+    .map(buildCatalogEntry);
 
   return {
     contents: [

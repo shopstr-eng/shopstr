@@ -1,5 +1,5 @@
-import { useEffect, useState, useContext } from "react";
-import CryptoJS from "crypto-js";
+import { useEffect, useState, useContext, useRef } from "react";
+import { v4 as uuidv4 } from "uuid";
 import { useRouter } from "next/router";
 import { useForm, Controller } from "react-hook-form";
 import {
@@ -108,6 +108,7 @@ export default function ProductForm({
   const router = useRouter();
   const { theme } = useTheme();
   const [images, setImages] = useState<string[]>([]);
+  const draftId = useRef<string | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
   const [currentSlide, setCurrentSlide] = useState(0);
   const [pubkey, setPubkey] = useState("");
@@ -133,8 +134,9 @@ export default function ProductForm({
       ? {
           "Product Name": oldValues.title,
           Description: oldValues.summary,
-          Price: String(oldValues.price),
-          Currency: oldValues.currency,
+          // Listings from other clients may have no valid price or currency.
+          Price: String(oldValues.price ?? ""),
+          Currency: oldValues.currency || "SAT",
           Location: oldValues.location,
           "Shipping Option": oldValues.shippingType,
           "Shipping Cost": oldValues.shippingCost,
@@ -246,19 +248,13 @@ export default function ProductForm({
     }
 
     setIsPostingOrUpdatingProduct(true);
-    const hashHex = CryptoJS.SHA256(data["Product Name"] as string).toString(
-      CryptoJS.enc.Hex
-    );
+    // Keep one address across retries, even if the seller changes the title.
+    const listingId = oldValues?.d || (draftId.current ??= uuidv4());
 
     const tags: ProductFormValues = [
-      ["d", oldValues?.d || hashHex],
+      ["d", listingId],
       ["alt", ("Product listing: " + data["Product Name"]) as string],
-      [
-        "client",
-        "Shopstr",
-        "31990:" + pubkey + ":" + (oldValues?.d || hashHex),
-        relayHint,
-      ],
+      ["client", "Shopstr", "31990:" + pubkey + ":" + listingId, relayHint],
       ["title", data["Product Name"] as string],
       ["summary", data["Description"] as string],
       ["price", data["Price"] as string, data["Currency"] as string],
@@ -440,6 +436,7 @@ export default function ProductForm({
   };
 
   const clear = () => {
+    draftId.current = null;
     handleModalToggle();
     setImages([]);
     reset();
@@ -461,9 +458,13 @@ export default function ProductForm({
     });
   };
 
-  const currencyOptions = Object.keys(currencySelection).map((code) => ({
-    value: code,
-  }));
+  const currencyCodes = Object.keys(currencySelection);
+  // Listings from other clients may use a currency we don't list. Offer it, so
+  // the select shows the currency that gets published.
+  if (oldValues?.currency && !currencyCodes.includes(oldValues.currency)) {
+    currencyCodes.push(oldValues.currency);
+  }
+  const currencyOptions = currencyCodes.map((code) => ({ value: code }));
 
   return (
     <Modal

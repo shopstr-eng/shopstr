@@ -32,6 +32,57 @@ export const sumProductTotalsInSats = (
     0
   );
 
+export interface SellerCartGroupSummary {
+  itemCount: number;
+  unitCount: number;
+  subtotalSats: number;
+  allPriced: boolean;
+}
+
+/**
+ * Summarizes one seller's grouped cart items (item/unit counts and sats subtotal).
+ * Marks allPriced false while any item's conversion is pending/failed so the UI
+ * avoids flashing partial or 0-sat totals.
+ */
+export const summarizeSellerCartGroup = ({
+  sellerProducts,
+  quantities,
+  productTotalsInSats,
+  satPrices,
+}: {
+  sellerProducts: CartTotalsProduct[];
+  quantities: ProductQuantities;
+  productTotalsInSats: ProductTotalsInSats;
+  satPrices?: Record<string, number | null>;
+}): SellerCartGroupSummary => {
+  let unitCount = 0;
+  let subtotalSats = 0;
+  let allPriced = sellerProducts.length > 0;
+
+  for (const product of sellerProducts) {
+    const qty = quantities[product.id] || 1;
+    unitCount += qty;
+
+    const productTotal = productTotalsInSats[product.id];
+    if (
+      typeof productTotal === "number" &&
+      Number.isFinite(productTotal) &&
+      (!satPrices || satPrices[product.id] !== null)
+    ) {
+      subtotalSats += productTotal;
+    } else {
+      allPriced = false;
+    }
+  }
+
+  return {
+    itemCount: sellerProducts.length,
+    unitCount,
+    subtotalSats,
+    allPriced,
+  };
+};
+
 /**
  * Per-unit shipping cost the cart may charge for a listing, in the listing's
  * own currency. Only "Added Cost" listings carry a fee: every other shipping
