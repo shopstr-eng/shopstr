@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/router";
 import { getLocalStorageData } from "@/utils/nostr/nostr-helper-functions";
 import MintButton from "../../components/wallet/mint-button";
@@ -23,13 +23,29 @@ const Wallet = () => {
     {}
   );
   const [failedMints, setFailedMints] = useState<Record<string, boolean>>({});
+  const [settledMints, setSettledMints] = useState<Record<string, boolean>>({});
+  const loadedOrPendingMintsRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
   const router = useRouter();
 
   const localStorageData = useMemo(() => getLocalStorageData(), []);
-  const { mints, tokens: initialTokens } = localStorageData;
+  const { mints: initialMints, tokens: initialTokens } = localStorageData;
+
+  const liveMints = useLocalStorageSubscription<string[]>(
+    STORAGE_KEYS.MINTS,
+    () => getLocalStorageData().mints,
+    initialMints ?? []
+  );
+
+  // Key by content so a fresh array reference from localStorage doesn't re-run the effect.
+  const mintsKey = useMemo(
+    () => Array.from(new Set((liveMints || []).filter(Boolean))).join("\n"),
+    [liveMints]
+  );
+
   const uniqueMints = useMemo(
-    () => Array.from(new Set((mints || []).filter(Boolean))),
-    [mints]
+    () => (mintsKey ? mintsKey.split("\n") : []),
+    [mintsKey]
   );
 
   const liveTokens = useLocalStorageSubscription<Proof[]>(
@@ -39,55 +55,45 @@ const Wallet = () => {
   );
 
   useEffect(() => {
-    if (uniqueMints.length === 0) {
-      setMintKeysetIds({});
-      setFailedMints({});
-      return;
-    }
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
-    let cancelled = false;
+  useEffect(() => {
+    const activeSet = new Set(uniqueMints);
+    Array.from(loadedOrPendingMintsRef.current).forEach((mintUrl) => {
+      if (!activeSet.has(mintUrl)) {
+        loadedOrPendingMintsRef.current.delete(mintUrl);
+      }
+    });
 
-    const loadMintKeysets = async () => {
-      const results = await Promise.allSettled(
-        uniqueMints.map(async (mintUrl) => {
+    uniqueMints.forEach((mintUrl) => {
+      if (loadedOrPendingMintsRef.current.has(mintUrl)) return;
+      loadedOrPendingMintsRef.current.add(mintUrl);
+
+      void (async () => {
+        try {
           const cashuWallet = new CashuWallet(new CashuMint(mintUrl));
           await cashuWallet.loadMint();
           const keysets = await cashuWallet.keyChain.getKeysets();
-          return {
-            mintUrl,
-            keysetIds: (keysets || []).map((k: MintKeyset) => k.id),
-          };
-        })
-      );
-
-      if (cancelled) return;
-
-      const nextKeysets: Record<string, string[]> = {};
-      const nextFailed: Record<string, boolean> = {};
-
-      results.forEach((result, index) => {
-        const mintUrl = uniqueMints[index]!;
-        if (result.status === "fulfilled") {
-          nextKeysets[result.value.mintUrl] = result.value.keysetIds;
-        } else {
-          nextFailed[mintUrl] = true;
-          console.warn(
-            `Failed to load keysets for mint ${mintUrl}:`,
-            result.reason
-          );
+          if (!isMountedRef.current) return;
+          const ids = (keysets || []).map((k: MintKeyset) => k.id);
+          setMintKeysetIds((prev) => ({ ...prev, [mintUrl]: ids }));
+          setFailedMints((prev) => ({ ...prev, [mintUrl]: false }));
+        } catch (err) {
+          if (!isMountedRef.current) return;
+          setFailedMints((prev) => ({ ...prev, [mintUrl]: true }));
+          console.warn(`Failed to load keysets for mint ${mintUrl}:`, err);
+        } finally {
+          if (isMountedRef.current) {
+            setSettledMints((prev) => ({ ...prev, [mintUrl]: true }));
+          }
         }
-      });
-
-      setMintKeysetIds(nextKeysets);
-      setFailedMints(nextFailed);
-    };
-
-    loadMintKeysets();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [uniqueMints]);
+      })();
+    });
+  }, [mintsKey, uniqueMints]);
 
   const { totalBalance, perMintBalances, unmappedBalance } = useMemo(
     () =>
@@ -141,11 +147,12 @@ const Wallet = () => {
                     </button>
                   )
                 )}
-                {unmappedBalance > 0 && (
-                  <p className="text-xs text-gray-500 italic dark:text-gray-400">
-                    Other / Unmapped: {unmappedBalance} sats
-                  </p>
-                )}
+                {uniqueMints.every((mintUrl) => settledMints[mintUrl]) &&
+                  unmappedBalance > 0 && (
+                    <p className="text-xs text-gray-500 italic dark:text-gray-400">
+                      Other / Unmapped: {unmappedBalance} sats
+                    </p>
+                  )}
               </div>
             )}
             <div className="grid grid-cols-2 gap-4 md:grid-cols-4">

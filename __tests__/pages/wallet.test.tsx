@@ -1,7 +1,14 @@
 import type { ReactNode } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import Wallet from "@/pages/wallet";
 import { getLocalStorageData } from "@/utils/nostr/nostr-helper-functions";
+import { STORAGE_KEYS } from "@/utils/storage";
 
 const mockPush = jest.fn();
 
@@ -109,5 +116,99 @@ describe("Wallet page per-mint balances", () => {
     expect(screen.getByText("Other / Unmapped: 250 sats")).toBeInTheDocument();
 
     warnSpy.mockRestore();
+  });
+
+  it("shows fast mint balance right away while another mint hangs and hides unmapped until settled", async () => {
+    mockedGetLocalStorageData.mockReturnValue({
+      mints: ["https://fast-mint.example", "https://hanging-mint.example"],
+      tokens: [
+        { id: "fast-keyset", amount: 300 },
+        { id: "hanging-keyset", amount: 400 },
+      ],
+    });
+    mockLoadMint.mockImplementation((url: string) =>
+      url === "https://hanging-mint.example"
+        ? new Promise(() => {})
+        : Promise.resolve()
+    );
+    mockGetKeysets.mockResolvedValue([{ id: "fast-keyset" }]);
+
+    render(<Wallet />);
+
+    expect(
+      await screen.findByText("https://fast-mint.example: 300 sats")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Other \/ Unmapped/)).not.toBeInTheDocument();
+  });
+
+  it("does not flash Other / Unmapped on normal load while keysets are still loading", async () => {
+    let resolveLoad!: () => void;
+    mockedGetLocalStorageData.mockReturnValue({
+      mints: ["https://mint-a.example"],
+      tokens: [{ id: "keyset-a", amount: 500 }],
+    });
+    mockLoadMint.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveLoad = resolve;
+        })
+    );
+    mockGetKeysets.mockResolvedValue([{ id: "keyset-a" }]);
+
+    render(<Wallet />);
+
+    expect(screen.getByText("500 sats")).toBeInTheDocument();
+    expect(screen.queryByText(/Other \/ Unmapped/)).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveLoad();
+    });
+
+    expect(
+      await screen.findByText("https://mint-a.example: 500 sats")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Other \/ Unmapped/)).not.toBeInTheDocument();
+  });
+
+  it("subscribes to live STORAGE_KEYS.MINTS updates and loads newly received mint keysets", async () => {
+    mockedGetLocalStorageData.mockReturnValue({
+      mints: ["https://mint-a.example"],
+      tokens: [{ id: "keyset-a", amount: 300 }],
+    });
+    mockLoadMint.mockResolvedValue(undefined);
+    mockGetKeysets.mockImplementation(async (url: string) =>
+      url === "https://mint-a.example"
+        ? [{ id: "keyset-a" }]
+        : [{ id: "keyset-b" }]
+    );
+
+    render(<Wallet />);
+
+    expect(
+      await screen.findByText("https://mint-a.example: 300 sats")
+    ).toBeInTheDocument();
+
+    mockedGetLocalStorageData.mockReturnValue({
+      mints: ["https://mint-a.example", "https://mint-b.example"],
+      tokens: [
+        { id: "keyset-a", amount: 300 },
+        { id: "keyset-b", amount: 700 },
+      ],
+    });
+
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: STORAGE_KEYS.MINTS })
+      );
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: STORAGE_KEYS.TOKENS })
+      );
+    });
+
+    expect(screen.getByText("1000 sats")).toBeInTheDocument();
+    expect(
+      await screen.findByText("https://mint-b.example: 700 sats")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Other \/ Unmapped/)).not.toBeInTheDocument();
   });
 });
