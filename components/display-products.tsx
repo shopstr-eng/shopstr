@@ -1,4 +1,5 @@
-import { useState, useEffect, useContext, useMemo } from "react";
+import { useState, useEffect, useContext, useMemo, useRef } from "react";
+import { getSatoshiValue } from "@getalby/lightning-tools";
 import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { NostrEvent } from "../utils/types/types";
 import {
@@ -31,6 +32,8 @@ import {
   getNip19SearchType,
   isProductDiscoverable,
   productSatisfiesAllFilters,
+  ProductSortOption,
+  sortProducts,
 } from "@/utils/parsers/product-filter-helpers";
 import { fetchNip50ProductSearch } from "@/utils/nostr/fetch-service";
 import {
@@ -50,11 +53,15 @@ import {
 } from "@/utils/storage";
 import { nip19 } from "nostr-tools";
 
+const FIAT_RATE_QUOTE_AMOUNT = 1_000_000;
+
 const DisplayProducts = ({
   focusedPubkey,
   selectedCategories,
   selectedLocation,
   selectedSearch,
+  sortBy,
+  isSortReady = true,
   wotFilter,
   isMyListings,
   setCategories,
@@ -65,6 +72,8 @@ const DisplayProducts = ({
   selectedCategories: Set<string>;
   selectedLocation: string;
   selectedSearch: string;
+  sortBy?: ProductSortOption;
+  isSortReady?: boolean;
   wotFilter?: boolean;
   isMyListings?: boolean;
   setCategories?: (categories: string[]) => void;
@@ -103,6 +112,14 @@ const DisplayProducts = ({
   const [filteredFrom, setFilteredFrom] = useState<ProductData[] | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   const [isInitialized, setIsInitialized] = useState(false);
+  const currencyRatesRef = useRef<Record<string, number>>({});
+  const inFlightCurrenciesRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+  const [satsPerUnitByCurrency, setSatsPerUnitByCurrency] = useState<
+    Record<string, number>
+  >({});
+  const prevSortByRef = useRef<ProductSortOption | undefined>(sortBy);
+  const wasSortReadyRef = useRef(isSortReady);
 
   const router = useRouter();
 
@@ -148,6 +165,72 @@ const DisplayProducts = ({
     }
   }, [focusedPubkey]);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sortBy !== "price-asc" && sortBy !== "price-desc") return;
+    if (!productEvents || productEvents.length === 0) return;
+
+    const currenciesToFetch = Array.from(
+      new Set(
+        productEvents
+          .map((product) => (product.currency || "").trim().toUpperCase())
+          .filter(
+            (currency) =>
+              currency !== "" &&
+              currency !== "SAT" &&
+              currency !== "SATS" &&
+              currency !== "BTC" &&
+              currencyRatesRef.current[currency] === undefined &&
+              !inFlightCurrenciesRef.current.has(currency)
+          )
+      )
+    );
+
+    if (currenciesToFetch.length === 0) return;
+
+    currenciesToFetch.forEach((currency) => {
+      inFlightCurrenciesRef.current.add(currency);
+    });
+
+    Promise.all(
+      currenciesToFetch.map(async (currency) => {
+        try {
+          const sats = await getSatoshiValue({
+            amount: FIAT_RATE_QUOTE_AMOUNT,
+            currency,
+          });
+          const ratePerUnit =
+            typeof sats === "number" && Number.isFinite(sats) && sats > 0
+              ? sats / FIAT_RATE_QUOTE_AMOUNT
+              : null;
+          return ratePerUnit !== null && ratePerUnit > 0
+            ? ([currency, ratePerUnit] as const)
+            : null;
+        } catch {
+          return null;
+        } finally {
+          inFlightCurrenciesRef.current.delete(currency);
+        }
+      })
+    ).then((entries) => {
+      const nextRates: Record<string, number> = {};
+      for (const entry of entries) {
+        if (entry) {
+          currencyRatesRef.current[entry[0]] = entry[1];
+          nextRates[entry[0]] = entry[1];
+        }
+      }
+      if (isMountedRef.current && Object.keys(nextRates).length > 0) {
+        setSatsPerUnitByCurrency((prev) => ({ ...prev, ...nextRates }));
+      }
+    });
+  }, [productEvents, sortBy]);
   useEffect(() => {
     const normalizedSearch = selectedSearch.trim();
 
@@ -277,6 +360,14 @@ const DisplayProducts = ({
 
   useEffect(() => {
     if (!productEvents || !isInitialized) return;
+    if (!isSortReady) {
+      wasSortReadyRef.current = false;
+      return;
+    }
+    if (!wasSortReadyRef.current) {
+      wasSortReadyRef.current = true;
+      prevSortByRef.current = sortBy;
+    }
 
     const filtered = productEvents.filter((product) => {
       if (!isMyListings && !isProductDiscoverable(product)) return false;
@@ -287,12 +378,19 @@ const DisplayProducts = ({
           selectedLocation,
           selectedSearch,
           sellerContext: sellerSearchContext,
+          includeInvalidPrices: isMyListings,
         })
       )
         return false;
-      if (!product.currency) return false;
-      if (product.images.length === 0) return false;
-      if (product.contentWarning) return false;
+      // Sellers must see all their own listings to edit or delete them.
+      if (
+        !isMyListings &&
+        (!product.currency ||
+          product.images.length === 0 ||
+          product.contentWarning)
+      ) {
+        return false;
+      }
       if (
         product.pubkey === HIDDEN_LISTINGS_PUBKEY &&
         userPubkey !== product.pubkey
@@ -302,12 +400,13 @@ const DisplayProducts = ({
       return true;
     });
 
-    setFilteredProducts(filtered);
+    const sorted = sortBy
+      ? sortProducts(filtered, sortBy, satsPerUnitByCurrency)
+      : filtered;
+
+    setFilteredProducts(sorted);
     setFilteredFrom(productEvents);
-    const newTotalPages = Math.max(
-      1,
-      Math.ceil(filtered.length / itemsPerPage)
-    );
+    const newTotalPages = Math.max(1, Math.ceil(sorted.length / itemsPerPage));
     setTotalPages(newTotalPages);
 
     // Check if filter actually changed (not just from initialization)
@@ -317,9 +416,14 @@ const DisplayProducts = ({
     const currentFiltersRef = storage.getSessionItem(
       STORAGE_KEYS.LAST_FILTERS_REF
     );
+    const sortChanged = prevSortByRef.current !== sortBy;
+    prevSortByRef.current = sortBy;
 
-    if (currentFiltersRef && currentFiltersRef !== prevFiltersRef) {
-      // Filters changed, reset to page 1
+    if (
+      (currentFiltersRef && currentFiltersRef !== prevFiltersRef) ||
+      sortChanged
+    ) {
+      // Filters or sort changed, reset to page 1
       setCurrentPage(1);
       if (typeof window !== "undefined") {
         const storageKey = focusedPubkey
@@ -337,12 +441,15 @@ const DisplayProducts = ({
 
     storage.setSessionItem(STORAGE_KEYS.LAST_FILTERS_REF, prevFiltersRef);
 
-    onFilteredProductsChange?.(filtered);
+    onFilteredProductsChange?.(sorted);
   }, [
     productEvents,
     selectedSearch,
     selectedLocation,
     selectedCategories,
+    sortBy,
+    isSortReady,
+    satsPerUnitByCurrency,
     focusedPubkey,
     isMyListings,
     isInitialized,

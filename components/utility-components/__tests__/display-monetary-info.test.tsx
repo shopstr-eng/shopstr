@@ -48,6 +48,11 @@ describe("CompactPriceDisplay", () => {
     expect(screen.getByText(expected)).toBeInTheDocument();
   });
 
+  it("says so when a listing has no price", () => {
+    render(<CompactPriceDisplay monetaryInfo={{ currency: "USD" }} />);
+    expect(screen.getByText("No price")).toBeInTheDocument();
+  });
+
   it("does not round the shipping cost either", () => {
     const monetaryInfo: MonetaryInfo = {
       price: 25,

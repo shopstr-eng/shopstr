@@ -1335,7 +1335,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             "shipping",
             shippingOption,
             params.shippingCost || oldCost || "0",
-            params.currency || oldShipping?.[3] || "",
+            params.currency || oldShipping?.[3] || oldPrice?.[2] || "",
           ]);
         }
         if (params.images) {

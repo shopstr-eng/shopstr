@@ -194,10 +194,12 @@ export const productSatisfiesAllFilters = (
     selectedLocation: string;
     selectedSearch: string;
     sellerContext?: SellerSearchContext;
+    includeInvalidPrices?: boolean;
   }
 ) => {
   return (
-    productSatisfiesPriceFilter(productData) &&
+    (filters.includeInvalidPrices ||
+      productSatisfiesPriceFilter(productData)) &&
     productSatisfiesCategoryFilter(productData, filters.selectedCategories) &&
     productSatisfiesLocationFilter(productData, filters.selectedLocation) &&
     productSatisfiesSearchFilter(
@@ -206,4 +208,90 @@ export const productSatisfiesAllFilters = (
       filters.sellerContext
     )
   );
+};
+
+export type ProductSortOption =
+  "newest" | "oldest" | "price-asc" | "price-desc" | "title-asc";
+
+const SATS_PER_BTC = 100_000_000;
+
+const getNormalizedCurrency = (currency?: string): string =>
+  (currency || "").trim().toUpperCase();
+
+const getSortablePriceInSats = (
+  product: ProductData,
+  satsPerUnitByCurrency?: Record<string, number>
+): number | null => {
+  const rawPrice = Number(product.price);
+  if (!Number.isFinite(rawPrice)) return null;
+
+  const currency = getNormalizedCurrency(product.currency);
+  if (!currency || currency === "SAT" || currency === "SATS") {
+    return rawPrice;
+  }
+  if (currency === "BTC") {
+    return rawPrice * SATS_PER_BTC;
+  }
+
+  const rate = satsPerUnitByCurrency?.[currency];
+  if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) {
+    return rawPrice * rate;
+  }
+
+  return null;
+};
+
+const compareByPrice = (
+  a: ProductData,
+  b: ProductData,
+  direction: "asc" | "desc",
+  satsPerUnitByCurrency?: Record<string, number>
+): number => {
+  const aSats = getSortablePriceInSats(a, satsPerUnitByCurrency);
+  const bSats = getSortablePriceInSats(b, satsPerUnitByCurrency);
+
+  let diff = 0;
+  if (aSats !== null && bSats !== null) {
+    diff = direction === "asc" ? aSats - bSats : bSats - aSats;
+  } else if (aSats !== null || bSats !== null) {
+    // Keep convertible prices ahead of items still missing an exchange rate.
+    return aSats === null ? 1 : -1;
+  } else if (
+    getNormalizedCurrency(a.currency) === getNormalizedCurrency(b.currency)
+  ) {
+    const aRaw = Number(a.price) || 0;
+    const bRaw = Number(b.price) || 0;
+    diff = direction === "asc" ? aRaw - bRaw : bRaw - aRaw;
+  }
+
+  return diff !== 0 ? diff : (b.createdAt || 0) - (a.createdAt || 0);
+};
+
+/**
+ * Returns a sorted copy of products without mutating the input array.
+ */
+export const sortProducts = (
+  products: readonly ProductData[],
+  sortBy: ProductSortOption = "newest",
+  satsPerUnitByCurrency?: Record<string, number>
+): ProductData[] => {
+  const copy = [...products];
+
+  return copy.sort((a, b) => {
+    switch (sortBy) {
+      case "oldest":
+        return (a.createdAt || 0) - (b.createdAt || 0);
+      case "price-asc":
+        return compareByPrice(a, b, "asc", satsPerUnitByCurrency);
+      case "price-desc":
+        return compareByPrice(a, b, "desc", satsPerUnitByCurrency);
+      case "title-asc": {
+        const diff = (a.title || "").localeCompare(b.title || "");
+        return diff !== 0 ? diff : (b.createdAt || 0) - (a.createdAt || 0);
+      }
+      case "newest":
+      default:
+        return (b.createdAt || 0) - (a.createdAt || 0);
+    }
+  });
 };
