@@ -256,6 +256,9 @@ const NWCSettingsPage = () => {
 
             <Input
               isClearable
+              type="password"
+              name="nwc-connection-string"
+              autoComplete="off"
               label="Nostr Wallet Connect String"
               placeholder="nostr+walletconnect://..."
               value={nwcString}
@@ -269,6 +272,8 @@ const NWCSettingsPage = () => {
             />
 
             <Input
+              name="nwc-wallet-passphrase"
+              autoComplete="new-password"
               label="Wallet Passphrase"
               placeholder="Enter a passphrase to encrypt this connection"
               value={passphrase}

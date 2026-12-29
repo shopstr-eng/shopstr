@@ -311,4 +311,14 @@ describe("MarketplacePage Component", () => {
     expect(nip19.decode).not.toHaveBeenCalled();
     expect(findPubkeyByProfileSlug).not.toHaveBeenCalled();
   });
+
+  it("disables browser credential autofill on the Marketplace search input", () => {
+    renderComponent({});
+    const searchInput = screen.getByPlaceholderText(
+      "Search by name, price, or seller"
+    );
+    expect(searchInput).toHaveAttribute("type", "search");
+    expect(searchInput).toHaveAttribute("name", "marketplace-search");
+    expect(searchInput).toHaveAttribute("autocomplete", "off");
+  });
 });

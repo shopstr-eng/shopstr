@@ -54,12 +54,16 @@ jest.mock("@heroui/react", () => ({
     label,
     isDisabled,
     type,
+    name,
+    autoComplete,
   }: {
     value?: string;
     onValueChange?: (val: string) => void;
     label: string;
     isDisabled?: boolean;
     type?: string;
+    name?: string;
+    autoComplete?: string;
   }) => (
     <label>
       {label}
@@ -67,6 +71,8 @@ jest.mock("@heroui/react", () => ({
         aria-label={label}
         disabled={isDisabled}
         type={type || "text"}
+        name={name}
+        autoComplete={autoComplete}
         value={value}
         onChange={(event) => onValueChange?.(event.target.value)}
       />
@@ -234,5 +240,31 @@ describe("NWCSettingsPage", () => {
         screen.getByText("Supports: sendPayment, getBalance")
       ).toBeInTheDocument();
     });
+  });
+
+  it("marks NWC connection string and passphrase fields against credential autofill", () => {
+    render(
+      <NWCContext.Provider
+        value={{
+          nwcString: null,
+          legacyNWCString: null,
+          nwcInfo: null,
+          hasStoredConnection: false,
+          hasLegacyConnection: false,
+          isUnlocked: false,
+        }}
+      >
+        <NWCSettingsPage />
+      </NWCContext.Provider>
+    );
+
+    const nwcInput = screen.getByLabelText("Nostr Wallet Connect String");
+    const passphraseInput = screen.getByLabelText("Wallet Passphrase");
+
+    expect(nwcInput).toHaveAttribute("type", "password");
+    expect(nwcInput).toHaveAttribute("name", "nwc-connection-string");
+    expect(nwcInput).toHaveAttribute("autocomplete", "off");
+    expect(passphraseInput).toHaveAttribute("name", "nwc-wallet-passphrase");
+    expect(passphraseInput).toHaveAttribute("autocomplete", "new-password");
   });
 });

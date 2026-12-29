@@ -17,10 +17,12 @@ jest.mock("@/utils/STATIC-VARIABLES", () => ({
 jest.mock("@heroui/react", () => {
   const originalModule = jest.requireActual("@heroui/react");
   const MockInput = React.forwardRef(
-    ({ value, onChange, onKeyDown }: any, ref: any) => (
+    ({ value, onChange, onKeyDown, name, autoComplete }: any, ref: any) => (
       <input
         ref={ref}
         type="password"
+        name={name}
+        autoComplete={autoComplete}
         value={value}
         onChange={onChange}
         onKeyDown={onKeyDown}
@@ -185,5 +187,13 @@ describe("PassphraseChallengeModal", () => {
 
     expect(input).toHaveFocus();
     expect(mockActionOnSubmit).not.toHaveBeenCalled();
+  });
+
+  it("isolates passphrase input from browser password autofill", () => {
+    render(<PassphraseChallengeModal {...defaultProps} />);
+    const input = screen.getByLabelText("Passphrase");
+    expect(input).toHaveAttribute("name", "wallet-unlock-passphrase");
+    expect(input).toHaveAttribute("autocomplete", "off");
+    expect(input.closest("form")).toHaveAttribute("autocomplete", "off");
   });
 });

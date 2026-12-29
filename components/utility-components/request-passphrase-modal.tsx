@@ -103,74 +103,83 @@ export default function PassphraseChallengeModal({
         <ModalHeader className="text-light-text dark:text-dark-text flex flex-col gap-1">
           Enter Passphrase
         </ModalHeader>
-        <ModalBody>
-          <Input
-            className="text-light-text dark:text-dark-text"
-            autoFocus
-            ref={passphraseInputRef}
-            variant="flat"
-            label="Passphrase"
-            labelPlacement="inside"
-            type={showPassword ? "text" : "password"}
-            onChange={(e) => setPassphraseInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") onSubmit();
-            }}
-            value={passphraseInput}
-            endContent={
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                className="text-gray-400"
-              >
-                {showPassword ? (
-                  <EyeSlashIcon className="h-5 w-5" />
-                ) : (
-                  <EyeIcon className="h-5 w-5" />
-                )}
-              </button>
-            }
-          />
-          <div className="mt-4 flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={remindToggled}
-              onChange={() => setRemindToggled(!remindToggled)}
+        <form
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+          }}
+        >
+          <ModalBody>
+            <Input
+              className="text-light-text dark:text-dark-text"
+              autoFocus
+              ref={passphraseInputRef}
+              name="wallet-unlock-passphrase"
+              autoComplete="off"
+              variant="flat"
+              label="Passphrase"
+              labelPlacement="inside"
+              type={showPassword ? "text" : "password"}
+              onChange={(e) => setPassphraseInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") onSubmit();
+              }}
+              value={passphraseInput}
+              endContent={
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="text-gray-400"
+                >
+                  {showPassword ? (
+                    <EyeSlashIcon className="h-5 w-5" />
+                  ) : (
+                    <EyeIcon className="h-5 w-5" />
+                  )}
+                </button>
+              }
             />
-            <label className="text-light-text dark:text-dark-text">
-              Remember passphrase for this session
-            </label>
-          </div>
-          {error && (
-            <div className="mt-2 text-sm text-red-500">{error.message}</div>
-          )}
-        </ModalBody>
-
-        <ModalFooter>
-          <Button
-            color="danger"
-            variant="light"
-            onClick={onCancel}
-            isDisabled={isLoading}
-          >
-            Cancel
-          </Button>
-
-          <Button
-            className={buttonClassName}
-            type="submit"
-            onClick={onSubmit}
-            isDisabled={isLoading}
-          >
-            {isLoading ? (
-              <div className="flex items-center justify-center">
-                <ShopstrSpinner />
-              </div>
-            ) : (
-              "Submit"
+            <div className="mt-4 flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={remindToggled}
+                onChange={() => setRemindToggled(!remindToggled)}
+              />
+              <label className="text-light-text dark:text-dark-text">
+                Remember passphrase for this session
+              </label>
+            </div>
+            {error && (
+              <div className="mt-2 text-sm text-red-500">{error.message}</div>
             )}
-          </Button>
-        </ModalFooter>
+          </ModalBody>
+
+          <ModalFooter>
+            <Button
+              color="danger"
+              variant="light"
+              onClick={onCancel}
+              isDisabled={isLoading}
+            >
+              Cancel
+            </Button>
+
+            <Button
+              className={buttonClassName}
+              type="submit"
+              onClick={onSubmit}
+              isDisabled={isLoading}
+            >
+              {isLoading ? (
+                <div className="flex items-center justify-center">
+                  <ShopstrSpinner />
+                </div>
+              ) : (
+                "Submit"
+              )}
+            </Button>
+          </ModalFooter>
+        </form>
       </ModalContent>
     </Modal>
   );
