@@ -1,4 +1,4 @@
-import { useEffect, useState, useContext, useMemo } from "react";
+import { useEffect, useState, useContext, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import {
@@ -216,6 +216,7 @@ export default function Component() {
   const [cartUpdateMessage, setCartUpdateMessage] = useState("");
   const [isRepricingCart, setIsRepricingCart] = useState(false);
   const [showClearCartModal, setShowClearCartModal] = useState(false);
+  const clearCartGenerationRef = useRef(0);
   const [sfSellerPubkey, setSfSellerPubkey] = useState("");
   const [sfShopSlug, setSfShopSlug] = useState("");
   const [excludedItemCount, setExcludedItemCount] = useState(0);
@@ -395,6 +396,8 @@ export default function Component() {
         setIsValidatingDiscounts(true);
       }
 
+      const clearGenerationAtStart = clearCartGenerationRef.current;
+
       const validatedDiscounts = await Promise.all(
         Object.entries(discounts).map(async ([pubkey, data]) => {
           if (!data || typeof data !== "object") return null;
@@ -436,7 +439,13 @@ export default function Component() {
         })
       );
 
-      if (isCancelled) {
+      if (
+        isCancelled ||
+        clearCartGenerationRef.current !== clearGenerationAtStart
+      ) {
+        if (!isCancelled) {
+          setIsValidatingDiscounts(false);
+        }
         return;
       }
 
@@ -633,6 +642,7 @@ export default function Component() {
   };
 
   const handleClearCart = () => {
+    clearCartGenerationRef.current += 1;
     if (sfSellerPubkey) {
       const cartContent = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
       saveCart(
@@ -694,12 +704,18 @@ export default function Component() {
       return;
     }
 
+    const clearGenerationAtStart = clearCartGenerationRef.current;
+
     try {
       const response = await fetch(
         `/api/db/discount-codes?validate=true&code=${encodeURIComponent(
           code
         )}&pubkey=${pubkey}`
       );
+
+      if (clearCartGenerationRef.current !== clearGenerationAtStart) {
+        return;
+      }
 
       if (!response.ok) {
         setDiscountErrors({
@@ -710,6 +726,10 @@ export default function Component() {
       }
 
       const result = await response.json();
+
+      if (clearCartGenerationRef.current !== clearGenerationAtStart) {
+        return;
+      }
 
       if (result.valid && result.discount_percentage) {
         setAppliedDiscounts({
@@ -735,6 +755,9 @@ export default function Component() {
         setAppliedDiscounts({ ...appliedDiscounts, [pubkey]: 0 });
       }
     } catch (error) {
+      if (clearCartGenerationRef.current !== clearGenerationAtStart) {
+        return;
+      }
       console.error("Failed to apply discount:", error);
       setDiscountErrors({
         ...discountErrors,
@@ -913,8 +936,8 @@ export default function Component() {
                                 Seller: {sellerName}
                               </h2>
                               <span className="text-sm font-medium text-gray-600 dark:text-gray-300">
-                                {sellerSummary.unitCount}{" "}
-                                {sellerSummary.unitCount === 1
+                                {sellerSummary.itemCount}{" "}
+                                {sellerSummary.itemCount === 1
                                   ? "item"
                                   : "items"}
                                 {sellerSummary.allPriced
@@ -1289,7 +1312,13 @@ export default function Component() {
           <ConfirmationModal
             isOpen={showClearCartModal}
             title="Clear shopping cart?"
-            message="Remove all items and applied discount codes from your cart? This cannot be undone."
+            message={
+              sfSellerPubkey
+                ? `Remove all items and any applied discount code from ${getSellerName(
+                    sfSellerPubkey
+                  )} in your cart? Items from other shops will be kept.`
+                : "Remove all items and applied discount codes from your cart? This cannot be undone."
+            }
             confirmText="Clear Cart"
             cancelText="Keep Items"
             isDangerous={true}
