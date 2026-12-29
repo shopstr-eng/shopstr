@@ -287,12 +287,19 @@ const DisplayProducts = ({
           selectedLocation,
           selectedSearch,
           sellerContext: sellerSearchContext,
+          includeInvalidPrices: isMyListings,
         })
       )
         return false;
-      if (!product.currency) return false;
-      if (product.images.length === 0) return false;
-      if (product.contentWarning) return false;
+      // Sellers must see all their own listings to edit or delete them.
+      if (
+        !isMyListings &&
+        (!product.currency ||
+          product.images.length === 0 ||
+          product.contentWarning)
+      ) {
+        return false;
+      }
       if (
         product.pubkey === HIDDEN_LISTINGS_PUBKEY &&
         userPubkey !== product.pubkey

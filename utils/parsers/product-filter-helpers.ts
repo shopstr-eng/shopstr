@@ -194,10 +194,12 @@ export const productSatisfiesAllFilters = (
     selectedLocation: string;
     selectedSearch: string;
     sellerContext?: SellerSearchContext;
+    includeInvalidPrices?: boolean;
   }
 ) => {
   return (
-    productSatisfiesPriceFilter(productData) &&
+    (filters.includeInvalidPrices ||
+      productSatisfiesPriceFilter(productData)) &&
     productSatisfiesCategoryFilter(productData, filters.selectedCategories) &&
     productSatisfiesLocationFilter(productData, filters.selectedLocation) &&
     productSatisfiesSearchFilter(

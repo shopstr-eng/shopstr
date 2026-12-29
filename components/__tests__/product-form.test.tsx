@@ -358,6 +358,97 @@ it.each(["0", "0.5"])(
   }
 );
 
+describe("listings without a valid price or currency", () => {
+  function renderPriceEdit(priceTag?: string[]) {
+    const event = {
+      ...previousEvent,
+      tags: [...previousEvent.tags, ...(priceTag ? [priceTag] : [])],
+    };
+    const parsed = parseTags(event)!;
+    renderEdit(event, "my-listing", {
+      price: parsed.price,
+      currency: parsed.currency,
+    });
+  }
+  const priceInput = () => screen.getByRole("spinbutton", { name: "Price" });
+
+  it("edits a listing with no currency in the default currency", async () => {
+    renderPriceEdit(["price", "25"]);
+    expect(priceInput()).toHaveValue(25);
+    expect(screen.getByRole("combobox")).toHaveValue("SAT");
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+      "price",
+      "25",
+      "SAT",
+    ]);
+  });
+
+  it.each([
+    ["no price tag", undefined, "SAT"],
+    ["an invalid price", ["price", "ask me", "USD"], "USD"],
+  ])(
+    "asks for a price when the listing has %s",
+    async (_case, priceTag, currency) => {
+      renderPriceEdit(priceTag);
+      expect(priceInput()).toHaveValue(null);
+      submitEdit();
+      expect(
+        await screen.findByText("A price is required.")
+      ).toBeInTheDocument();
+      expect(PostListing).not.toHaveBeenCalled();
+
+      fireEvent.change(priceInput(), { target: { value: "40" } });
+      submitEdit();
+      await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+      expect(
+        jest
+          .mocked(PostListing)
+          .mock.calls[0]![0].filter(([name]) => name === "price")
+      ).toEqual([["price", "40", currency]]);
+    }
+  );
+
+  it.each([
+    ["BTC", ["price", "0.5", "BTC"]],
+    ["usd", ["price", "25", "usd"]],
+  ])(
+    "shows and publishes the unlisted currency %s",
+    async (currency, priceTag) => {
+      renderPriceEdit(priceTag);
+      expect(screen.getByRole("combobox")).toHaveValue(currency);
+
+      fireEvent.change(priceInput(), { target: { value: "50000" } });
+      submitEdit();
+      await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+      expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+        "price",
+        "50000",
+        currency,
+      ]);
+    }
+  );
+
+  it("lets the seller switch from an unlisted currency", async () => {
+    renderPriceEdit(["price", "0.5", "BTC"]);
+    fireEvent.change(priceInput(), { target: { value: "50000" } });
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "SAT" },
+    });
+    expect(screen.getByRole("combobox")).toHaveValue("SAT");
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+      "price",
+      "50000",
+      "SAT",
+    ]);
+  });
+});
+
 it("keeps a listing sold out after a description edit", async () => {
   renderEdit(
     { ...previousEvent, tags: [...previousEvent.tags, ["quantity", "0"]] },
