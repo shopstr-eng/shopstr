@@ -12,7 +12,6 @@ import {
   fetchCachedEvents,
   fetchShopProfileByPubkeyFromDb,
 } from "@/utils/db/db-service";
-import { RESERVED_STOREFRONT_SLUGS } from "@/utils/storefront-slug";
 import { createGiftWrapEvent } from "@/utils/nostr/gift-wrap";
 import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
 import {
@@ -31,6 +30,7 @@ import {
   signAndPublishEventWithDelivery,
 } from "@/utils/mcp/nostr-signing";
 import { registerWriteTools } from "@/mcp/tools/write-tools";
+import { RESERVED_STOREFRONT_SLUGS } from "@/utils/storefront-slug";
 import { parseProductEvent } from "@/utils/parsers/canonical-product-parser";
 import {
   fetchProductByIdFromDb,
