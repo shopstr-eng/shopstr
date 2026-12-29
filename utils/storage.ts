@@ -60,6 +60,7 @@ export const STORAGE_KEYS = {
   LEGACY_CASHU_WALLET_RELAYS: "cashuWalletRelays",
   LAST_FILTERS_REF: "last-filters-ref",
   MARKETPLACE_PAGE_GENERAL: "marketplace-page-general",
+  MARKETPLACE_SORT_GENERAL: "marketplace-sort-general",
 } as const;
 
 export const STORAGE_KEY_PREFIXES = {
@@ -67,6 +68,7 @@ export const STORAGE_KEY_PREFIXES = {
   USER_PROFILE: "shopstr:user-profile:",
   PAYMENT_REQUEST_SENT_AT: "shopstr.escrow.paymentRequestSentAt.",
   MARKETPLACE_PAGE: "marketplace-page-",
+  MARKETPLACE_SORT: "marketplace-sort-",
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
