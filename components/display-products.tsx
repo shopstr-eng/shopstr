@@ -303,7 +303,7 @@ const DisplayProducts = ({
           selectedCategories,
           selectedLocation,
           selectedSearch,
-          sellerContext: sellerSearchContext,
+          sellerContext: isMyListings ? undefined : sellerSearchContext,
         })
       )
         return false;
@@ -339,12 +339,13 @@ const DisplayProducts = ({
     setTotalPages(newTotalPages);
 
     // Check if filter actually changed (not just from initialization)
+    const lastFiltersStorageKey = isMyListings
+      ? STORAGE_KEYS.MY_LISTINGS_LAST_FILTERS_REF
+      : STORAGE_KEYS.LAST_FILTERS_REF;
     const prevFiltersRef = `${selectedSearch}-${selectedLocation}-${Array.from(
       selectedCategories
     ).join(",")}`;
-    const currentFiltersRef = storage.getSessionItem(
-      STORAGE_KEYS.LAST_FILTERS_REF
-    );
+    const currentFiltersRef = storage.getSessionItem(lastFiltersStorageKey);
     const statusFilterChanged = prevStatusFilterRef.current !== statusFilter;
     prevStatusFilterRef.current = statusFilter;
 
@@ -368,7 +369,7 @@ const DisplayProducts = ({
       setCurrentPage(newTotalPages);
     }
 
-    storage.setSessionItem(STORAGE_KEYS.LAST_FILTERS_REF, prevFiltersRef);
+    storage.setSessionItem(lastFiltersStorageKey, prevFiltersRef);
 
     onFilteredProductsChange?.(filtered);
   }, [
@@ -538,6 +539,11 @@ const DisplayProducts = ({
     isProductsLoading ||
     isNip50SearchLoading ||
     (isFilteringPending && filteredProducts.length === 0);
+  const hasActiveFilter =
+    selectedSearch.trim() !== "" ||
+    selectedCategories.size > 0 ||
+    selectedLocation.trim() !== "" ||
+    (Boolean(statusFilter) && statusFilter !== "all");
 
   return (
     <>
@@ -606,7 +612,7 @@ const DisplayProducts = ({
         {isMyListings &&
           !isLoadingProducts &&
           filteredProducts.length === 0 &&
-          productEvents.some((product) => product.pubkey === userPubkey) && (
+          hasActiveFilter && (
             <div className="mt-20 flex flex-grow items-center justify-center py-10">
               <div className="bg-light-fg dark:bg-dark-fg w-full max-w-lg rounded-lg p-8 text-center shadow-lg">
                 <p className="text-light-text dark:text-dark-text text-3xl font-semibold">
@@ -628,7 +634,8 @@ const DisplayProducts = ({
           )}
         {isMyListings &&
           !isProductsLoading &&
-          !productEvents.some((product) => product.pubkey === userPubkey) && (
+          (!productEvents.some((product) => product.pubkey === userPubkey) ||
+            (filteredProducts.length === 0 && !hasActiveFilter)) && (
             <div className="mt-20 flex flex-grow items-center justify-center py-10">
               <div className="bg-light-fg dark:bg-dark-fg w-full max-w-lg rounded-lg p-8 text-center shadow-lg">
                 <p className="text-light-text dark:text-dark-text text-3xl font-semibold">

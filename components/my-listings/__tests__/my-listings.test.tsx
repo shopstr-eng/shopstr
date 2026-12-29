@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import type { ComponentProps } from "react";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
@@ -374,35 +374,49 @@ describe("MyListingsPage", () => {
       ).toBeNull();
     });
 
-    test("wires search input, status chips, and clear callback to DisplayProducts", () => {
-      expect(
-        screen.getByRole("button", { name: "All (0)" })
-      ).toBeInTheDocument();
-      expect(
-        screen.getByRole("button", { name: "Active (0)" })
-      ).toBeInTheDocument();
-      expect(
-        screen.getByRole("button", { name: "Sold (0)" })
-      ).toBeInTheDocument();
-      expect(
-        screen.getByRole("button", { name: "Hidden (0)" })
-      ).toBeInTheDocument();
-      expect(
-        screen.getByRole("button", { name: "Outdated (0)" })
-      ).toBeInTheDocument();
+    test("debounces search input and wires status chips and clear callback to DisplayProducts", () => {
+      jest.useFakeTimers();
+      try {
+        expect(
+          screen.getByRole("button", { name: "All (0)" })
+        ).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "Active (0)" })
+        ).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "Sold (0)" })
+        ).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "Hidden (0)" })
+        ).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "Outdated (0)" })
+        ).toBeInTheDocument();
 
-      fireEvent.change(screen.getByLabelText("Search my listings"), {
-        target: { value: "miner" },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Sold (0)" }));
+        fireEvent.change(screen.getByLabelText("Search my listings"), {
+          target: { value: "miner" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Sold (0)" }));
 
-      const mockDisplay = screen.getByTestId("display-products-mock");
-      expect(mockDisplay).toHaveAttribute("data-search", "miner");
-      expect(mockDisplay).toHaveAttribute("data-status-filter", "sold");
+        const mockDisplay = screen.getByTestId("display-products-mock");
+        // Not passed before debounce delay
+        expect(mockDisplay).toHaveAttribute("data-search", "");
+        expect(mockDisplay).toHaveAttribute("data-status-filter", "sold");
 
-      fireEvent.click(screen.getByRole("button", { name: "Trigger clear" }));
-      expect(mockDisplay).toHaveAttribute("data-search", "");
-      expect(mockDisplay).toHaveAttribute("data-status-filter", "all");
+        act(() => {
+          jest.advanceTimersByTime(500);
+        });
+        expect(mockDisplay).toHaveAttribute("data-search", "miner");
+
+        fireEvent.click(screen.getByRole("button", { name: "Trigger clear" }));
+        act(() => {
+          jest.advanceTimersByTime(500);
+        });
+        expect(mockDisplay).toHaveAttribute("data-search", "");
+        expect(mockDisplay).toHaveAttribute("data-status-filter", "all");
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 });

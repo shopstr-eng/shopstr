@@ -11,6 +11,7 @@ import { ShopProfile } from "../../utils/types/types";
 import { sanitizeUrl } from "@braintree/sanitize-url";
 import SideShopNav from "../home/side-shop-nav";
 import DiscountCodes from "./discount-codes";
+import { useDebounce } from "@/utils/hooks/useDebounce";
 import {
   MyListingStatusCounts,
   MyListingStatusFilter,
@@ -27,6 +28,7 @@ const MyListingsPage = () => {
   );
   const [categories, setCategories] = useState([""]);
   const [listingSearch, setListingSearch] = useState("");
+  const debouncedSearch = useDebounce(listingSearch, 500);
   const [statusFilter, setStatusFilter] =
     useState<MyListingStatusFilter>("all");
   const [listingCounts, setListingCounts] = useState<MyListingStatusCounts>({
@@ -317,7 +319,7 @@ const MyListingsPage = () => {
                   aria-label="Search my listings"
                   className="text-light-text dark:text-dark-text max-w-md"
                   isClearable
-                  placeholder="Search listings by title, description, price, or currency..."
+                  placeholder="Search listings by title, description, or price..."
                   startContent={
                     <MagnifyingGlassIcon
                       aria-hidden="true"
@@ -377,7 +379,7 @@ const MyListingsPage = () => {
                 focusedPubkey={usersPubkey}
                 selectedCategories={selectedCategories}
                 selectedLocation={""}
-                selectedSearch={listingSearch}
+                selectedSearch={debouncedSearch}
                 statusFilter={statusFilter}
                 isMyListings={true}
                 setCategories={setCategories}

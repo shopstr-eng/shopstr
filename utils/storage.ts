@@ -59,6 +59,7 @@ export const STORAGE_KEYS = {
   LEGACY_CHATS: "chats",
   LEGACY_CASHU_WALLET_RELAYS: "cashuWalletRelays",
   LAST_FILTERS_REF: "last-filters-ref",
+  MY_LISTINGS_LAST_FILTERS_REF: "my-listings-last-filters-ref",
   MARKETPLACE_PAGE_GENERAL: "marketplace-page-general",
 } as const;
 

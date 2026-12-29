@@ -30,6 +30,7 @@ import type {
   MyListingStatusCounts,
   MyListingStatusFilter,
 } from "@/utils/parsers/product-filter-helpers";
+import { STORAGE_KEYS } from "@/utils/storage";
 
 jest.mock("next/router", () => ({
   __esModule: true,
@@ -1423,5 +1424,146 @@ describe("DisplayProducts empty state", () => {
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(onClearFilters).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not match seller shop name when searching in My Listings", async () => {
+    const mug: NostrEvent = {
+      ...listing,
+      pubkey: "viewer-pubkey",
+      id: "seller-mug",
+      created_at: 20,
+      tags: [
+        ["d", "mug-item"],
+        ["title", "Ceramic Mug"],
+        ["price", "15", "USD"],
+        ["image", "https://example.com/mug.png"],
+      ],
+    };
+    const shirt: NostrEvent = {
+      ...listing,
+      pubkey: "viewer-pubkey",
+      id: "seller-shirt",
+      created_at: 10,
+      tags: [
+        ["d", "shirt-item"],
+        ["title", "Cotton Shirt"],
+        ["price", "20", "USD"],
+        ["image", "https://example.com/shirt.png"],
+      ],
+    };
+
+    render(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "mug",
+        productEvents: [mug, shirt],
+        shopData: new Map([
+          ["viewer-pubkey", { content: { name: "Mug House" } } as ShopProfile],
+        ]),
+        isMyListings: true,
+      })
+    );
+
+    expect(await screen.findByText("Ceramic Mug")).toBeInTheDocument();
+    expect(screen.queryByText("Cotton Shirt")).not.toBeInTheDocument();
+  });
+
+  it("does not show No listings match your filter when no filter is active on My Listings", async () => {
+    const cwOnly: NostrEvent = {
+      ...listing,
+      pubkey: "viewer-pubkey",
+      id: "cw-only",
+      tags: [
+        ["d", "cw-item"],
+        ["title", "Warned Item"],
+        ["price", "15", "USD"],
+        ["image", "https://example.com/cw.png"],
+        ["content-warning", "nsfw"],
+      ],
+    };
+
+    render(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "",
+        productEvents: [cwOnly],
+        isMyListings: true,
+        statusFilter: "all",
+        onClearFilters: jest.fn(),
+      })
+    );
+
+    expect(await screen.findByText("No products found...")).toBeInTheDocument();
+    expect(
+      screen.queryByText("No listings match your filter.")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Clear filters" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps Marketplace saved page 3 after searching in My Listings", async () => {
+    window.sessionStorage.clear();
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+
+    const manyProducts: NostrEvent[] = Array.from({ length: 85 }, (_, i) => {
+      const num = String(i + 1).padStart(2, "0");
+      return {
+        ...listing,
+        id: `product-${num}`,
+        created_at: 1000 + i,
+        tags: [
+          ["d", `item-${num}`],
+          ["title", `Listing ${num}`],
+          ["price", "1000", "sats"],
+          ["image", "https://example.com/item.png"],
+        ],
+      } as NostrEvent;
+    });
+
+    const marketplaceFirst = render(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+      })
+    );
+
+    expect(
+      await screen.findByText("Showing 1 to 42 of 85 products")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText("3"));
+    expect(
+      await screen.findByText("Showing 85 to 85 of 85 products")
+    ).toBeInTheDocument();
+    marketplaceFirst.unmount();
+
+    const myListingsMount = render(
+      buildDisplayProducts({
+        nostr,
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "beans",
+        productEvents: [{ ...listing, pubkey: "viewer-pubkey" }],
+        isMyListings: true,
+      })
+    );
+    expect(await screen.findByText("Coffee Beans")).toBeInTheDocument();
+    myListingsMount.unmount();
+
+    render(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+      })
+    );
+    expect(
+      await screen.findByText("Showing 85 to 85 of 85 products")
+    ).toBeInTheDocument();
+    expect(
+      window.sessionStorage.getItem(STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL)
+    ).toBe("3");
   });
 });
