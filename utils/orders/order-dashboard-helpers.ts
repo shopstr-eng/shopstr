@@ -1,4 +1,5 @@
 import { nip19 } from "nostr-tools";
+import { getStockUnits } from "@/utils/payments/listing-pricing";
 
 export type OrderStatusFilter =
   "all" | "pending" | "confirmed" | "shipped" | "completed" | "canceled";
@@ -161,6 +162,30 @@ export function escapeCsvCell(value: unknown): string {
   return text;
 }
 
+export function getOrderProductLabels(
+  order: Pick<
+    DashboardOrderRecord,
+    "orderId" | "productTitle" | "quantity" | "selectedBulkOption"
+  >
+) {
+  const bundleSize = order.selectedBulkOption;
+  // Web checkout counts bundles. MCP's create-order already sends total units.
+  const units =
+    order.orderId.startsWith("mcp_") && order.quantity !== undefined
+      ? order.quantity
+      : getStockUnits(order.quantity ?? 1, bundleSize);
+  const productLabel = `${order.productTitle ?? "Unknown Product"} x ${units}`;
+  let bundleLabel: string | undefined;
+  if (bundleSize && bundleSize > 1) {
+    const bundles = units / bundleSize;
+    bundleLabel =
+      Number.isInteger(bundles) && bundles > 1
+        ? `${bundles} bundles of ${bundleSize} units`
+        : `Bundle: ${bundleSize} units`;
+  }
+  return { productLabel, bundleLabel };
+}
+
 export function buildOrdersCsv(
   orders: readonly DashboardOrderRecord[],
   options: { includeTypeColumn?: boolean } = {}
@@ -186,9 +211,6 @@ export function buildOrdersCsv(
 
   const rows = orders.map((order) => {
     const counterparty = getOrderCounterpartyPubkey(order);
-    const productLabel = `${order.productTitle ?? "Unknown Product"} x ${
-      order.selectedBulkOption || order.quantity || 1
-    }`;
     const formattedDate =
       Number.isFinite(order.orderCreatedAt) && order.orderCreatedAt > 0
         ? new Date(order.orderCreatedAt * 1000).toISOString()
@@ -204,7 +226,7 @@ export function buildOrdersCsv(
       formattedDate,
       order.address || "",
       order.pickupLocation || "",
-      productLabel,
+      getOrderProductLabels(order).productLabel,
       order.paymentMethod || "",
       order.carrier || "",
       order.tracking || "",

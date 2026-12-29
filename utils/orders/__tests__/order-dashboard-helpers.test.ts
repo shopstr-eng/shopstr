@@ -152,6 +152,30 @@ describe("order-dashboard-helpers", () => {
       expect(escapeCsvCell('Line 1, "quoted"')).toBe('"Line 1, ""quoted"""');
     });
 
+    it.each([
+      [3, 6, 18],
+      [undefined, 6, 6],
+      [3, 1, 3],
+      [3, undefined, 3],
+    ])(
+      "exports quantity %s with bundle size %s as %i units",
+      (quantity, selectedBulkOption, units) => {
+        const csv = buildOrdersCsv([
+          makeOrder({ quantity, selectedBulkOption }),
+        ]);
+        expect(csv).toContain(`,Raw Whole Milk x ${units},`);
+      }
+    );
+
+    it("does not multiply the unit count already sent by MCP", () => {
+      const order = makeOrder({
+        orderId: "mcp_1700000000000_1234abcd",
+        quantity: 18,
+        selectedBulkOption: 6,
+      });
+      expect(buildOrdersCsv([order])).toContain(",Raw Whole Milk x 18,");
+    });
+
     it("builds a complete CSV with optional Type column and sanitized values", () => {
       const csv = buildOrdersCsv(
         [
