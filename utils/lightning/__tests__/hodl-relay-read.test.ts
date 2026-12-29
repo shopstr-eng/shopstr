@@ -23,7 +23,7 @@ describe("HODL server relay reads (#1036)", () => {
     jest.clearAllMocks();
   });
 
-  it("resolveHodlSellerAddress queries getDefaultRelays without blastr and accepts majority quorum", async () => {
+  it("resolveHodlSellerAddress queries getDefaultRelays without blastr and returns address when all relays complete", async () => {
     const sk = generateSecretKey();
     const pubkey = getPublicKey(sk);
     const profileEvent = finalizeEvent(
@@ -37,8 +37,8 @@ describe("HODL server relay reads (#1036)", () => {
     );
     mockFetchWithRelayStatus.mockResolvedValue({
       events: [profileEvent],
-      complete: false,
-      respondedRelays: 4,
+      complete: true,
+      respondedRelays: 5,
       totalRelays: 5,
     });
 
@@ -48,6 +48,31 @@ describe("HODL server relay reads (#1036)", () => {
     expect(mockNostrManager).toHaveBeenCalledWith(getDefaultRelays());
     expect(mockNostrManager.mock.calls[0]?.[0]).not.toContain(
       "wss://sendit.nosflare.com"
+    );
+    expect(mockClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolveHodlSellerAddress refuses an outdated lud16 on a partial quorum read", async () => {
+    const sk = generateSecretKey();
+    const pubkey = getPublicKey(sk);
+    const outdatedProfileEvent = finalizeEvent(
+      {
+        kind: 0,
+        tags: [],
+        content: JSON.stringify({ lud16: "old-seller@example.com" }),
+        created_at: Math.floor(Date.now() / 1000) - 3600,
+      },
+      sk
+    );
+    mockFetchWithRelayStatus.mockResolvedValue({
+      events: [outdatedProfileEvent],
+      complete: false,
+      respondedRelays: 3,
+      totalRelays: 5,
+    });
+
+    await expect(resolveHodlSellerAddress(pubkey)).rejects.toThrow(
+      "Profile lookup incomplete"
     );
     expect(mockClose).toHaveBeenCalledTimes(1);
   });

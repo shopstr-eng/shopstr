@@ -1440,6 +1440,95 @@ describe("fetchHodlReleaseEvents", () => {
       })
     ).resolves.toEqual([]);
   });
+
+  it("throws HodlRelayUnavailableError when fetchWithRelayStatus returns [] on a partial quorum read", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [],
+        complete: false,
+        respondedRelays: 3,
+        totalRelays: 5,
+      }),
+      fetchWithStatus: jest.fn(),
+    };
+
+    await expect(
+      fetchHodlReleaseEvents({
+        nostr: nostr as any,
+        paymentHash: PAYMENT_HASH,
+      })
+    ).rejects.toMatchObject({
+      name: "HodlRelayUnavailableError",
+      reason: "relay_connection_failure",
+    });
+    expect(nostr.fetchWithStatus).not.toHaveBeenCalled();
+  });
+
+  it("throws HodlRelayUnavailableError instead of returning a stale ruling on a partial quorum read", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [
+          mkReleaseEvent({
+            pubkey: "arbiter-a",
+            created_at: 100,
+            tags: [
+              ["d", PAYMENT_HASH],
+              ["decision", "release:seller"],
+            ],
+          }),
+        ],
+        complete: false,
+        respondedRelays: 3,
+        totalRelays: 5,
+      }),
+      fetchWithStatus: jest.fn(),
+    };
+
+    await expect(
+      fetchHodlReleaseEvents({
+        nostr: nostr as any,
+        paymentHash: PAYMENT_HASH,
+      })
+    ).rejects.toMatchObject({
+      name: "HodlRelayUnavailableError",
+      reason: "relay_connection_failure",
+    });
+    expect(nostr.fetchWithStatus).not.toHaveBeenCalled();
+  });
+
+  it("returns rulings when fetchWithRelayStatus completes across all relays", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [
+          mkReleaseEvent({
+            pubkey: "arbiter-a",
+            created_at: 200,
+            tags: [
+              ["d", PAYMENT_HASH],
+              ["decision", "release:buyer"],
+            ],
+          }),
+        ],
+        complete: true,
+        respondedRelays: 5,
+        totalRelays: 5,
+      }),
+    };
+
+    const results = await fetchHodlReleaseEvents({
+      nostr: nostr as any,
+      paymentHash: PAYMENT_HASH,
+    });
+
+    expect(results).toEqual([
+      {
+        orderId: PAYMENT_HASH,
+        decision: "release:buyer",
+        authorPubkey: "arbiter-a",
+        createdAt: 200,
+      },
+    ]);
+  });
 });
 
 describe("fetchHodlDisputeEvents", () => {

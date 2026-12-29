@@ -1,7 +1,7 @@
 import { Invoice, LightningAddress } from "@getalby/lightning-tools";
 import { verifyEvent } from "nostr-tools";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
-import { getDefaultRelays, hasRelayQuorum } from "@/utils/nostr/relay-config";
+import { getDefaultRelays } from "@/utils/nostr/relay-config";
 import {
   withHodlPayout,
   listOwedHodlPayouts,
@@ -47,7 +47,7 @@ export async function resolveHodlSellerAddress(
       undefined,
       10_000
     );
-    if (!hasRelayQuorum(result)) throw new Error("Profile lookup incomplete");
+    if (!result.complete) throw new Error("Profile lookup incomplete");
     const event = result.events
       .filter((e) => e.kind === 0 && e.pubkey === pubkey && verifyEvent(e))
       .sort((a, b) => b.created_at - a.created_at)[0];

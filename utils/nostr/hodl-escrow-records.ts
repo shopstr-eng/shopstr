@@ -154,8 +154,15 @@ async function fetchHodlEvents(params: {
   filter: NostrFilter;
   timeoutMs?: number;
   description: string;
+  requireComplete?: boolean;
 }): Promise<NostrEvent[]> {
-  const { nostr, filter, timeoutMs, description } = params;
+  const {
+    nostr,
+    filter,
+    timeoutMs,
+    description,
+    requireComplete = false,
+  } = params;
 
   try {
     const result =
@@ -172,7 +179,8 @@ async function fetchHodlEvents(params: {
             undefined,
             timeoutMs
           );
-    if (!hasRelayQuorum(result)) throw new Error("Incomplete relay lookup");
+    const ok = requireComplete ? result.complete : hasRelayQuorum(result);
+    if (!ok) throw new Error("Incomplete relay lookup");
     return result.events;
   } catch {
     // The underlying error is deliberately not chained on: it comes from relay
@@ -813,6 +821,7 @@ export async function fetchHodlReleaseEvents(params: {
     },
     timeoutMs,
     description: "look up arbiter rulings for this order",
+    requireComplete: true,
   });
 
   const newestByAuthor = new Map<string, ParsedHodlReleaseEvent>();
