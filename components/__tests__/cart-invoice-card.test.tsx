@@ -2239,15 +2239,65 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
     expect(await screen.findByText("Lightning Invoice")).toBeInTheDocument();
   });
 
+  it("requires separate answers and sends each seller only their own answer", async () => {
+    const products = [
+      makeCartProduct({
+        id: "print",
+        title: "Print",
+        pubkey: "artist",
+        required: "Dedication",
+      }),
+      makeCartProduct({
+        id: "book",
+        title: "Book",
+        pubkey: "author",
+        required: "Email",
+      }),
+    ];
+    mockGetLocalStorageData.mockReturnValue({
+      ...DEFAULT_LOCAL_STORAGE_DATA,
+      tokens: [{ id: "ks1", amount: 4000, secret: "s1" }],
+    });
+    const { setCashuPaymentSent } = renderCartInvoiceCard(products);
+    fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+    const pay = screen.getByRole("button", { name: /Pay with Cashu/ });
+    expect(pay).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Print.*Dedication/), {
+      target: { value: "For Sam" },
+    });
+    const email = screen.getByLabelText(/Book.*Email/);
+    fireEvent.change(email, { target: { value: "  " } });
+    expect(pay).toBeDisabled();
+    fireEvent.change(email, { target: { value: "sam@example.com" } });
+    expect(pay).toBeEnabled();
+    mockFetchJsonOnce(makeCartQuoteResponse(products));
+    fireEvent.click(pay);
+    await waitFor(
+      () => expect(setCashuPaymentSent).toHaveBeenCalledWith(true),
+      { timeout: 9000 }
+    );
+    const answers = mockConstructGiftWrappedEvent.mock.calls
+      .filter(([, , message]) =>
+        message.startsWith("Additional customer information:")
+      )
+      .map(([, recipient, message]) => [recipient, message]);
+    expect(answers).toEqual([
+      ["artist", "Additional customer information: For Sam"],
+      ["author", "Additional customer information: sam@example.com"],
+    ]);
+  }, 12000);
+
   function renderMixedShippingAndPickupCart(
     pickupQuantity = 1,
-    pickupLocations?: string[]
+    pickupLocations?: string[],
+    required?: string
   ) {
     const shipped = makeCartProduct({
       id: "shipped-item",
       pubkey: "seller_shipped",
       title: "Poster",
       shippingType: "Added Cost",
+      required,
     });
     const pickup = makeCartProduct({
       id: "pickup-item",
@@ -2326,14 +2376,17 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
     );
   }, 12000);
 
-  it("includes the address only in the HODL payload for the item being shipped", async () => {
+  it("keeps the address and customer answer with the shipped HODL item", async () => {
     const mockHodlEnabled = jest.mocked(isHodlEscrowFeatureEnabled);
     const mockHodlQuote = jest.mocked(quoteHodlCheckout);
     mockHodlEnabled.mockReturnValue(true);
     mockHodlQuote.mockResolvedValue(1000);
     try {
-      renderMixedShippingAndPickupCart(1, ["Bakery counter"]);
+      renderMixedShippingAndPickupCart(1, ["Bakery counter"], "Dedication");
       fireEvent.click(screen.getByRole("button", { name: /^Pickup/ }));
+      fireEvent.change(screen.getByLabelText(/Dedication/), {
+        target: { value: "For Sam" },
+      });
       fireEvent.change(screen.getByLabelText(/Bakery Box - Pickup Location/i), {
         target: { value: "Bakery counter" },
       });
@@ -2359,6 +2412,7 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
           formType: "shipping",
           fulfillment: expect.objectContaining({
             address: "Grace Hopper, 456 Oak Ave, Arlington, VA, 22201, USA",
+            additionalInfo: "For Sam",
           }),
         })
       );
@@ -2367,6 +2421,7 @@ describe("shouldUseShipping / shouldUseContact — combined-mode routing", () =>
       )?.[1];
       expect(pickup?.formType).toBe("contact");
       expect(pickup?.fulfillment?.address).toBeUndefined();
+      expect(pickup?.fulfillment?.additionalInfo).toBeUndefined();
       expect(pickup?.fulfillment?.pickupLocation).toBe("Bakery counter");
     } finally {
       mockHodlEnabled.mockReturnValue(false);

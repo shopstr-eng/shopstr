@@ -30,6 +30,21 @@ describe("SettingsBreadCrumbs", () => {
     expect(screen.getByText("User Profile")).toBeInTheDocument();
   });
 
+  test("names and links the Nostr Wallet Connect page", () => {
+    mockedUseRouter.mockReturnValue({
+      pathname: "/settings/nostr-wallet-connect",
+      push: mockRouterPush,
+    });
+
+    render(<SettingsBreadCrumbs />);
+
+    fireEvent.click(screen.getByText("Nostr Wallet Connect"));
+
+    expect(mockRouterPush).toHaveBeenCalledWith(
+      "/settings/nostr-wallet-connect"
+    );
+  });
+
   test("applies correct opacity styles for active and inactive items", () => {
     mockedUseRouter.mockReturnValue({
       pathname: "/settings/shop-profile",

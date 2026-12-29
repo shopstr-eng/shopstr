@@ -175,6 +175,9 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   // The storefront block from the last loaded shop event. Save Shop on the
   // Basic Info tab keeps it, so an empty URL field never drops the design.
   const loadedStorefrontRef = useRef<StorefrontConfig | null>(null);
+  // Fields of the last loaded shop event that this form does not edit, such as
+  // paymentMethodDiscounts (set through MCP). Saving must not drop them.
+  const uneditedFieldsRef = useRef({});
   const [siteHost, setSiteHost] = useState("shopstr.market");
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -229,6 +232,12 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
     (config: any) => {
       if (!config) return;
       loadedStorefrontRef.current = config.storefront ?? null;
+      uneditedFieldsRef.current = {
+        ...config,
+        freeShippingThreshold: undefined,
+        freeShippingCurrency: undefined,
+        storefront: undefined,
+      };
       reset({
         name: config.name || "",
         about: config.about || "",
@@ -396,6 +405,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       ? parseFloat(freeShippingThreshold)
       : undefined;
     const transformedData: any = {
+      ...uneditedFieldsRef.current,
       name: data.name || "",
       about: data.about || "",
       ui: {
@@ -607,6 +617,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       const formPicture = watch("picture");
       const formBanner = watch("banner");
       const transformedData: any = {
+        ...uneditedFieldsRef.current,
         name: formName || shop?.content?.name || "",
         about: formAbout || shop?.content?.about || "",
         ui: {

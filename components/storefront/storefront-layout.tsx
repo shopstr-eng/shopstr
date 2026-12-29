@@ -570,7 +570,7 @@ export default function StorefrontLayout({
               </div>
 
               <button
-                className="flex h-8 w-8 items-center justify-center rounded md:hidden"
+                className="flex h-8 w-8 items-center justify-center rounded lg:hidden"
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
                 style={{ color: navTextColor }}
               >
@@ -585,7 +585,7 @@ export default function StorefrontLayout({
 
           {mobileMenuOpen && (
             <div
-              className="border-t md:hidden"
+              className="border-t lg:hidden"
               style={{
                 backgroundColor: colors.secondary,
                 borderColor: colors.primary + "22",
@@ -632,7 +632,7 @@ export default function StorefrontLayout({
                   );
                 })}
               {isLoggedIn && userPubkey ? (
-                <div className="px-4 py-3">
+                <div className="px-4 py-3 md:hidden">
                   <ProfileWithDropdown
                     pubkey={userPubkey}
                     baseClassname="flex-shrink-0 hover:bg-opacity-80 rounded-3xl"
@@ -651,7 +651,7 @@ export default function StorefrontLayout({
                     onOpen();
                     setMobileMenuOpen(false);
                   }}
-                  className="block w-full px-6 py-3 text-left text-sm font-medium"
+                  className="block w-full px-6 py-3 text-left text-sm font-medium md:hidden"
                   style={{ color: navTextColor + "CC" }}
                 >
                   Sign In

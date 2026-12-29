@@ -121,7 +121,9 @@
     "@babel/core": "7.29.7",
     "@humanfs/node": "0.16.8",
     "protobufjs": "7.6.6",
-    "js-yaml": "4.3.2"
+    "js-yaml": "4.3.2",
+    "jsdom": "27.4.0",
+    "parse5": "8.1.1"
   },
   "resolutions": {
     "@types/react": "19.2.17",
