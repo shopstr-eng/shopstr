@@ -376,6 +376,43 @@ describe("listings without a valid price or currency", () => {
       ).toEqual([["price", "40", currency]]);
     }
   );
+
+  it.each([
+    ["BTC", ["price", "0.5", "BTC"]],
+    ["usd", ["price", "25", "usd"]],
+  ])(
+    "shows and publishes the unlisted currency %s",
+    async (currency, priceTag) => {
+      renderPriceEdit(priceTag);
+      expect(screen.getByRole("combobox")).toHaveValue(currency);
+
+      fireEvent.change(priceInput(), { target: { value: "50000" } });
+      submitEdit();
+      await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+      expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+        "price",
+        "50000",
+        currency,
+      ]);
+    }
+  );
+
+  it("lets the seller switch from an unlisted currency", async () => {
+    renderPriceEdit(["price", "0.5", "BTC"]);
+    fireEvent.change(priceInput(), { target: { value: "50000" } });
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "SAT" },
+    });
+    expect(screen.getByRole("combobox")).toHaveValue("SAT");
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+      "price",
+      "50000",
+      "SAT",
+    ]);
+  });
 });
 
 it("keeps a listing sold out after a description edit", async () => {

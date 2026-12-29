@@ -462,9 +462,13 @@ export default function ProductForm({
     });
   };
 
-  const currencyOptions = Object.keys(currencySelection).map((code) => ({
-    value: code,
-  }));
+  const currencyCodes = Object.keys(currencySelection);
+  // Listings from other clients may use a currency we don't list. Offer it, so
+  // the select shows the currency that gets published.
+  if (oldValues?.currency && !currencyCodes.includes(oldValues.currency)) {
+    currencyCodes.push(oldValues.currency);
+  }
+  const currencyOptions = currencyCodes.map((code) => ({ value: code }));
 
   return (
     <Modal
