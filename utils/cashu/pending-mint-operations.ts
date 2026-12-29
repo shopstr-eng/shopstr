@@ -1,9 +1,18 @@
 import { Wallet as CashuWallet, Proof } from "@cashu/cashu-ts";
 import { withMintRetry } from "./mint-retry-service";
+import { claimMintQuote } from "./claim-mint-quote";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 
 export type PendingMintQuoteStatus =
   "awaiting_payment" | "paid_unclaimed" | "claimed" | "failed_terminal";
+
+/** Which seed counters (NUT-13) the outputs of a mint quote were made from. */
+export interface MintQuoteOutputs {
+  seedId: string;
+  keysetId: string;
+  start: number;
+  count: number;
+}
 
 export interface PendingMintQuote {
   quoteId: string;
@@ -15,6 +24,7 @@ export interface PendingMintQuote {
   attempts: number;
   status: PendingMintQuoteStatus;
   lastErrorMessage?: string;
+  outputs?: MintQuoteOutputs;
 }
 
 /**
@@ -109,6 +119,8 @@ export interface RecoveryDeps {
    * Caller is responsible for the v3+ `await wallet.loadMint()` call.
    */
   buildWallet: (mintUrl: string) => Promise<CashuWallet>;
+  /** Cashu wallet key the seed comes from. Without it secrets are random. */
+  cashuPrivkey?: string;
   /**
    * Persist newly-recovered proofs (typically: append to local tokens,
    * publish a kind-7375 wallet event). Throwing aborts the recovery so the
@@ -202,8 +214,11 @@ async function runRecoverPendingMintQuotes(
       }
 
       try {
-        const proofs = await withMintRetry(
-          () => wallet.mintProofsBolt11(quote.amount, quote.quoteId),
+        const proofs = await claimMintQuote(
+          wallet,
+          quote.quoteId,
+          quote.amount,
+          deps.cashuPrivkey,
           { maxAttempts: 4, perAttemptTimeoutMs: 15000, totalTimeoutMs: 90000 }
         );
         if (proofs && proofs.length > 0) {

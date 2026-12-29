@@ -25,11 +25,7 @@ import {
   getLocalStorageData,
   publishProofEvent,
 } from "@/utils/nostr/nostr-helper-functions";
-import {
-  Mint as CashuMint,
-  Wallet as CashuWallet,
-  Proof,
-} from "@cashu/cashu-ts";
+import type { Proof, Wallet as CashuWallet } from "@cashu/cashu-ts";
 import QRCode from "qrcode";
 import FailureModal from "@/components/utility-components/failure-modal";
 import { TRANSACTION_TYPES } from "@/utils/types/types";
@@ -42,6 +38,9 @@ import {
   MintOperationError,
   withMintRetry,
 } from "@/utils/cashu/mint-retry-service";
+import { claimMintQuote } from "@/utils/cashu/claim-mint-quote";
+import { createCashuWallet } from "@/utils/cashu/wallet-seed";
+import { CashuWalletContext } from "@/utils/context/context";
 import { toCashuMintAmountSats } from "@/utils/cashu/payment-amount";
 import { getUniqueProofs } from "@/utils/nostr/fetch-service";
 import {
@@ -68,6 +67,7 @@ const MintButton = () => {
 
   const { signer } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
+  const { cashuPrivkey } = useContext(CashuWalletContext);
 
   const { mints } = getLocalStorageData();
 
@@ -96,7 +96,7 @@ const MintButton = () => {
     let pr: string;
     let hash: string;
     try {
-      wallet = new CashuWallet(new CashuMint(mints[0]!));
+      wallet = createCashuWallet(mints[0]!, cashuPrivkey);
       await wallet.loadMint();
 
       ({ request: pr, quote: hash } = await withMintRetry(
@@ -226,8 +226,11 @@ const MintButton = () => {
       markMintQuotePaid(hash);
 
       try {
-        const proofs = await withMintRetry(
-          () => wallet.mintProofsBolt11(invoiceAmount, hash),
+        const proofs = await claimMintQuote(
+          wallet,
+          hash,
+          invoiceAmount,
+          cashuPrivkey,
           { maxAttempts: 5, perAttemptTimeoutMs: 15000, totalTimeoutMs: 60000 }
         );
         if (proofs && proofs.length > 0) {

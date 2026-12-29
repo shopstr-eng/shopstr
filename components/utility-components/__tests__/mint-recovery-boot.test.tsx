@@ -7,6 +7,10 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import {
+  CashuWalletContext,
+  CashuWalletContextInterface,
+} from "@/utils/context/context";
+import {
   getPendingMintQuotes,
   recordPendingMintQuote,
 } from "@/utils/cashu/pending-mint-operations";
@@ -64,6 +68,7 @@ function renderWithContexts(
     isAuthStateResolved?: boolean;
     isLoggedIn?: boolean;
     strictMode?: boolean;
+    wallet?: Partial<CashuWalletContextInterface>;
   }
 ) {
   const signer = (overrides?.signer ?? {
@@ -83,7 +88,17 @@ function renderWithContexts(
           newSigner: jest.fn(),
         }}
       >
-        {ui}
+        <CashuWalletContext.Provider
+          value={{
+            proofEvents: [],
+            cashuMints: [],
+            cashuProofs: [],
+            isLoading: false,
+            ...overrides?.wallet,
+          }}
+        >
+          {ui}
+        </CashuWalletContext.Provider>
       </SignerContext.Provider>
     </NostrContext.Provider>,
     { reactStrictMode: overrides?.strictMode ?? false }
@@ -352,6 +367,22 @@ describe("MintRecoveryBoot", () => {
 
     await Promise.resolve();
     expect(mockMintProofsBolt11).not.toHaveBeenCalled();
+    expect(getPendingMintQuotes()).toHaveLength(1);
+  });
+
+  it("waits for the wallet key before claiming", async () => {
+    recordPendingMintQuote({
+      quoteId: "quote-waits",
+      mintUrl: "https://mint.example",
+      amount: 100,
+      invoice: "lnbc100n1...",
+      status: "paid_unclaimed",
+    });
+
+    renderWithContexts(<MintRecoveryBoot />, { wallet: { isLoading: true } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(mockLoadMint).not.toHaveBeenCalled();
     expect(getPendingMintQuotes()).toHaveLength(1);
   });
 });

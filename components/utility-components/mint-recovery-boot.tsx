@@ -1,9 +1,5 @@
 import { useContext, useEffect, useRef } from "react";
-import {
-  Mint as CashuMint,
-  Wallet as CashuWallet,
-  Proof,
-} from "@cashu/cashu-ts";
+import type { Proof } from "@cashu/cashu-ts";
 import {
   PendingMintQuote,
   recoverPendingMintQuotes,
@@ -14,6 +10,8 @@ import {
   NostrContext,
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
+import { createCashuWallet } from "@/utils/cashu/wallet-seed";
+import { CashuWalletContext } from "@/utils/context/context";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
 
@@ -30,6 +28,8 @@ import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
 export function MintRecoveryBoot(): null {
   const { signer, isAuthStateResolved, isLoggedIn } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
+  const { isLoading: isWalletLoading, cashuPrivkey } =
+    useContext(CashuWalletContext);
   const ranOnceRef = useRef(false);
 
   useEffect(() => {
@@ -45,16 +45,20 @@ export function MintRecoveryBoot(): null {
       return;
     }
 
+    // The wallet key arrives with the wallet, and the claim needs it.
+    if (isWalletLoading) return;
+
     ranOnceRef.current = true;
 
     (async () => {
       try {
         const result = await recoverPendingMintQuotes({
           buildWallet: async (mintUrl: string) => {
-            const wallet = new CashuWallet(new CashuMint(mintUrl));
+            const wallet = createCashuWallet(mintUrl, cashuPrivkey);
             await wallet.loadMint();
             return wallet;
           },
+          cashuPrivkey,
           onProofsClaimed: async (quote: PendingMintQuote, proofs: Proof[]) => {
             // Once wallet.mintProofsBolt11 has returned bearer proofs, they
             // must always be persisted even if this effect has already cleaned
@@ -118,7 +122,14 @@ export function MintRecoveryBoot(): null {
         console.warn("[mint-recovery] boot pass failed:", err);
       }
     })();
-  }, [signer, nostr, isAuthStateResolved, isLoggedIn]);
+  }, [
+    signer,
+    nostr,
+    isAuthStateResolved,
+    isLoggedIn,
+    isWalletLoading,
+    cashuPrivkey,
+  ]);
 
   return null;
 }
