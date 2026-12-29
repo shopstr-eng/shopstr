@@ -26,8 +26,18 @@ jest.mock("@heroui/react", () => {
     ModalHeader: content,
     ModalBody: content,
     ModalFooter: content,
-    Button: ({ children, onClick, type }: ComponentProps<"button">) => (
-      <button type={type ?? "button"} onClick={onClick}>
+    Button: ({
+      children,
+      onClick,
+      type,
+      disabled,
+      isDisabled,
+    }: ComponentProps<"button"> & { isDisabled?: boolean }) => (
+      <button
+        type={type ?? "button"}
+        disabled={disabled || isDisabled}
+        onClick={onClick}
+      >
         {children}
       </button>
     ),
@@ -539,6 +549,91 @@ it("blocks flash sale publication while stock is zero", async () => {
   fireEvent.click(flashSale);
   submitEdit();
   await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+});
+
+it("creates a new listing with untouched Size Quantities and priced Volumes and Weights without crashing", async () => {
+  const newEvent = { ...previousEvent, id: "created-event" };
+  const addNewlyCreatedProductEvent = jest.fn();
+  jest.mocked(PostListing).mockResolvedValue(newEvent);
+
+  renderWithCheckoutContext(
+    <ProductForm showModal handleModalToggle={jest.fn()} />,
+    {
+      signer: { pubkey: "seller_pubkey" },
+      product: {
+        productEvents: [],
+        addNewlyCreatedProductEvent,
+        removeDeletedProductEvent: jest.fn(),
+      },
+    }
+  );
+
+  fireEvent.click(screen.getAllByRole("button", { name: "Upload" })[0]!);
+  fireEvent.change(screen.getByRole("textbox", { name: "Product name" }), {
+    target: { value: "Cotton T-Shirt" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Description" }), {
+    target: { value: "Soft organic cotton tee" },
+  });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Price" }), {
+    target: { value: "500" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Location" }), {
+    target: { value: "Worldwide" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Category" }), {
+    target: { value: "Clothing" },
+  });
+
+  toggleAdditionalOptions();
+  fireEvent.change(screen.getByRole("textbox", { name: "Sizes" }), {
+    target: { value: "SM,MD" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Volumes" }), {
+    target: { value: "Pint" },
+  });
+  fireEvent.change(
+    within(screen.getByText("Pint:").parentElement!).getByRole("spinbutton"),
+    { target: { value: "1500" } }
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Weights" }), {
+    target: { value: "1 lb" },
+  });
+  fireEvent.change(
+    within(screen.getByText("1 lb:").parentElement!).getByRole("spinbutton"),
+    { target: { value: "2000" } }
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "List Product" }));
+
+  await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+  const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+  expect(tags).toEqual(
+    expect.arrayContaining([
+      ["size", "SM", "0"],
+      ["size", "MD", "0"],
+      ["volume", "Pint", "1500"],
+      ["weight", "1 lb", "2000"],
+    ])
+  );
+  expect(addNewlyCreatedProductEvent).toHaveBeenCalledWith(newEvent);
+});
+
+it("re-enables the submit button and shows an error message when PostListing fails", async () => {
+  const consoleErrorSpy = jest
+    .spyOn(console, "error")
+    .mockImplementation(() => {});
+  renderEdit(previousEvent, "my-listing");
+  jest.mocked(PostListing).mockRejectedValueOnce(new Error("Signer rejected"));
+
+  const editButton = screen.getByRole("button", { name: "Edit Product" });
+  fireEvent.click(editButton);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Failed to publish listing. Please try again."
+  );
+  expect(editButton).toBeEnabled();
+  consoleErrorSpy.mockRestore();
 });
 
 it.each([

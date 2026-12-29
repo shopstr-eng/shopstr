@@ -110,6 +110,7 @@ export default function ProductForm({
   const [images, setImages] = useState<string[]>([]);
   const draftId = useRef<string | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
+  const [publishError, setPublishError] = useState<string | null>(null);
   const [currentSlide, setCurrentSlide] = useState(0);
   const [pubkey, setPubkey] = useState("");
   const [relayHint, setRelayHint] = useState("");
@@ -175,6 +176,10 @@ export default function ProductForm({
           "Shipping Option": "N/A",
           Status: "active",
           "Pickup Locations": [""],
+          "Size Quantities": new Map<string, number>(),
+          "Volume Prices": new Map<string, number>(),
+          "Weight Prices": new Map<string, number>(),
+          "Bulk Prices": [],
         },
   });
 
@@ -247,191 +252,201 @@ export default function ProductForm({
       setImageError(null);
     }
 
+    setPublishError(null);
     setIsPostingOrUpdatingProduct(true);
-    // Keep one address across retries, even if the seller changes the title.
-    const listingId = oldValues?.d || (draftId.current ??= uuidv4());
+    try {
+      // Keep one address across retries, even if the seller changes the title.
+      const listingId = oldValues?.d || (draftId.current ??= uuidv4());
 
-    const tags: ProductFormValues = [
-      ["d", listingId],
-      ["alt", ("Product listing: " + data["Product Name"]) as string],
-      ["client", "Shopstr", "31990:" + pubkey + ":" + listingId, relayHint],
-      ["title", data["Product Name"] as string],
-      ["summary", data["Description"] as string],
-      ["price", data["Price"] as string, data["Currency"] as string],
-      ["location", data["Location"] as string],
-      [
-        "shipping",
-        data["Shipping Option"] as string,
-        data["Shipping Cost"] ? (data["Shipping Cost"] as string) : "0",
-        data["Currency"] as string,
-      ],
-    ];
+      const tags: ProductFormValues = [
+        ["d", listingId],
+        ["alt", ("Product listing: " + data["Product Name"]) as string],
+        ["client", "Shopstr", "31990:" + pubkey + ":" + listingId, relayHint],
+        ["title", data["Product Name"] as string],
+        ["summary", data["Description"] as string],
+        ["price", data["Price"] as string, data["Currency"] as string],
+        ["location", data["Location"] as string],
+        [
+          "shipping",
+          data["Shipping Option"] as string,
+          data["Shipping Cost"] ? (data["Shipping Cost"] as string) : "0",
+          data["Currency"] as string,
+        ],
+      ];
 
-    if (isHidden) {
-      tags.push(["visibility", "hidden"]);
-    } else if (oldValues?.visibility === "pre-order") {
-      tags.push(["visibility", "pre-order"]);
-    }
-
-    images.forEach((image) => {
-      tags.push(["image", image]);
-    });
-
-    // An edited listing already has "shopstr" among its categories.
-    new Set([...(data["Category"] as string).split(","), "shopstr"]).forEach(
-      (category) => tags.push(["t", category])
-    );
-
-    if (quantity !== undefined) {
-      tags.push(["quantity", String(quantity)]);
-    }
-
-    if (data["Sizes"]) {
-      const sizesArray = Array.isArray(data["Sizes"])
-        ? data["Sizes"]
-        : (data["Sizes"] as string).split(",").filter(Boolean);
-      sizesArray.forEach((size) => {
-        const quantity =
-          (data["Size Quantities"] as Map<string, number>).get(size) || 0;
-        tags.push(["size", size, quantity.toString()]);
-      });
-    }
-
-    if (data["Volumes"]) {
-      getOptionNames(data["Volumes"]).forEach((volume) => {
-        const price =
-          (data["Volume Prices"] as Map<string, number>).get(volume) || 0;
-        tags.push(["volume", volume, price.toString()]);
-      });
-    }
-
-    if (data["Weights"]) {
-      getOptionNames(data["Weights"]).forEach((weight) => {
-        const price =
-          (data["Weight Prices"] as Map<string, number>).get(weight) || 0;
-        tags.push(["weight", weight, price.toString()]);
-      });
-    }
-
-    if (data["Bulk Pricing Enabled"] && data["Bulk Prices"]) {
-      const bulkPrices = data["Bulk Prices"] as unknown as BulkTier[];
-      bulkPrices.forEach(([units, price]) => {
-        if (units > 0 && price > 0) {
-          tags.push(["bulk", units.toString(), price.toString()]);
-        }
-      });
-    }
-
-    if (data["Condition"]) {
-      tags.push(["condition", data["Condition"] as string]);
-    }
-
-    if (data["Status"]) {
-      tags.push(["status", data["Status"] as string]);
-    }
-
-    if (data["Required"]) {
-      tags.push(["required", data["Required"] as string]);
-    }
-
-    if (data["Restrictions"]) {
-      tags.push(["restrictions", data["Restrictions"] as string]);
-    }
-
-    if (data["Expiration"]) {
-      const dateObj = new Date(data["Expiration"] as string);
-      if (!isNaN(dateObj.getTime())) {
-        const unixTime = Math.floor(dateObj.getTime() / 1000);
-        tags.push(["valid_until", unixTime.toString()]);
+      if (isHidden) {
+        tags.push(["visibility", "hidden"]);
+      } else if (oldValues?.visibility === "pre-order") {
+        tags.push(["visibility", "pre-order"]);
       }
-    }
 
-    // Add pickup locations if they exist and shipping involves pickup
-    if (
-      data["Pickup Locations"] &&
-      Array.isArray(data["Pickup Locations"]) &&
-      (data["Shipping Option"] === "Pickup" ||
-        data["Shipping Option"] === "Free/Pickup")
-    ) {
-      (data["Pickup Locations"] as string[])
-        .filter((location) => location.trim() !== "")
-        .forEach((location) => {
-          tags.push(["pickup_location", location.trim()]);
-        });
-    }
+      images.forEach((image) => {
+        tags.push(["image", image]);
+      });
 
-    const isListingRevision =
-      oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
-    // Other clients and the MCP server write tags the form does not know, such
-    // as a content warning. The new event replaces the old one, so keep them.
-    if (isListingRevision && oldValues.rawEvent) {
-      const replaced = new Set([
-        ...tags.map(([name]) => name),
-        ...OPTIONAL_FORM_TAGS,
-      ]);
-      // These repeat a form field, so they are out of date once it changes.
-      const oldExpiration = oldValues.expiration
-        ? formatUnixTimestampAsDateTimeLocalValue(oldValues.expiration)
-        : "";
-      if (quantity !== oldValues.quantity) replaced.add("stock");
-      if (data["Location"] !== oldValues.location) replaced.add("g");
-      if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
-      tags.push(
-        ...(oldValues.rawEvent.tags as ProductFormValues).filter(
-          ([name]) => !replaced.has(name)
-        )
+      // An edited listing already has "shopstr" among its categories.
+      new Set([...(data["Category"] as string).split(","), "shopstr"]).forEach(
+        (category) => tags.push(["t", category])
       );
-    }
 
-    const newListing = await PostListing(
-      tags,
-      signer!,
-      isLoggedIn!,
-      nostr!,
-      isListingRevision ? oldValues.createdAt : undefined
-    );
+      if (quantity !== undefined) {
+        tags.push(["quantity", String(quantity)]);
+      }
 
-    //Handle Flash Sale (Zapsnag) Publication
-    if (publishFlashSale) {
-      try {
-        const finalContent = `${data["Description"]}\n\nPrice: ${
-          data["Price"]
-        } ${data["Currency"]}\n\n#zapsnag\n${images[0] || ""}`;
-        const flashSaleEvent = {
-          kind: 1,
-          created_at: Math.floor(Date.now() / 1000),
-          tags: [
-            ["t", "zapsnag"],
-            ["t", "shopstr-zapsnag"],
-            ["d", "zapsnag"],
-          ],
-          content: finalContent,
-        };
+      if (data["Sizes"]) {
+        const sizesArray = Array.isArray(data["Sizes"])
+          ? data["Sizes"]
+          : (data["Sizes"] as string).split(",").filter(Boolean);
+        const sizeQuantities = data["Size Quantities"] as
+          Map<string, number> | undefined;
+        sizesArray.forEach((size) => {
+          const quantity = sizeQuantities?.get(size) ?? 0;
+          tags.push(["size", size, quantity.toString()]);
+        });
+      }
 
-        if (quantity !== undefined) {
-          flashSaleEvent.tags.push(["quantity", String(quantity)]);
+      if (data["Volumes"]) {
+        const volumePrices = data["Volume Prices"] as
+          Map<string, number> | undefined;
+        getOptionNames(data["Volumes"]).forEach((volume) => {
+          const price = volumePrices?.get(volume) ?? 0;
+          tags.push(["volume", volume, price.toString()]);
+        });
+      }
+
+      if (data["Weights"]) {
+        const weightPrices = data["Weight Prices"] as
+          Map<string, number> | undefined;
+        getOptionNames(data["Weights"]).forEach((weight) => {
+          const price = weightPrices?.get(weight) ?? 0;
+          tags.push(["weight", weight, price.toString()]);
+        });
+      }
+
+      if (data["Bulk Pricing Enabled"] && data["Bulk Prices"]) {
+        const bulkPrices = data["Bulk Prices"] as unknown as BulkTier[];
+        bulkPrices.forEach(([units, price]) => {
+          if (units > 0 && price > 0) {
+            tags.push(["bulk", units.toString(), price.toString()]);
+          }
+        });
+      }
+
+      if (data["Condition"]) {
+        tags.push(["condition", data["Condition"] as string]);
+      }
+
+      if (data["Status"]) {
+        tags.push(["status", data["Status"] as string]);
+      }
+
+      if (data["Required"]) {
+        tags.push(["required", data["Required"] as string]);
+      }
+
+      if (data["Restrictions"]) {
+        tags.push(["restrictions", data["Restrictions"] as string]);
+      }
+
+      if (data["Expiration"]) {
+        const dateObj = new Date(data["Expiration"] as string);
+        if (!isNaN(dateObj.getTime())) {
+          const unixTime = Math.floor(dateObj.getTime() / 1000);
+          tags.push(["valid_until", unixTime.toString()]);
         }
-        if (images[0]) flashSaleEvent.tags.push(["image", images[0]]);
-        await finalizeAndSendNostrEvent(signer!, nostr!, flashSaleEvent);
-      } catch (e) {
-        console.error("Failed to publish flash sale note", e);
       }
-    }
 
-    if (oldValues?.id) {
-      if (isListingRevision) {
-        // The new event replaces the old version at the same address.
-        productEventContext.removeDeletedProductEvent(oldValues.id);
-      } else {
-        handleDelete?.(oldValues.id);
+      // Add pickup locations if they exist and shipping involves pickup
+      if (
+        data["Pickup Locations"] &&
+        Array.isArray(data["Pickup Locations"]) &&
+        (data["Shipping Option"] === "Pickup" ||
+          data["Shipping Option"] === "Free/Pickup")
+      ) {
+        (data["Pickup Locations"] as string[])
+          .filter((location) => location.trim() !== "")
+          .forEach((location) => {
+            tags.push(["pickup_location", location.trim()]);
+          });
       }
-    }
 
-    clear();
-    productEventContext.addNewlyCreatedProductEvent(newListing);
-    setIsPostingOrUpdatingProduct(false);
-    if (onSubmitCallback) {
-      onSubmitCallback();
+      const isListingRevision =
+        oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
+      // Other clients and the MCP server write tags the form does not know, such
+      // as a content warning. The new event replaces the old one, so keep them.
+      if (isListingRevision && oldValues.rawEvent) {
+        const replaced = new Set([
+          ...tags.map(([name]) => name),
+          ...OPTIONAL_FORM_TAGS,
+        ]);
+        // These repeat a form field, so they are out of date once it changes.
+        const oldExpiration = oldValues.expiration
+          ? formatUnixTimestampAsDateTimeLocalValue(oldValues.expiration)
+          : "";
+        if (quantity !== oldValues.quantity) replaced.add("stock");
+        if (data["Location"] !== oldValues.location) replaced.add("g");
+        if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
+        tags.push(
+          ...(oldValues.rawEvent.tags as ProductFormValues).filter(
+            ([name]) => !replaced.has(name)
+          )
+        );
+      }
+
+      const newListing = await PostListing(
+        tags,
+        signer!,
+        isLoggedIn!,
+        nostr!,
+        isListingRevision ? oldValues.createdAt : undefined
+      );
+
+      //Handle Flash Sale (Zapsnag) Publication
+      if (publishFlashSale) {
+        try {
+          const finalContent = `${data["Description"]}\n\nPrice: ${
+            data["Price"]
+          } ${data["Currency"]}\n\n#zapsnag\n${images[0] || ""}`;
+          const flashSaleEvent = {
+            kind: 1,
+            created_at: Math.floor(Date.now() / 1000),
+            tags: [
+              ["t", "zapsnag"],
+              ["t", "shopstr-zapsnag"],
+              ["d", "zapsnag"],
+            ],
+            content: finalContent,
+          };
+
+          if (quantity !== undefined) {
+            flashSaleEvent.tags.push(["quantity", String(quantity)]);
+          }
+          if (images[0]) flashSaleEvent.tags.push(["image", images[0]]);
+          await finalizeAndSendNostrEvent(signer!, nostr!, flashSaleEvent);
+        } catch (e) {
+          console.error("Failed to publish flash sale note", e);
+        }
+      }
+
+      if (oldValues?.id) {
+        if (isListingRevision) {
+          // The new event replaces the old version at the same address.
+          productEventContext.removeDeletedProductEvent(oldValues.id);
+        } else {
+          handleDelete?.(oldValues.id);
+        }
+      }
+
+      clear();
+      productEventContext.addNewlyCreatedProductEvent(newListing);
+      if (onSubmitCallback) {
+        onSubmitCallback();
+      }
+    } catch (error) {
+      console.error("Failed to publish product listing:", error);
+      setPublishError("Failed to publish listing. Please try again.");
+    } finally {
+      setIsPostingOrUpdatingProduct(false);
     }
   };
 
@@ -439,6 +454,8 @@ export default function ProductForm({
     draftId.current = null;
     handleModalToggle();
     setImages([]);
+    setImageError(null);
+    setPublishError(null);
     reset();
     setCurrentSlide(0);
   };
@@ -1853,6 +1870,14 @@ export default function ProductForm({
                 .
               </p>
             </div>
+            {publishError && (
+              <p
+                role="alert"
+                className="text-danger mx-4 mt-2 text-center text-sm"
+              >
+                {publishError}
+              </p>
+            )}
           </ModalBody>
 
           <ModalFooter>
