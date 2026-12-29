@@ -53,12 +53,15 @@ import {
 } from "@/utils/storage";
 import { nip19 } from "nostr-tools";
 
+const FIAT_RATE_QUOTE_AMOUNT = 1_000_000;
+
 const DisplayProducts = ({
   focusedPubkey,
   selectedCategories,
   selectedLocation,
   selectedSearch,
   sortBy,
+  isSortReady = true,
   wotFilter,
   isMyListings,
   setCategories,
@@ -70,6 +73,7 @@ const DisplayProducts = ({
   selectedLocation: string;
   selectedSearch: string;
   sortBy?: ProductSortOption;
+  isSortReady?: boolean;
   wotFilter?: boolean;
   isMyListings?: boolean;
   setCategories?: (categories: string[]) => void;
@@ -115,6 +119,7 @@ const DisplayProducts = ({
     Record<string, number>
   >({});
   const prevSortByRef = useRef<ProductSortOption | undefined>(sortBy);
+  const wasSortReadyRef = useRef(isSortReady);
 
   const router = useRouter();
 
@@ -200,9 +205,16 @@ const DisplayProducts = ({
     Promise.all(
       currenciesToFetch.map(async (currency) => {
         try {
-          const sats = await getSatoshiValue({ amount: 1, currency });
-          return typeof sats === "number" && Number.isFinite(sats) && sats > 0
-            ? ([currency, sats] as const)
+          const sats = await getSatoshiValue({
+            amount: FIAT_RATE_QUOTE_AMOUNT,
+            currency,
+          });
+          const ratePerUnit =
+            typeof sats === "number" && Number.isFinite(sats) && sats > 0
+              ? sats / FIAT_RATE_QUOTE_AMOUNT
+              : null;
+          return ratePerUnit !== null && ratePerUnit > 0
+            ? ([currency, ratePerUnit] as const)
             : null;
         } catch {
           return null;
@@ -352,6 +364,14 @@ const DisplayProducts = ({
 
   useEffect(() => {
     if (!productEvents || !isInitialized) return;
+    if (!isSortReady) {
+      wasSortReadyRef.current = false;
+      return;
+    }
+    if (!wasSortReadyRef.current) {
+      wasSortReadyRef.current = true;
+      prevSortByRef.current = sortBy;
+    }
 
     const filtered = productEvents.filter((product) => {
       if (!isMyListings && !isProductDiscoverable(product)) return false;
@@ -425,6 +445,7 @@ const DisplayProducts = ({
     selectedLocation,
     selectedCategories,
     sortBy,
+    isSortReady,
     satsPerUnitByCurrency,
     focusedPubkey,
     isMyListings,

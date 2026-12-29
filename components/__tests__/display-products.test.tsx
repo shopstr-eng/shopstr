@@ -111,9 +111,10 @@ jest.mock("@getalby/lightning-tools", () => ({
   getSatoshiValue: jest.fn(
     async ({ amount, currency }: { amount: number; currency: string }) => {
       const normalized = currency.toUpperCase();
-      if (normalized === "USD") return amount * 1000;
-      if (normalized === "EUR") return amount * 1100;
-      return amount;
+      if (normalized === "USD") return Math.floor(amount * 1000);
+      if (normalized === "VND") return Math.floor(amount * 0.04);
+      if (normalized === "EUR") return Math.floor(amount * 1100);
+      return Math.floor(amount);
     }
   ),
 }));
@@ -135,6 +136,7 @@ const buildDisplayProducts = ({
   wotFilter,
   followsLoading = false,
   sortBy,
+  isSortReady = true,
 }: {
   focusedPubkey?: string;
   nostr: { fetch: jest.Mock };
@@ -152,6 +154,7 @@ const buildDisplayProducts = ({
   wotFilter?: boolean;
   followsLoading?: boolean;
   sortBy?: ProductSortOption;
+  isSortReady?: boolean;
 }) => (
   <SignerContext.Provider value={{ pubkey: "viewer-pubkey", isLoggedIn: true }}>
     <NostrContext.Provider value={{ nostr: nostr as unknown as NostrManager }}>
@@ -208,6 +211,7 @@ const buildDisplayProducts = ({
                     selectedLocation=""
                     selectedSearch={selectedSearch}
                     sortBy={sortBy}
+                    isSortReady={isSortReady}
                     isMyListings={isMyListings}
                     wotFilter={wotFilter}
                   />
@@ -1354,7 +1358,7 @@ describe("DisplayProducts empty state", () => {
     expect(await screen.findByText("No products found...")).toBeInTheDocument();
   });
 
-  it("sorts mixed-currency products using one satoshi rate per currency", async () => {
+  it("sorts mixed-currency products using scaled FX rates (1M units) per currency", async () => {
     jest.mocked(getSatoshiValue).mockClear();
 
     const usd50 = {
@@ -1368,15 +1372,26 @@ describe("DisplayProducts empty state", () => {
         ["image", "https://example.com/a.png"],
       ],
     } as NostrEvent;
-    const sats1000 = {
+    const sats100k = {
       ...listing,
-      id: "product-sats-1000",
+      id: "product-sats-100k",
       created_at: 10,
       tags: [
-        ["d", "sats-1000"],
-        ["title", "Thousand Sats Item"],
-        ["price", "1000", "sats"],
+        ["d", "sats-100k"],
+        ["title", "Hundred Thousand Sats Item"],
+        ["price", "100000", "sats"],
         ["image", "https://example.com/b.png"],
+      ],
+    } as NostrEvent;
+    const vnd50k = {
+      ...listing,
+      id: "product-vnd-50k",
+      created_at: 15,
+      tags: [
+        ["d", "vnd-50k"],
+        ["title", "Fifty Thousand VND Item"],
+        ["price", "50000", "VND"],
+        ["image", "https://example.com/v.png"],
       ],
     } as NostrEvent;
     const usd200 = {
@@ -1395,7 +1410,7 @@ describe("DisplayProducts empty state", () => {
       buildDisplayProducts({
         nostr: { fetch: jest.fn().mockResolvedValue([]) },
         selectedSearch: "",
-        productEvents: [usd50, sats1000, usd200],
+        productEvents: [usd200, sats100k, usd50, vnd50k],
         sortBy: "price-asc",
       })
     );
@@ -1403,16 +1418,21 @@ describe("DisplayProducts empty state", () => {
     await waitFor(() => {
       const links = screen.getAllByRole("link");
       expect(links.map((el) => el.textContent)).toEqual([
-        "Thousand Sats Item",
+        "Fifty Thousand VND Item",
         "Fifty USD Item",
+        "Hundred Thousand Sats Item",
         "Two Hundred USD Item",
       ]);
     });
 
-    expect(getSatoshiValue).toHaveBeenCalledTimes(1);
+    expect(getSatoshiValue).toHaveBeenCalledTimes(2);
     expect(getSatoshiValue).toHaveBeenCalledWith({
-      amount: 1,
+      amount: 1_000_000,
       currency: "USD",
+    });
+    expect(getSatoshiValue).toHaveBeenCalledWith({
+      amount: 1_000_000,
+      currency: "VND",
     });
   });
 
@@ -1478,6 +1498,55 @@ describe("DisplayProducts empty state", () => {
         selectedSearch: "",
         productEvents: manyProducts,
         sortBy: "newest",
+      })
+    );
+
+    expect(
+      await screen.findByText("Showing 85 to 85 of 85 products")
+    ).toBeInTheDocument();
+    expect(
+      window.sessionStorage.getItem(STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL)
+    ).toBe("3");
+  });
+
+  it("keeps saved page 3 when returning with a restored session sort", async () => {
+    window.sessionStorage.clear();
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+
+    const manyProducts: NostrEvent[] = Array.from({ length: 85 }, (_, i) => {
+      const num = String(i + 1).padStart(2, "0");
+      return {
+        ...listing,
+        id: `product-${num}`,
+        created_at: 1000 + i,
+        tags: [
+          ["d", `item-${num}`],
+          ["title", `Listing ${num}`],
+          ["price", String(100 + i), "sats"],
+          ["image", "https://example.com/item.png"],
+        ],
+      } as NostrEvent;
+    });
+
+    window.sessionStorage.setItem(STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL, "3");
+
+    const { rerender } = render(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+        sortBy: "newest",
+        isSortReady: false,
+      })
+    );
+
+    rerender(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+        sortBy: "price-asc",
+        isSortReady: true,
       })
     );
 

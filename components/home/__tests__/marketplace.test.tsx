@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import MarketplacePage, { normalizeNpub } from "../marketplace";
 import {
@@ -11,6 +11,7 @@ import { SignerContext } from "@/components/utility-components/nostr-context-pro
 import { nip19 } from "nostr-tools";
 import { useRouter } from "next/router";
 import { findPubkeyByProfileSlug, isNpub } from "@/utils/url-slugs";
+import { STORAGE_KEYS } from "@/utils/storage";
 
 jest.mock("@/utils/url-slugs", () => ({
   getListingSlug: jest.fn(),
@@ -22,8 +23,20 @@ jest.mock("@/utils/url-slugs", () => ({
 jest.mock(
   "../../display-products",
   () =>
-    function MockDisplayProducts({ sortBy }: { sortBy?: string }) {
-      return <div data-testid="mock-display-products" data-sort-by={sortBy} />;
+    function MockDisplayProducts({
+      sortBy,
+      isSortReady,
+    }: {
+      sortBy?: string;
+      isSortReady?: boolean;
+    }) {
+      return (
+        <div
+          data-testid="mock-display-products"
+          data-sort-by={sortBy}
+          data-sort-ready={String(isSortReady)}
+        />
+      );
     }
 );
 jest.mock(
@@ -182,6 +195,7 @@ describe("MarketplacePage Component", () => {
   });
 
   beforeEach(() => {
+    window.sessionStorage.clear();
     (nip19.decode as jest.Mock).mockClear();
     (findPubkeyByProfileSlug as jest.Mock).mockReset();
     (isNpub as jest.Mock).mockReset();
@@ -219,6 +233,33 @@ describe("MarketplacePage Component", () => {
     expect(screen.getByTestId("mock-display-products")).toHaveAttribute(
       "data-sort-by",
       "oldest"
+    );
+  });
+
+  it("persists sort selection in sessionStorage and restores it on remount", async () => {
+    renderComponent({});
+
+    const sortElements = screen.getAllByLabelText("Sort products");
+    const trigger = sortElements.find((el) => el.tagName === "BUTTON");
+    await userEvent.click(trigger!);
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Price: Low to High" })
+    );
+
+    expect(
+      window.sessionStorage.getItem(STORAGE_KEYS.MARKETPLACE_SORT_GENERAL)
+    ).toBe("price-asc");
+
+    cleanup();
+    renderComponent({});
+
+    expect(screen.getByTestId("mock-display-products")).toHaveAttribute(
+      "data-sort-by",
+      "price-asc"
+    );
+    expect(screen.getByTestId("mock-display-products")).toHaveAttribute(
+      "data-sort-ready",
+      "true"
     );
   });
 

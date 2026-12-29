@@ -58,6 +58,12 @@ import {
 } from "@/utils/url-slugs";
 import { useDebounce } from "@/utils/hooks/useDebounce";
 import { ProductSortOption } from "@/utils/parsers/product-filter-helpers";
+import {
+  createStorageKey,
+  storage,
+  STORAGE_KEY_PREFIXES,
+  STORAGE_KEYS,
+} from "@/utils/storage";
 import { isThumbUp, ratingLabel } from "@/utils/parsers/product-reviews";
 import { getCountedRatings } from "@/utils/parsers/review-parser-functions";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
@@ -127,7 +133,38 @@ function MarketplacePage({
   const [selectedLocation, setSelectedLocation] = useState("");
   const [selectedSearch, setSelectedSearch] = useState("");
   const [sortBy, setSortBy] = useState<ProductSortOption>("newest");
+  const [loadedSortKey, setLoadedSortKey] = useState<string | null>(null);
   const debouncedSearch = useDebounce(selectedSearch, 500);
+
+  const sortStorageKey = focusedPubkey
+    ? createStorageKey(STORAGE_KEY_PREFIXES.MARKETPLACE_SORT, focusedPubkey)
+    : STORAGE_KEYS.MARKETPLACE_SORT_GENERAL;
+  const isSortReady = loadedSortKey === sortStorageKey;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const savedSort = storage.getSessionItem(sortStorageKey);
+    const validSortOptions: readonly ProductSortOption[] = [
+      "newest",
+      "oldest",
+      "price-asc",
+      "price-desc",
+      "title-asc",
+    ];
+    setSortBy(
+      validSortOptions.includes(savedSort as ProductSortOption)
+        ? (savedSort as ProductSortOption)
+        : "newest"
+    );
+    setLoadedSortKey(sortStorageKey);
+  }, [sortStorageKey]);
+
+  const handleSortChange = (nextSort: ProductSortOption) => {
+    setSortBy(nextSort);
+    if (typeof window !== "undefined") {
+      storage.setSessionItem(sortStorageKey, nextSort);
+    }
+  };
 
   const sortSelect = (
     <Select
@@ -136,7 +173,7 @@ function MarketplacePage({
       selectedKeys={[sortBy]}
       onChange={(event) => {
         if (event.target.value) {
-          setSortBy(event.target.value as ProductSortOption);
+          handleSortChange(event.target.value as ProductSortOption);
         }
       }}
     >
@@ -463,7 +500,7 @@ function MarketplacePage({
                   setSelectedCategories(new Set<string>([]));
                   setSelectedLocation("");
                   setSelectedSearch("");
-                  setSortBy("newest");
+                  handleSortChange("newest");
                   setSelectedSection("shop");
                 }}
               >
@@ -647,6 +684,7 @@ function MarketplacePage({
             selectedLocation={selectedLocation}
             selectedSearch={debouncedSearch}
             sortBy={sortBy}
+            isSortReady={isSortReady}
             wotFilter={wotFilter}
             setCategories={setCategories}
             onFilteredProductsChange={handleFilteredProductsChange}
