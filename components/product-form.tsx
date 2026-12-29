@@ -42,6 +42,7 @@ import ConfirmActionModal from "./utility-components/modals/confirm-action-modal
 import { ProductContext, ProfileMapContext } from "../utils/context/context";
 import { PRODUCT_KIND } from "@/utils/db/product-deletions";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
+import { getListingStock } from "@/utils/payments/listing-pricing";
 import {
   formatCurrentDateTimeLocalValue,
   formatUnixTimestampAsDateTimeLocalValue,
@@ -141,7 +142,7 @@ export default function ProductForm({
           "Shipping Cost": oldValues.shippingCost,
           "Pickup Locations": oldValues.pickupLocations || [""],
           Category: oldValues.categories ? oldValues.categories.join(",") : "",
-          Quantity: String(oldValues.quantity ?? ""),
+          Quantity: String(getListingStock(oldValues) ?? ""),
           Sizes: oldValues.sizes ? oldValues.sizes.join(",") : "",
           "Size Quantities": oldValues.sizeQuantities
             ? oldValues.sizeQuantities
@@ -372,7 +373,7 @@ export default function ProductForm({
       const oldExpiration = oldValues.expiration
         ? formatUnixTimestampAsDateTimeLocalValue(oldValues.expiration)
         : "";
-      if (quantity !== oldValues.quantity) replaced.add("stock");
+      if (quantity !== getListingStock(oldValues)) replaced.add("stock");
       if (data["Location"] !== oldValues.location) replaced.add("g");
       if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
       tags.push(

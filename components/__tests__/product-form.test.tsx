@@ -701,6 +701,25 @@ describe("saved tags", () => {
     );
   });
 
+  it("starts Quantity from Gamma stock and drops stale stock when restocking to the old quantity value", async () => {
+    const event = {
+      ...previousEvent,
+      tags: [...formTags, ["stock", "0"]],
+    };
+    renderEdit(event, "my-listing", parseTags(event));
+    toggleAdditionalOptions();
+
+    expect(screen.getByLabelText("Quantity")).toHaveValue(0);
+
+    change("Quantity", "5");
+    submitEdit();
+
+    const tags = await savedTags();
+    expect(tags.some(([name]) => name === "stock")).toBe(false);
+    expect(tags).toEqual(expect.arrayContaining([["quantity", "5"]]));
+    expect(parseTags({ ...previousEvent, tags })?.stock).toBe(5);
+  });
+
   it("writes the same tags as before for a new listing", async () => {
     jest.mocked(PostListing).mockResolvedValue(previousEvent);
     renderWithCheckoutContext(

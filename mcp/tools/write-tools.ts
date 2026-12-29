@@ -1445,6 +1445,9 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.subscriptionEnabled !== undefined) {
           replaced.add("subscription_enabled");
         }
+        if (params.quantity) {
+          replaced.add("stock");
+        }
         tags.push(...carryOverTags(existing.tags, replaced));
 
         const eventTemplate: EventTemplate = {

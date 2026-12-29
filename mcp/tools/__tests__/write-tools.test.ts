@@ -1294,6 +1294,43 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       );
     });
 
+    it("drops a carried-over Gamma stock tag when updating quantity, and keeps it otherwise", async () => {
+      for (const [oldStock, newQuantity] of [
+        ["0", "10"],
+        ["50", "2"],
+      ]) {
+        jest.mocked(signAndPublishEvent).mockClear();
+        jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce({
+          ...listing,
+          tags: [...listing.tags, ["stock", oldStock]],
+        } as never);
+        const result = await getCallback()({
+          dTag: "milk",
+          quantity: newQuantity,
+        });
+        expect(textPayload(result).updated).toBe(true);
+        const template = jest.mocked(signAndPublishEvent).mock.calls[0]![1] as {
+          tags: string[][];
+        };
+        expect(template.tags.some(([name]) => name === "stock")).toBe(false);
+        expect(template.tags).toEqual(
+          expect.arrayContaining([["quantity", newQuantity]])
+        );
+      }
+
+      jest.mocked(signAndPublishEvent).mockClear();
+      jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce({
+        ...listing,
+        tags: [...listing.tags, ["stock", "5"]],
+      } as never);
+      await getCallback()({ dTag: "milk", price: "15" });
+      const unchangedStockTemplate = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as { tags: string[][] };
+      expect(unchangedStockTemplate.tags).toEqual(
+        expect.arrayContaining([["stock", "5"]])
+      );
+    });
+
     it("refuses a d-tag it cannot find, without publishing", async () => {
       jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce(null);
 
