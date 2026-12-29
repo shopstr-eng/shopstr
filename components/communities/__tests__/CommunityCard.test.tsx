@@ -87,4 +87,24 @@ describe("CommunityCard", () => {
 
     expect(mockPush).toHaveBeenCalledWith(`/communities/${mockNaddr}`);
   });
+
+  it("renders moderator count and fallback banner when image is missing", () => {
+    render(
+      <CommunityCard
+        community={{
+          ...mockCommunity,
+          image: "",
+          moderators: ["mod-1", "mod-2"],
+        }}
+      />
+    );
+
+    expect(screen.getByText("2 moderators")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("img", { name: /Test Community/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Test Community fallback banner")
+    ).toBeInTheDocument();
+  });
 });

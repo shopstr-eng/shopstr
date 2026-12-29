@@ -4,6 +4,27 @@ import { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import { cacheEventToDatabase } from "@/utils/db/db-client";
 import { finalizeAndSendNostrEvent } from "./nostr-helper-functions";
+import { compareReplaceableEvents } from "./replaceable-events";
+
+// Every edit of a community is a new event with its own id, and relays may
+// still return the older ones, so match on the address and keep the newest.
+export function addLatestCommunity(
+  communities: Map<string, Community>,
+  community: Community
+) {
+  for (const existing of communities.values()) {
+    if (existing.pubkey !== community.pubkey || existing.d !== community.d) {
+      continue;
+    }
+    const order = compareReplaceableEvents(
+      { id: existing.id, created_at: existing.createdAt },
+      { id: community.id, created_at: community.createdAt }
+    );
+    if (order <= 0) return;
+    communities.delete(existing.id);
+  }
+  communities.set(community.id, community);
+}
 
 export async function createOrUpdateCommunity(
   signer: NostrSigner,

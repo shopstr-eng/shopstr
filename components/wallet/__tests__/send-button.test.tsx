@@ -397,4 +397,85 @@ describe("SendButton", () => {
 
     await screen.findByText("New token string is ready to be copied and sent!");
   });
+
+  test("preserves concurrent same-mint proofs and history added while send swap is in flight", async () => {
+    localStorage.setItem(
+      "tokens",
+      JSON.stringify([
+        { id: "keyset_id_1", amount: 1000, secret: "spent_secret", C: "C1" },
+      ])
+    );
+    localStorage.setItem("history", JSON.stringify([]));
+
+    const concurrentProof = {
+      id: "keyset_id_1",
+      amount: 250,
+      secret: "concurrent_same_mint_secret",
+      C: "C_concurrent",
+    };
+    const concurrentHistory = { type: 3, amount: 250, date: 1700000000 };
+
+    mockSend.mockImplementation(async () => {
+      const current = JSON.parse(localStorage.getItem("tokens") || "[]");
+      localStorage.setItem(
+        "tokens",
+        JSON.stringify([...current, concurrentProof])
+      );
+      localStorage.setItem("history", JSON.stringify([concurrentHistory]));
+      return {
+        keep: [{ id: "keyset_id_1", amount: 900, secret: "keep_secret" }],
+        send: [{ id: "keyset_id_1", amount: 100, secret: "send_secret" }],
+      };
+    });
+    mockGetEncodedToken.mockReturnValue("cashuA_concurrent_send");
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "100"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    await screen.findByText("New token string is ready to be copied and sent!");
+
+    const savedTokens = JSON.parse(localStorage.getItem("tokens") || "[]");
+    expect(savedTokens).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "concurrent_same_mint_secret" }),
+        expect.objectContaining({ secret: "keep_secret" }),
+      ])
+    );
+    expect(savedTokens).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "spent_secret" }),
+      ])
+    );
+
+    const savedHistory = JSON.parse(localStorage.getItem("history") || "[]");
+    expect(savedHistory).toHaveLength(2);
+    expect(savedHistory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(concurrentHistory),
+        expect.objectContaining({ type: 2, amount: 100 }),
+      ])
+    );
+  });
+
+  test("handles missing active mint gracefully without sending", async () => {
+    mockGetStoredMints.mockReturnValue([]);
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "100"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText("Send failed!")).toBeVisible();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
 });

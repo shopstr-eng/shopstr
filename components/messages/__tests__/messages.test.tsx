@@ -226,6 +226,30 @@ describe("Messages Component", () => {
     });
   });
 
+  it("should show an address change among the order messages", async () => {
+    mockChatsContextValue.isLoading = false;
+    mockChatsContextValue.chatsMap = new Map([
+      [
+        mockChatPubkey1,
+        [
+          {
+            id: "msg1",
+            kind: 14,
+            content: "New Address: 2 New Street",
+            pubkey: mockChatPubkey1,
+            created_at: 1000,
+            tags: [["subject", "address-change"]],
+            read: true,
+          },
+        ],
+      ],
+    ]);
+    renderComponent(true);
+    expect(
+      await screen.findByTestId(`chat-button-${mockChatPubkey1}`)
+    ).toBeInTheDocument();
+  });
+
   it("should handle a pubkey from router query and open the chat", async () => {
     mockRouter.query.pk = "new_chat_npub";
     mockChatsContextValue.isLoading = false;

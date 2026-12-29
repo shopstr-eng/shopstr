@@ -46,6 +46,26 @@ describe("CountryDropdown", () => {
     );
   });
 
+  it("should show the country from a saved address", () => {
+    render(<CountryDropdown value="Canada" />);
+
+    expect(MockSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedKeys: ["Canada"] }),
+      undefined
+    );
+  });
+
+  it("should list a saved country that is not one of the options", () => {
+    const { rerender } = render(<CountryDropdown value="" />);
+    rerender(<CountryDropdown value="USA" />);
+
+    expect(MockSelect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ selectedKeys: ["USA"] }),
+      undefined
+    );
+    expect(screen.getByText("USA")).toBeInTheDocument();
+  });
+
   it("should render a list of countries from the mocked JSON file", () => {
     render(<CountryDropdown />);
 

@@ -198,6 +198,36 @@ export function readReturnRequest(
   return { orderId, sellerPubkey, type, event };
 }
 
+export const ADDRESS_CHANGE_SUBJECT = "address-change";
+
+export type OrderAddressChange = {
+  orderId: string;
+  sellerPubkey: string;
+  address: string;
+  event: NostrMessageEvent;
+};
+
+export function readAddressChange(
+  event: NostrMessageEvent
+): OrderAddressChange | null {
+  const tags = buildTagMap(event);
+  const orderId = tags.get("order");
+  const sellerPubkey = tags.get("p");
+  const address = tags.get("address")?.trim();
+  if (
+    event.kind !== 14 ||
+    tags.get("subject") !== ADDRESS_CHANGE_SUBJECT ||
+    !orderId ||
+    !sellerPubkey ||
+    !address ||
+    !event.id ||
+    !Number.isFinite(event.created_at)
+  ) {
+    return null;
+  }
+  return { orderId, sellerPubkey, address, event };
+}
+
 export type ShippingInfo = {
   tracking: string;
   carrier: string;

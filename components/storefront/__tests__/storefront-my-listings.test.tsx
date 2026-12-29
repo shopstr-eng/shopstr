@@ -9,11 +9,15 @@ jest.mock(
   () =>
     function MockProductCard({
       productData,
+      href,
     }: {
       productData: { id: string; title: string };
+      href: string;
     }) {
       return (
-        <div data-testid={`product-${productData.id}`}>{productData.title}</div>
+        <a data-testid={`product-${productData.id}`} href={href}>
+          {productData.title}
+        </a>
       );
     }
 );
@@ -33,6 +37,42 @@ const productEvent = (id: string, price: string): NostrEvent => ({
 });
 
 describe("StorefrontMyListings", () => {
+  it("links to this shop's listing when another seller uses the same title", () => {
+    render(
+      <ProductContext.Provider
+        value={{
+          productEvents: [
+            {
+              ...productEvent("Stickers", "10"),
+              id: "other",
+              pubkey: "another-seller",
+            },
+            productEvent("Stickers", "10"),
+          ],
+          isLoading: false,
+          addNewlyCreatedProductEvent: jest.fn(),
+          removeDeletedProductEvent: jest.fn(),
+        }}
+      >
+        <StorefrontMyListings
+          shopPubkey="seller"
+          colors={{
+            primary: "#000000",
+            secondary: "#000000",
+            accent: "#000000",
+            background: "#ffffff",
+            text: "#000000",
+          }}
+        />
+      </ProductContext.Provider>
+    );
+
+    expect(screen.getByRole("link")).toHaveAttribute(
+      "href",
+      "/listing/Stickers-seller"
+    );
+  });
+
   it("hides seller listings with missing or invalid prices", () => {
     const productEvents = [
       productEvent("valid", "10"),
