@@ -1,5 +1,5 @@
 import React from "react";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import type { Proof } from "@cashu/cashu-ts";
 import { MintRecoveryBoot } from "../mint-recovery-boot";
 import {
@@ -13,6 +13,7 @@ import {
 import {
   getPendingMintQuotes,
   recordPendingMintQuote,
+  requestMintRecovery,
 } from "@/utils/cashu/pending-mint-operations";
 import { publishProofEvent } from "@/utils/nostr/nostr-helper-functions";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
@@ -60,23 +61,25 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
-function renderWithContexts(
-  ui: React.ReactElement,
-  overrides?: {
-    signer?: NostrSigner;
-    nostr?: NostrManager;
-    isAuthStateResolved?: boolean;
-    isLoggedIn?: boolean;
-    strictMode?: boolean;
-    wallet?: Partial<CashuWalletContextInterface>;
-  }
-) {
-  const signer = (overrides?.signer ?? {
-    getPubKey: jest.fn().mockResolvedValue("a".repeat(64)),
-  }) as unknown as NostrSigner;
-  const nostr = (overrides?.nostr ?? {}) as unknown as NostrManager;
+const defaultSigner = {
+  getPubKey: jest.fn().mockResolvedValue("a".repeat(64)),
+} as unknown as NostrSigner;
+const defaultNostr = {} as unknown as NostrManager;
 
-  return render(
+type Overrides = {
+  signer?: NostrSigner;
+  nostr?: NostrManager;
+  isAuthStateResolved?: boolean;
+  isLoggedIn?: boolean;
+  strictMode?: boolean;
+  wallet?: Partial<CashuWalletContextInterface>;
+};
+
+function withContexts(ui: React.ReactElement, overrides?: Overrides) {
+  const signer = overrides?.signer ?? defaultSigner;
+  const nostr = overrides?.nostr ?? defaultNostr;
+
+  return (
     <NostrContext.Provider value={{ nostr }}>
       <SignerContext.Provider
         value={{
@@ -100,9 +103,14 @@ function renderWithContexts(
           {ui}
         </CashuWalletContext.Provider>
       </SignerContext.Provider>
-    </NostrContext.Provider>,
-    { reactStrictMode: overrides?.strictMode ?? false }
+    </NostrContext.Provider>
   );
+}
+
+function renderWithContexts(ui: React.ReactElement, overrides?: Overrides) {
+  return render(withContexts(ui, overrides), {
+    reactStrictMode: overrides?.strictMode ?? false,
+  });
 }
 
 describe("MintRecoveryBoot", () => {
@@ -174,7 +182,12 @@ describe("MintRecoveryBoot", () => {
     const { unmount } = renderWithContexts(<MintRecoveryBoot />);
 
     await waitFor(() => {
-      expect(mockMintProofsBolt11).toHaveBeenCalledWith(250, "quote-unmount-1");
+      expect(mockMintProofsBolt11).toHaveBeenCalledWith(
+        250,
+        "quote-unmount-1",
+        undefined,
+        { type: "random" }
+      );
     });
 
     // Unmount component while mintProofsBolt11 is in flight.
@@ -227,7 +240,12 @@ describe("MintRecoveryBoot", () => {
     });
 
     await waitFor(() => {
-      expect(mockMintProofsBolt11).toHaveBeenCalledWith(50, "quote-dep-change");
+      expect(mockMintProofsBolt11).toHaveBeenCalledWith(
+        50,
+        "quote-dep-change",
+        undefined,
+        { type: "random" }
+      );
     });
 
     // Trigger effect cleanup by changing a dependency mid-claim.
@@ -370,7 +388,14 @@ describe("MintRecoveryBoot", () => {
     expect(getPendingMintQuotes()).toHaveLength(1);
   });
 
-  it("waits for the wallet key before claiming", async () => {
+  it("waits for the wallet and claims a quote paid while it was loading", async () => {
+    mockMintProofsBolt11.mockResolvedValue([
+      makeProof(100, "secret-waits", "02abc"),
+    ]);
+    const wallet = { isLoading: true };
+    const view = renderWithContexts(<MintRecoveryBoot />, { wallet });
+
+    // Started after the page was opened, when there was nothing to recover.
     recordPendingMintQuote({
       quoteId: "quote-waits",
       mintUrl: "https://mint.example",
@@ -378,11 +403,28 @@ describe("MintRecoveryBoot", () => {
       invoice: "lnbc100n1...",
       status: "paid_unclaimed",
     });
-
-    renderWithContexts(<MintRecoveryBoot />, { wallet: { isLoading: true } });
     await new Promise((resolve) => setTimeout(resolve, 50));
-
     expect(mockLoadMint).not.toHaveBeenCalled();
-    expect(getPendingMintQuotes()).toHaveLength(1);
+
+    view.rerender(withContexts(<MintRecoveryBoot />, { wallet: {} }));
+    await waitFor(() => expect(getPendingMintQuotes()).toHaveLength(0));
+    expect(mockMintProofsBolt11).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs again when a claim is handed over later", async () => {
+    mockMintProofsBolt11.mockResolvedValue([
+      makeProof(100, "secret-later", "02abc"),
+    ]);
+    renderWithContexts(<MintRecoveryBoot />);
+    recordPendingMintQuote({
+      quoteId: "quote-later",
+      mintUrl: "https://mint.example",
+      amount: 100,
+      invoice: "lnbc100n1...",
+      status: "paid_unclaimed",
+    });
+    act(() => requestMintRecovery());
+    await waitFor(() => expect(getPendingMintQuotes()).toHaveLength(0));
+    expect(mockMintProofsBolt11).toHaveBeenCalledTimes(1);
   });
 });

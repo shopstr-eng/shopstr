@@ -1,9 +1,11 @@
-import { useContext, useEffect, useRef } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import type { Proof } from "@cashu/cashu-ts";
 import {
   PendingMintQuote,
   recoverPendingMintQuotes,
   getPendingMintQuotes,
+  markMintQuoteClaimed,
+  onMintRecoveryRequest,
 } from "@/utils/cashu/pending-mint-operations";
 import { publishProofEvent } from "@/utils/nostr/nostr-helper-functions";
 import {
@@ -31,6 +33,16 @@ export function MintRecoveryBoot(): null {
   const { isLoading: isWalletLoading, cashuPrivkey } =
     useContext(CashuWalletContext);
   const ranOnceRef = useRef(false);
+  const [requests, setRequests] = useState(0);
+
+  useEffect(
+    () =>
+      onMintRecoveryRequest(() => {
+        ranOnceRef.current = false;
+        setRequests((count) => count + 1);
+      }),
+    []
+  );
 
   useEffect(() => {
     if (ranOnceRef.current) return;
@@ -38,15 +50,16 @@ export function MintRecoveryBoot(): null {
     if (!signer || !nostr) return;
     if (typeof window === "undefined") return;
 
+    // The wallet key arrives with the wallet, and the claim needs it. A quote
+    // that is paid while the wallet loads is claimed here as well.
+    if (isWalletLoading) return;
+
     // Cheap pre-check before doing any wallet construction work.
     const pending = getPendingMintQuotes();
     if (pending.length === 0) {
       ranOnceRef.current = true;
       return;
     }
-
-    // The wallet key arrives with the wallet, and the claim needs it.
-    if (isWalletLoading) return;
 
     ranOnceRef.current = true;
 
@@ -93,6 +106,7 @@ export function MintRecoveryBoot(): null {
               },
               ...history,
             ]);
+            markMintQuoteClaimed(quote.quoteId);
 
             try {
               await publishProofEvent(
@@ -129,6 +143,7 @@ export function MintRecoveryBoot(): null {
     isLoggedIn,
     isWalletLoading,
     cashuPrivkey,
+    requests,
   ]);
 
   return null;

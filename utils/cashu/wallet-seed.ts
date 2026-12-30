@@ -8,6 +8,7 @@ import {
   type CounterSource,
 } from "@cashu/cashu-ts";
 import { normalizeCashuPrivkey } from "@/utils/cashu/wallet-config";
+import { withLock } from "@/utils/cashu/with-lock";
 import {
   createStorageKey,
   storage,
@@ -38,12 +39,8 @@ export function getSeedId(seed: Uint8Array): string {
   return bytesToHex(sha256(seed)).slice(0, 16);
 }
 
-async function withLock<T>(name: string, fn: () => T): Promise<T> {
-  if (typeof navigator !== "undefined" && navigator.locks) {
-    return (await navigator.locks.request(name, async () => fn())) as T;
-  }
-  return fn();
-}
+/** The browser refused to save a counter, so using it would not be safe. */
+export class CounterStorageError extends Error {}
 
 /**
  * NUT-13 counters in localStorage, shared by every tab. A range is saved
@@ -66,7 +63,7 @@ export class StoredCounterSource implements CounterSource {
     const counters = storage.getJson<Record<string, number>>(this.key, {});
     storage.setJson(this.key, { ...counters, [keysetId]: next });
     if (this.next(keysetId) !== next) {
-      throw new Error("Could not save the Cashu wallet counter");
+      throw new CounterStorageError("Could not save the Cashu wallet counter");
     }
   }
 

@@ -12,6 +12,15 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { Mint as CashuMint, Wallet as CashuWallet } from "@cashu/cashu-ts";
+import {
+  CashuWalletContext,
+  CashuWalletContextInterface,
+} from "@/utils/context/context";
+import {
+  getPendingMintQuotes,
+  onMintRecoveryRequest,
+  removePendingMintQuote,
+} from "@/utils/cashu/pending-mint-operations";
 import * as NostrHelper from "@/utils/nostr/nostr-helper-functions";
 import QRCode from "qrcode";
 
@@ -28,6 +37,7 @@ const mockMintProofs = jest.fn();
   createMintQuoteBolt11: mockCreateMintQuote,
   checkMintQuoteBolt11: mockCheckMintQuote,
   mintProofsBolt11: mockMintProofs,
+  getMintInfo: () => ({ isSupported: () => ({ supported: false }) }),
 }));
 (CashuMint as unknown as jest.Mock).mockImplementation(() => ({}));
 
@@ -89,19 +99,35 @@ const mockLocalStorage = {
   history: [],
 };
 
-const renderComponent = (customSigner = mockSigner) => {
-  return render(
-    <SignerContext.Provider
-      value={{ signer: customSigner as any, setSigner: jest.fn() } as any}
+const withContexts = (
+  customSigner: unknown,
+  wallet?: Partial<CashuWalletContextInterface>
+) => (
+  <SignerContext.Provider
+    value={{ signer: customSigner as any, setSigner: jest.fn() } as any}
+  >
+    <NostrContext.Provider
+      value={{ nostr: mockNostr as any, setNostr: jest.fn() } as any}
     >
-      <NostrContext.Provider
-        value={{ nostr: mockNostr as any, setNostr: jest.fn() } as any}
+      <CashuWalletContext.Provider
+        value={{
+          proofEvents: [],
+          cashuMints: [],
+          cashuProofs: [],
+          isLoading: false,
+          ...wallet,
+        }}
       >
         <MintButton />
-      </NostrContext.Provider>
-    </SignerContext.Provider>
-  );
-};
+      </CashuWalletContext.Provider>
+    </NostrContext.Provider>
+  </SignerContext.Provider>
+);
+
+const renderComponent = (
+  customSigner: unknown = mockSigner,
+  wallet?: Partial<CashuWalletContextInterface>
+) => render(withContexts(customSigner, wallet));
 
 const mockWebLN = {
   enable: jest.fn(),
@@ -124,11 +150,12 @@ describe("MintButton Component", () => {
     jest.spyOn(console, "error").mockImplementation(() => {});
     jest.spyOn(console, "warn").mockImplementation(() => {});
 
+    const stored = new Map<string, string>();
     const localStorageMock = {
-      setItem: jest.fn(),
-      getItem: jest.fn(),
-      removeItem: jest.fn(),
-      clear: jest.fn(),
+      setItem: jest.fn((key: string, value: string) => stored.set(key, value)),
+      getItem: jest.fn((key: string) => stored.get(key) ?? null),
+      removeItem: jest.fn((key: string) => stored.delete(key)),
+      clear: jest.fn(() => stored.clear()),
     };
     Object.defineProperty(window, "localStorage", {
       value: localStorageMock,
@@ -192,7 +219,7 @@ describe("MintButton Component", () => {
       request: mockInvoice,
       quote: mockHash,
     });
-    mockCheckMintQuote.mockResolvedValueOnce({ state: "PAID" });
+    mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
     mockMintProofs.mockResolvedValue(mockProofs);
 
     renderComponent();
@@ -208,7 +235,12 @@ describe("MintButton Component", () => {
     });
 
     await waitFor(() => {
-      expect(mockMintProofs).toHaveBeenCalledWith(invoiceAmount, mockHash);
+      expect(mockMintProofs).toHaveBeenCalledWith(
+        invoiceAmount,
+        mockHash,
+        undefined,
+        { type: "random" }
+      );
       expect(screen.getByText("Payment confirmed!")).toBeVisible();
     });
   });
@@ -559,7 +591,7 @@ describe("MintButton Component", () => {
     ).toBeVisible();
   });
 
-  it('should handle mint error with "issued" message', async () => {
+  it("should report a quote the mint issued without us getting the proofs", async () => {
     const satsToMint = "80";
     const mockInvoice = "lnbc800...";
     const mockHash = "hash80";
@@ -569,7 +601,10 @@ describe("MintButton Component", () => {
       quote: mockHash,
     });
     mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
-    mockMintProofs.mockRejectedValue(new Error("Token already issued"));
+    mockMintProofs.mockImplementation(async () => {
+      mockCheckMintQuote.mockResolvedValue({ state: "ISSUED" });
+      throw new Error("Token already issued");
+    });
 
     renderComponent();
     fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
@@ -592,6 +627,107 @@ describe("MintButton Component", () => {
         "Payment was received but your connection dropped! Please check your wallet balance."
       )
     ).toBeVisible();
+  });
+
+  describe("wallet key", () => {
+    const KEY = "11".repeat(32);
+    const startMint = async (
+      quoteId: string,
+      wallet?: Partial<CashuWalletContextInterface>
+    ) => {
+      mockCreateMintQuote.mockResolvedValue({
+        request: "lnbc1...",
+        quote: quoteId,
+      });
+      mockCheckMintQuote.mockResolvedValue({ state: "UNPAID" });
+      mockMintProofs.mockReset();
+      mockMintProofs.mockResolvedValue([{ id: "proof1", secret: quoteId }]);
+      const view = renderComponent(mockSigner, wallet);
+      fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+      await waitFor(() => expect(screen.getByRole("dialog")).toBeVisible());
+      fireEvent.change(screen.getByLabelText(/Token amount in sats/i), {
+        target: { value: "13" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+      await waitFor(() => expect(mockCheckMintQuote).toHaveBeenCalled());
+      return view;
+    };
+    const nextPoll = () => act(() => jest.advanceTimersByTimeAsync(2200));
+
+    it("uses a key that arrives after the click", async () => {
+      const { rerender } = await startMint("late-key", { isLoading: true });
+      rerender(withContexts(mockSigner, { cashuPrivkey: KEY }));
+      (CashuWallet as jest.Mock).mockClear();
+      mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
+      await nextPoll();
+      await waitFor(() => expect(mockMintProofs).toHaveBeenCalledTimes(1));
+      expect(CashuWallet).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ bip39seed: expect.any(Uint8Array) })
+      );
+    });
+
+    it("leaves a paid quote to the recovery while the wallet is loading", async () => {
+      await startMint("still-loading", { isLoading: true });
+      mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
+      await nextPoll();
+      expect(await screen.findByTestId("failure-modal")).toHaveTextContent(
+        "Your wallet is still loading"
+      );
+      expect(mockMintProofs).not.toHaveBeenCalled();
+      expect(getPendingMintQuotes()).toEqual([
+        expect.objectContaining({
+          quoteId: "still-loading",
+          status: "paid_unclaimed",
+        }),
+      ]);
+    });
+
+    it("asks the recovery to claim when the page was left while loading", async () => {
+      const request = jest.fn();
+      const stop = onMintRecoveryRequest(request);
+      const { unmount } = await startMint("left-page", { isLoading: true });
+      unmount();
+      mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
+      await nextPoll();
+      expect(request).toHaveBeenCalledTimes(1);
+      stop();
+    });
+
+    it("closes the quote as soon as the proofs are saved", async () => {
+      await startMint("publish-fails");
+      mockPublishProofEvent.mockImplementation(async () => {
+        expect(getPendingMintQuotes()).toEqual([]);
+        throw new Error("relay down");
+      });
+      mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
+      await nextPoll();
+      expect(await screen.findByText("Payment confirmed!")).toBeVisible();
+      expect(mockPublishProofEvent).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("failure-modal")).not.toBeInTheDocument();
+      expect(getPendingMintQuotes()).toEqual([]);
+    });
+
+    it("shows success when the recovery claimed the quote first", async () => {
+      await startMint("claimed-elsewhere");
+      removePendingMintQuote("claimed-elsewhere");
+      mockCheckMintQuote.mockResolvedValue({ state: "ISSUED" });
+      await nextPoll();
+      expect(await screen.findByText("Payment confirmed!")).toBeVisible();
+      expect(screen.queryByTestId("failure-modal")).not.toBeInTheDocument();
+      expect(mockMintProofs).not.toHaveBeenCalled();
+    });
+
+    it("keeps the quote when the mint says it is already pending", async () => {
+      await startMint("pending");
+      mockMintProofs.mockRejectedValue(new Error("Mint quote already pending"));
+      mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
+      await nextPoll();
+      expect(await screen.findByTestId("failure-modal")).toHaveTextContent(
+        "automatically retry"
+      );
+      expect(getPendingMintQuotes()[0]!.status).toBe("paid_unclaimed");
+    });
   });
 
   it("should close failure modal when close button is clicked", async () => {
