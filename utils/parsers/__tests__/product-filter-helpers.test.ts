@@ -528,5 +528,40 @@ describe("product-filter-helpers", () => {
         )
       ).toEqual(["btc", "usd", "sats"]);
     });
+
+    it("keeps each currency in price order when its rate is missing", () => {
+      const unratedItems: ProductData[] = [
+        {
+          ...mockProduct,
+          id: "usd20",
+          price: 20,
+          currency: "USD",
+          createdAt: 300,
+        },
+        {
+          ...mockProduct,
+          id: "eur15",
+          price: 15,
+          currency: "EUR",
+          createdAt: 200,
+        },
+        {
+          ...mockProduct,
+          id: "usd10",
+          price: 10,
+          currency: "USD",
+          createdAt: 100,
+        },
+      ];
+
+      expect(sortProducts(unratedItems, "price-asc").map((i) => i.id)).toEqual([
+        "eur15",
+        "usd10",
+        "usd20",
+      ]);
+      expect(sortProducts(unratedItems, "price-desc").map((i) => i.id)).toEqual(
+        ["eur15", "usd20", "usd10"]
+      );
+    });
   });
 });
