@@ -356,6 +356,75 @@ describe("/api/cart/mint-quote", () => {
     expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(160);
   });
 
+  it("allows a cart quantity up to the listing stock", async () => {
+    const stockedProduct = {
+      ...productA,
+      tags: [...productA.tags, ["quantity", "2"]],
+    };
+    fetchProductByIdFromDbMock.mockResolvedValue(stockedProduct);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(stockedProduct);
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-a", quantity: 2 }],
+        formType: "shipping",
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(220);
+  });
+
+  it("rejects a cart quantity above the listing stock before creating a quote", async () => {
+    const stockedProduct = {
+      ...productA,
+      tags: [...productA.tags, ["quantity", "1"]],
+    };
+    fetchProductByIdFromDbMock.mockResolvedValue(stockedProduct);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(stockedProduct);
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-a", quantity: 2 }],
+        formType: "shipping",
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.jsonBody).toEqual({
+      error: "Insufficient stock: 1 available, 2 requested",
+    });
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+  });
+
+  it("checks stock for the selected size", async () => {
+    const sizedProduct = {
+      ...productA,
+      tags: [...productA.tags, ["size", "Small", "1"]],
+    };
+    fetchProductByIdFromDbMock.mockResolvedValue(sizedProduct);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(sizedProduct);
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-a", quantity: 2, selectedSize: "Small" }],
+        formType: "shipping",
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.jsonBody).toEqual({
+      error: 'Insufficient stock for size "Small": 1 available, 2 requested',
+    });
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+  });
+
   it("rejects empty carts, bad quantities, and duplicates", async () => {
     for (const body of [
       { items: [], formType: "shipping" },
