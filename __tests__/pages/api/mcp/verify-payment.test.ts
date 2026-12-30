@@ -389,6 +389,50 @@ describe("POST /api/mcp/verify-payment", () => {
   });
 
   describe("Lightning settlement", () => {
+    it("reads outputs again after claiming when an overlapping request saved them", async () => {
+      const saved = { keysetId: "keyset", outputs: [{ secret: "original" }] };
+      getMcpLightningPaymentMock
+        .mockResolvedValueOnce(makePayment())
+        .mockResolvedValueOnce(makePayment({ mint_outputs: saved }));
+      claimMcpLightningMintMock.mockImplementationOnce(async () => true);
+
+      const res = await verify();
+
+      expect(res.statusCode).toBe(200);
+      expect(getMcpLightningPaymentMock).toHaveBeenCalledTimes(2);
+      expect(
+        getMcpLightningPaymentMock.mock.invocationCallOrder[1]
+      ).toBeGreaterThan(claimMcpLightningMintMock.mock.invocationCallOrder[0]!);
+      expect(mintPaidQuoteMock).toHaveBeenCalledWith(
+        DEFAULT_MINT,
+        "quote_abc",
+        1000,
+        expect.any(Function),
+        saved
+      );
+    });
+
+    it("recovers an issued quote with saved outputs after a released claim", async () => {
+      getMcpLightningPaymentMock.mockResolvedValue(
+        makePayment({
+          claim_age_seconds: null,
+          mint_outputs: { keysetId: "keyset", outputs: [{ secret: "saved" }] },
+        })
+      );
+      walletCheckMintQuoteBolt11Mock.mockResolvedValue({ state: "ISSUED" });
+
+      const res = await verify();
+
+      expect(res.jsonBody).toMatchObject({ status: "paid" });
+      expect(restoreMintedQuoteMock).toHaveBeenCalledWith(
+        DEFAULT_MINT,
+        "keyset",
+        [{ secret: "saved" }],
+        1000
+      );
+      expect(mintPaidQuoteMock).not.toHaveBeenCalled();
+      expect(sendOrderPaymentDmMock).toHaveBeenCalledTimes(1);
+    });
     async function verify() {
       const req = createMockRequest();
       const res = createMockResponse();

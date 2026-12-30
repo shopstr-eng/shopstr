@@ -33,6 +33,12 @@ const walletCreateMintQuoteBolt11Mock = jest.fn();
 
 const getTrustedMintUrlMock = jest.fn();
 const getSatoshiValueMock = jest.fn();
+const assertMcpEncryptionConfiguredMock = jest.fn();
+
+jest.mock("@/utils/mcp/secret-encryption", () => ({
+  ...jest.requireActual("@/utils/mcp/secret-encryption"),
+  assertMcpEncryptionConfigured: () => assertMcpEncryptionConfiguredMock(),
+}));
 
 jest.mock("@/utils/mcp/auth", () => ({
   authenticateRequest: (...args: unknown[]) => authenticateRequestMock(...args),
@@ -1550,6 +1556,26 @@ describe("handleCreateOrder validation & pricing", () => {
 });
 
 describe("handleLightningPayment", () => {
+  it("does not create a payable invoice without the recovery encryption key", async () => {
+    const previousKey = process.env.MCP_ENCRYPTION_KEY;
+    delete process.env.MCP_ENCRYPTION_KEY;
+    assertMcpEncryptionConfiguredMock.mockImplementationOnce(() =>
+      jest
+        .requireActual("@/utils/mcp/secret-encryption")
+        .assertMcpEncryptionConfigured()
+    );
+    try {
+      withPricedProduct();
+      const res = await createOrder({ productId: "product-1" });
+      expect(res.statusCode).toBe(500);
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+      expect(saveMcpLightningPaymentMock).not.toHaveBeenCalled();
+    } finally {
+      if (previousKey === undefined) delete process.env.MCP_ENCRYPTION_KEY;
+      else process.env.MCP_ENCRYPTION_KEY = previousKey;
+    }
+  });
   function withPricedProduct(tags: string[][] = [["price", "1000", "sats"]]) {
     listingRowsMock.mockResolvedValue([
       makeProductEvent(tags, { pubkey: SELLER_PUBKEY }),

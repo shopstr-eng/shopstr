@@ -207,6 +207,12 @@ export default async function handler(
       }
 
       if (!token) {
+        // Another request may have saved outputs and released its claim
+        // since our initial read. Reuse the state protected by our new claim.
+        const claimedPayment = await getMcpLightningPayment(orderId);
+        if (!claimedPayment) {
+          throw new Error("Lightning payment disappeared after claiming mint");
+        }
         try {
           token = await mintPaidQuote(
             payment.mint_url,
@@ -214,7 +220,7 @@ export default async function handler(
             payment.amount_sats,
             (keysetId, outputs) =>
               saveMcpLightningMintOutputs(orderId, keysetId, outputs),
-            payment.mint_outputs
+            claimedPayment.mint_outputs
           );
         } catch (mintError) {
           // If the invoice is still PAID the mint did nothing, so the next
