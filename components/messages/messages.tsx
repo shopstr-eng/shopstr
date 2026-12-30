@@ -194,6 +194,7 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
               subject === "payment-change" ||
               subject === "order-receipt" ||
               subject === "shipping-info" ||
+              subject === "address-change" ||
               subject === "zapsnag-order")) ||
           (!isPayment && subject && subject === "listing-inquiry")
         ) {

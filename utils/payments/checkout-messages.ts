@@ -154,6 +154,30 @@ export function buildDelayedLightningPaymentMessage({
   );
 }
 
+/**
+ * Notifies the seller that funds are locked in a Lightning hold invoice.
+ *
+ * Unlike the ecash and Lightning-payout messages, this one carries no money:
+ * the sats are held by the escrow's Lightning backend and are released only
+ * once the buyer confirms. So the message says "locked", not "received", and
+ * names the payment hash — that hash is how both parties, and the arbiter,
+ * identify the order from here on.
+ */
+export function buildHodlEscrowPaymentMessage({
+  buyerNpub,
+  title,
+  productDetails,
+  quantity,
+  paymentHash,
+}: PaymentMessageInput & { paymentHash: string }): string {
+  const buyer = buyerNpub || "a guest buyer";
+  return (
+    `${buyer} has locked payment in Lightning escrow ${forClause(quantity)} ${title} listing${productDetails}` +
+    ` on Shopstr. The sats are held until the buyer confirms receipt, then released to you.` +
+    ` Escrow order: ${paymentHash}`
+  );
+}
+
 /** Notifies the seller (or hands the buyer their change) via an embedded
  * Cashu token — used for the ecash payout branch, overpaid-fee change, and
  * unused-proofs fallback when a Lightning melt doesn't fully complete. */
@@ -173,7 +197,7 @@ export interface ShippingAddressInput {
   address: string;
   unitNo?: string;
   city: string;
-  postalCode: string;
+  postalCode?: string;
   state: string;
   country: string;
 }
@@ -191,16 +215,26 @@ export function buildShipProductMessage(
   const unitSuffix = addr.unitNo ? ` ${addr.unitNo}` : "";
   return (
     `Please ship the product${productDetails} to ${addr.name} at ${addr.address}${unitSuffix}, ` +
-    `${addr.city}, ${addr.state}, ${addr.postalCode}, ${addr.country}.`
+    `${[addr.city, addr.state, addr.postalCode?.trim(), addr.country]
+      .filter(Boolean)
+      .join(", ")}.`
   );
 }
 
 /** Builds the `address` Nostr tag attached to order messages. Same field
  * order as `buildShipProductMessage` above. */
 export function buildShippingAddressTag(addr: ShippingAddressInput): string {
-  return addr.unitNo
-    ? `${addr.name}, ${addr.address}, ${addr.unitNo}, ${addr.city}, ${addr.state}, ${addr.postalCode}, ${addr.country}`
-    : `${addr.name}, ${addr.address}, ${addr.city}, ${addr.state}, ${addr.postalCode}, ${addr.country}`;
+  return [
+    addr.name,
+    addr.address,
+    addr.unitNo,
+    addr.city,
+    addr.state,
+    addr.postalCode?.trim(),
+    addr.country,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 /** Buyer-facing receipt for a delayed Lightning payout whose pending record

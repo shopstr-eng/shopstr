@@ -38,7 +38,8 @@ export default function SectionTestimonials({
                 backgroundColor: colors.background,
               }}
             >
-              {t.rating && (
+              {/* a rating of 0 means no stars; `0 && ...` would render a stray "0" */}
+              {(t.rating ?? 0) > 0 && (
                 <div className="mb-3 flex gap-1">
                   {Array.from({ length: 5 }).map((_, i) => (
                     <span

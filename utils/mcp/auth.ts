@@ -1,4 +1,5 @@
-import { pbkdf2Sync, randomBytes, timingSafeEqual } from "crypto";
+import { pbkdf2, pbkdf2Sync, randomBytes, timingSafeEqual } from "crypto";
+import { promisify } from "util";
 import type { NextApiRequest, NextApiResponse } from "next";
 import type { PoolClient } from "pg";
 import { getDbPool } from "@/utils/db/db-service";
@@ -131,7 +132,37 @@ export async function initializeApiKeysTable(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_mcp_orders_order_id ON mcp_orders(order_id);
       CREATE INDEX IF NOT EXISTS idx_mcp_orders_buyer_pubkey ON mcp_orders(buyer_pubkey);
       CREATE INDEX IF NOT EXISTS idx_mcp_orders_api_key_id ON mcp_orders(api_key_id);
+
+      CREATE TABLE IF NOT EXISTS mcp_idempotency_requests (
+        api_key_id INTEGER NOT NULL REFERENCES mcp_api_keys(id) ON DELETE CASCADE,
+        idempotency_key TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        order_id TEXT,
+        response_status INTEGER,
+        response_body JSONB,
+        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+        lease_until TIMESTAMP WITH TIME ZONE NOT NULL,
+        PRIMARY KEY (api_key_id, idempotency_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcp_idempotency_requests_expires_at
+        ON mcp_idempotency_requests(expires_at);
+      CREATE TABLE IF NOT EXISTS mcp_lightning_payments (
+        order_id TEXT PRIMARY KEY REFERENCES mcp_orders(order_id),
+        quote_id TEXT NOT NULL,
+        mint_url TEXT NOT NULL,
+        amount_sats INTEGER NOT NULL,
+        product_address TEXT NOT NULL,
+        selected_specs JSONB,
+        seller_token TEXT,
+        claimed_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
     `);
+
+    await client.query(
+      `ALTER TABLE mcp_idempotency_requests ADD COLUMN IF NOT EXISTS order_id TEXT`
+    );
 
     try {
       await client.query(
@@ -226,13 +257,23 @@ export async function getAgentSigner(
   }
 }
 
-export function verifyApiKey(key: string, storedHash: string): boolean {
+const pbkdf2Async = promisify(pbkdf2);
+
+// Hashing runs on the thread pool: 100,000 rounds on the request thread held
+// up every other request for the length of each check.
+export async function verifyApiKey(
+  key: string,
+  storedHash: string
+): Promise<boolean> {
   const parts = storedHash.split("$");
   if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
-  const iterations = parseInt(parts[1]!, 10);
+  const iterations = Number(parts[1]);
   const salt = Buffer.from(parts[2]!, "hex");
   const expectedKey = Buffer.from(parts[3]!, "hex");
-  const derivedKey = pbkdf2Sync(
+  // An empty hash would compare equal to any key.
+  if (!Number.isSafeInteger(iterations) || iterations < 1) return false;
+  if (expectedKey.length === 0) return false;
+  const derivedKey = await pbkdf2Async(
     key,
     Uint8Array.from(salt),
     iterations,
@@ -259,9 +300,13 @@ export async function validateApiKey(
       [prefix]
     );
 
-    const match = result.rows.find((row: ApiKeyRecord) =>
-      verifyApiKey(key, row.key_hash)
-    );
+    let match: ApiKeyRecord | undefined;
+    for (const row of result.rows as ApiKeyRecord[]) {
+      if (await verifyApiKey(key, row.key_hash)) {
+        match = row;
+        break;
+      }
+    }
     if (!match) return null;
 
     await client.query(

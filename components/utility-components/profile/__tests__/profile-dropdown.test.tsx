@@ -11,6 +11,7 @@ import {
   FollowsContext,
   ProfileMapContext,
   RelaysContext,
+  ShopMapContext,
 } from "@/utils/context/context";
 import {
   NostrContext,
@@ -765,6 +766,43 @@ describe("ProfileWithDropdown", () => {
     });
     expect(mockRouterPush).toHaveBeenCalledWith(`/marketplace/${npub}`);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      name: "the seller's storefront when they have a shop slug",
+      shopData: new Map([
+        [pubkey, { content: { storefront: { shopSlug: "coffee-house" } } }],
+      ]),
+      expectedRoute: "/shop/coffee-house",
+    },
+    {
+      name: "the seller's marketplace page when they have no shop slug",
+      shopData: new Map(),
+      expectedRoute: `/marketplace/${npub}`,
+    },
+  ])('"Visit Storefront" opens $name', ({ shopData, expectedRoute }) => {
+    jest.useFakeTimers();
+    renderWithProviders(
+      <ShopMapContext.Provider
+        value={{
+          shopData: shopData as Map<string, any>,
+          isLoading: false,
+          updateShopData: jest.fn(),
+        }}
+      >
+        <ProfileWithDropdown pubkey={pubkey} dropDownKeys={["storefront"]} />
+      </ShopMapContext.Provider>,
+      {}
+    );
+
+    openDropdownMenu();
+
+    fireEvent.click(screen.getByText("Visit Storefront"));
+    act(() => {
+      jest.runOnlyPendingTimers();
+    });
+    expect(mockRouterPush).toHaveBeenCalledWith(expectedRoute);
   });
 
   it('handles "Shop Profile" click', () => {

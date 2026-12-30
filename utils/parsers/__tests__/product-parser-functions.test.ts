@@ -4,6 +4,7 @@ import {
   parseProductEventWithLimits,
 } from "../canonical-product-parser";
 import { calculateTotalCost } from "@/utils/parsers/product-tag-helpers";
+import { computeListingPricing } from "@/utils/payments/listing-pricing";
 import { NostrEvent } from "@/utils/types/types";
 
 jest.mock("@/utils/parsers/product-tag-helpers", () => ({
@@ -243,6 +244,33 @@ describe("parseTags", () => {
     expect(result.shippingCost).toBe(0);
     expect(result.totalCost).toBe(50);
   });
+
+  // The listing form keeps the typed cost when the seller then picks an option
+  // without one, so such tags exist.
+  it.each([
+    ["Free", "shipping"],
+    ["Free/Pickup", "shipping"],
+    ["Pickup", "contact"],
+    ["N/A", "contact"],
+  ] as const)(
+    "should not charge a stored shipping cost on a %s listing",
+    (shippingType, formType) => {
+      mockedCalculateTotalCost.mockImplementation(totalCostWithoutShipping);
+
+      const result = parseTags({
+        ...baseEvent,
+        tags: [
+          ["price", "50", "USD"],
+          ["shipping", shippingType, "500", "USD"],
+        ],
+      })!;
+
+      expect(result.shippingType).toBe(shippingType);
+      expect(result.shippingCost).toBe(0);
+      expect(result.totalCost).toBe(50);
+      expect(computeListingPricing(result, { formType }).total).toBe(50);
+    }
+  );
 
   it("should ignore legacy 2-value shipping tags", () => {
     mockedCalculateTotalCost.mockImplementation(totalCostWithoutShipping);

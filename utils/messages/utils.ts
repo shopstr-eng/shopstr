@@ -4,8 +4,9 @@ import { NostrMessageEvent } from "../types/types";
 export const timeSinceMessageDisplayText = (
   timeSent: number
 ): { long: string; short: string; dateTime: string } => {
-  // Calculate the time difference in milliseconds
-  const timeDifference = new Date().getTime() - timeSent * 1000;
+  // Calculate the time difference in milliseconds. The sender's clock can be
+  // ahead of ours, so never go below zero.
+  const timeDifference = Math.max(0, new Date().getTime() - timeSent * 1000);
   // Convert milliseconds to minutes
   const minutes = Math.floor(timeDifference / (1000 * 60));
 

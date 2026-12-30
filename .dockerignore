@@ -38,6 +38,7 @@ test-results
 .env.local
 .env*.local
 .env.development
+.env.production
 .env.test
 
 # Editor / OS junk

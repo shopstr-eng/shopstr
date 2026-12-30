@@ -1,5 +1,14 @@
 import { NostrEvent, NostrManager } from "../nostr-manager";
 import {
+  finalizeEvent,
+  generateSecretKey,
+  getEventHash,
+  getPublicKey,
+  matchFilters,
+  nip44,
+} from "nostr-tools";
+import type { NostrSigner } from "../signers/nostr-signer";
+import {
   buildNip50ProductSearchFilters,
   DEFAULT_NIP50_SEARCH_RELAYS,
   dedupeProductEvents,
@@ -2062,6 +2071,100 @@ describe("fetchReports", () => {
       fetchReports(nostr, ["wss://relay.example"], [aProduct] as any, jest.fn())
     ).rejects.toThrow("reports relay down");
   });
+
+  it("splits the DB report query so no request exceeds the API's 100-target cap", async () => {
+    jest.doMock("@/utils/db/db-client", () => ({
+      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const { fetchReports } = await import("../fetch-service");
+
+    // A marketplace with more than 100 listings from more than 100 sellers.
+    const products = Array.from({ length: 150 }, (_, index) =>
+      makeProductEvent({
+        id: `prod-${index}`,
+        pubkey: `seller-${index}`,
+        created_at: 1,
+        tags: [["d", `item-${index}`]],
+        sig: `sig-${index}`,
+      })
+    );
+    const reportOnLateListing = makeReportEvent({
+      id: "report-late",
+      pubkey: "reporter-1",
+      created_at: 10,
+      tags: [["e", "prod-140", "spam"]],
+      sig: "sig-report-late",
+    });
+
+    // Mirrors /api/db/fetch-reports: more than 100 values per param is a 400.
+    global.fetch = jest.fn().mockImplementation(async (url: string) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      if (params.getAll("e").length > 100 || params.getAll("p").length > 100) {
+        return { ok: false, status: 400, json: async () => ({}) };
+      }
+      return makeDbPayload(
+        params.getAll("e").includes("prod-140") ? [reportOnLateListing] : []
+      );
+    }) as typeof global.fetch;
+
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+
+    const { reportEvents } = await fetchReports(
+      nostr,
+      ["wss://relay.example"],
+      products as any,
+      jest.fn()
+    );
+
+    expect(reportEvents.map((event) => event.id)).toEqual(["report-late"]);
+  });
+
+  it("keeps reports from successful DB batches when another batch fails", async () => {
+    jest.doMock("@/utils/db/db-client", () => ({
+      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const { fetchReports } = await import("../fetch-service");
+
+    const products = Array.from({ length: 150 }, (_, index) =>
+      makeProductEvent({
+        id: `prod-${index}`,
+        pubkey: `seller-${index}`,
+        created_at: 1,
+        tags: [["d", `item-${index}`]],
+        sig: `sig-${index}`,
+      })
+    );
+    const reportOnEarlyListing = makeReportEvent({
+      id: "report-early",
+      pubkey: "reporter-1",
+      created_at: 10,
+      tags: [["e", "prod-5", "spam"]],
+      sig: "sig-report-early",
+    });
+
+    // First batch succeeds, second batch hits a network failure.
+    global.fetch = jest.fn().mockImplementation(async (url: string) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      if (params.getAll("e").includes("prod-5")) {
+        return makeDbPayload([reportOnEarlyListing]);
+      }
+      throw new Error("network down");
+    }) as typeof global.fetch;
+
+    // Relays return nothing, so the DB batch is the only source.
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+
+    const { reportEvents } = await fetchReports(
+      nostr,
+      ["wss://relay.example"],
+      products as any,
+      jest.fn()
+    );
+
+    expect(reportEvents.map((event) => event.id)).toEqual(["report-early"]);
+  });
 });
 
 describe("fetchProfile", () => {
@@ -2074,6 +2177,7 @@ describe("fetchProfile", () => {
   });
 
   it("keeps the latest kind 0 profile from the DB and ignores shop profile rows", async () => {
+    const chatPubkey = "f".repeat(64);
     const verifyNip05Identifier = jest.fn().mockResolvedValue(false);
     const cacheEventsToDatabase = jest.fn();
 
@@ -2126,6 +2230,10 @@ describe("fetchProfile", () => {
           }),
           sig: "sig-older-user-profile",
         }),
+        makeProfileEvent({
+          pubkey: chatPubkey,
+          content: '{"name":"Chat contact"}',
+        }),
       ])
     ) as typeof global.fetch;
 
@@ -2137,10 +2245,13 @@ describe("fetchProfile", () => {
     const { profileMap } = await fetchProfile(
       nostr,
       ["wss://relay.example"],
-      [pubkey],
+      [pubkey, chatPubkey],
       editProfileContext
     );
 
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith("/api/db/fetch-profiles");
+    expect(profileMap.get(chatPubkey)?.content.name).toBe("Chat contact");
     expect(profileMap.get(pubkey)).toMatchObject({
       pubkey,
       created_at: 300,
@@ -2152,6 +2263,46 @@ describe("fetchProfile", () => {
     expect(profileMap.get(pubkey)?.content.about).toBeUndefined();
     expect(editProfileContext).toHaveBeenLastCalledWith(profileMap, false);
     expect(cacheEventsToDatabase).not.toHaveBeenCalled();
+  });
+
+  it("requests only explicitly scoped public authors in bounded batches", async () => {
+    const { fetchProfile } = await import("../fetch-service");
+    const requested = Array.from({ length: 101 }, (_, index) =>
+      (index + 1).toString(16).padStart(64, "0")
+    );
+    const lastPubkey = requested[100]!;
+    const cachedProfile = makeProfileEvent({
+      pubkey: lastPubkey,
+      content: '{"name":"Cached profile"}',
+    });
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce(makeDbPayload([cachedProfile]));
+    global.fetch = fetchMock;
+    const nostr = new NostrManager();
+    jest.spyOn(nostr, "fetch").mockResolvedValue([]);
+
+    const { profileMap } = await fetchProfile(
+      nostr,
+      [],
+      [...requested, "f".repeat(64)],
+      jest.fn(),
+      new Map(),
+      { mode: "public-listing-authors", pubkeys: [...requested, lastPubkey] }
+    ).finally(() => nostr.close());
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/db/fetch-profiles?kind=0&pubkeys=" +
+        encodeURIComponent(requested.slice(0, 100).join(","))
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/db/fetch-profiles?kind=0&pubkeys=" + lastPubkey
+    );
+    expect(profileMap.get(lastPubkey)?.content.name).toBe("Cached profile");
   });
 
   it("returns the preserved existing map without network access when pubkeyProfilesToFetch is empty", async () => {
@@ -4430,6 +4581,10 @@ describe("fetchAllPosts", () => {
 });
 
 describe("fetchGiftWrappedChatsAndMessages", () => {
+  const mockMessageRelays = (events: NostrEvent[] = [], complete = true) => ({
+    fetchWithStatus: jest.fn().mockResolvedValue({ events, complete }),
+  });
+
   beforeEach(() => {
     jest.resetModules();
     jest.clearAllMocks();
@@ -4447,9 +4602,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
 
     global.fetch = jest.fn() as typeof global.fetch;
     const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
-    const nostr = {
-      fetch: jest.fn().mockResolvedValue([]),
-    } as any;
+    const nostr = mockMessageRelays() as any;
     const editChatContext = jest.fn();
 
     const { profileSetFromChats } = await fetchGiftWrappedChatsAndMessages(
@@ -4461,7 +4614,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
     );
 
     expect(global.fetch).not.toHaveBeenCalled();
-    expect(nostr.fetch).toHaveBeenCalledWith(
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
       [{ kinds: [1059], "#p": ["user-pubkey"] }],
       {},
       ["wss://relay.example"]
@@ -4481,7 +4634,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       await import("../fetch-service");
 
     global.fetch = jest.fn() as typeof global.fetch;
-    const nostr = { fetch: jest.fn() };
+    const nostr = { fetchWithStatus: jest.fn() };
     const editChatContext = jest.fn();
 
     const result = await fetchGiftWrappedChatsAndMessages(
@@ -4494,7 +4647,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
 
     expect(result.profileSetFromChats).toEqual(new Set());
     expect(editChatContext).toHaveBeenCalledWith(new Map(), false);
-    expect(nostr.fetch).not.toHaveBeenCalled();
+    expect(nostr.fetchWithStatus).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
@@ -4521,7 +4674,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+    const nostr = mockMessageRelays();
     const signer = {
       sign: jest.fn().mockResolvedValue(signedProof),
       decrypt: jest.fn(),
@@ -4572,7 +4725,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -4630,7 +4783,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -4701,7 +4854,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -4731,6 +4884,100 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
     const [chatMap] = editChatContext.mock.calls[0];
     expect(chatMap.has(senderPubkey)).toBe(true);
     expect(chatMap.get(senderPubkey)[0].content).toBe("Hello!");
+  });
+
+  it("keeps loading the inbox when another gift wrap is malformed or forged", async () => {
+    const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
+    jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
+
+    const { fetchGiftWrappedChatsAndMessages } =
+      await import("../fetch-service");
+
+    const userPubkey = "user-pubkey";
+    const sellerPubkey = "seller-pubkey";
+    const rumor = (pubkey: string) =>
+      JSON.stringify({
+        kind: 14,
+        pubkey,
+        content: "Your order shipped",
+        created_at: 1000,
+        tags: [
+          ["p", userPubkey],
+          ["subject", "shipping-info"],
+        ],
+      });
+    const plainTexts: Record<string, string> = {
+      "legit-seal": JSON.stringify({
+        kind: 13,
+        pubkey: sellerPubkey,
+        content: "legit-rumor",
+      }),
+      "legit-rumor": rumor(sellerPubkey),
+      "forged-seal": JSON.stringify({
+        kind: 13,
+        pubkey: "attacker-pubkey",
+        content: "forged-rumor",
+      }),
+      "forged-rumor": rumor(sellerPubkey),
+      "wrong-kind-seal": JSON.stringify({
+        kind: 1,
+        pubkey: "attacker-pubkey",
+        content: "legit-rumor",
+      }),
+      "not-json-seal": "{oops",
+    };
+    const wrapEvent = (id: string, content: string) => ({
+      id,
+      kind: 1059,
+      pubkey: "eph",
+      content,
+      created_at: 1000,
+      sig: "sig",
+      tags: [["p", userPubkey]],
+    });
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [],
+    }) as typeof global.fetch;
+
+    const nostr = mockMessageRelays([
+      wrapEvent("garbage", "not-nip44"),
+      wrapEvent("forged", "forged-seal"),
+      wrapEvent("wrong-kind", "wrong-kind-seal"),
+      wrapEvent("not-json", "not-json-seal"),
+      wrapEvent("legit", "legit-seal"),
+    ]);
+    const signer = {
+      sign: jest.fn().mockResolvedValue({
+        kind: 27235,
+        id: "proof",
+        sig: "s",
+        pubkey: userPubkey,
+        content: "",
+        tags: [],
+        created_at: 0,
+      }),
+      decrypt: jest.fn(async (_pubkey: string, cipherText: string) => {
+        const plainText = plainTexts[cipherText];
+        if (plainText === undefined) throw new Error("invalid payload length");
+        return plainText;
+      }),
+    };
+    const editChatContext = jest.fn();
+
+    const result = await fetchGiftWrappedChatsAndMessages(
+      nostr as any,
+      signer as any,
+      ["wss://relay.example"],
+      editChatContext,
+      userPubkey
+    );
+
+    expect(result.profileSetFromChats).toEqual(new Set([sellerPubkey]));
+    const [chatMap] = editChatContext.mock.calls[0];
+    expect(chatMap.get(sellerPubkey)).toHaveLength(1);
+    expect(chatMap.get(sellerPubkey)[0].wrappedEventId).toBe("legit");
   });
 
   it("filters out events whose subject is not in the allowed set", async () => {
@@ -4781,9 +5028,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = {
-      fetch: jest.fn().mockResolvedValue([allowed.wrap, blocked.wrap]),
-    };
+    const nostr = mockMessageRelays([allowed.wrap, blocked.wrap]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -4857,7 +5102,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -4929,7 +5174,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5013,7 +5258,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [dbMessage],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5077,9 +5322,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = {
-      fetch: jest.fn().mockResolvedValue([validEvent, invalidEvent]),
-    };
+    const nostr = mockMessageRelays([validEvent, invalidEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5122,7 +5365,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       statusText: "Unauthorized",
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+    const nostr = mockMessageRelays();
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5164,7 +5407,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       sign: jest.fn().mockRejectedValue(dbError),
       decrypt: jest.fn(),
     };
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+    const nostr = mockMessageRelays() as any;
     const consoleErrorSpy = jest
       .spyOn(console, "error")
       .mockImplementation(() => {});
@@ -5237,7 +5480,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrap1, wrap2]) };
+    const nostr = mockMessageRelays([wrap1, wrap2]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5305,7 +5548,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5397,11 +5640,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       json: async () => [],
     }) as typeof global.fetch;
 
-    const nostr = {
-      fetch: jest
-        .fn()
-        .mockResolvedValue([makeWrap("w1", 200), makeWrap("w2", 100)]),
-    };
+    const nostr = mockMessageRelays([makeWrap("w1", 200), makeWrap("w2", 100)]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5476,7 +5715,7 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       ok: true,
       json: async () => [],
     }) as typeof global.fetch;
-    const nostr = { fetch: jest.fn().mockResolvedValue([wrapEvent]) };
+    const nostr = mockMessageRelays([wrapEvent]);
     const signer = {
       sign: jest.fn().mockResolvedValue({
         kind: 27235,
@@ -5514,7 +5753,216 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
     consoleErrorSpy.mockRestore();
   });
 
-  it("rejects when nostr.fetch throws during the relay message fetch (line 1084)", async () => {
+  describe("cached order receipts", () => {
+    const buyerKey = generateSecretKey();
+    const sellerKey = generateSecretKey();
+    const buyer = getPublicKey(buyerKey);
+    const seller = getPublicKey(sellerKey);
+    const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
+    const signer = {
+      sign: async (event: Parameters<NostrSigner["sign"]>[0]) =>
+        finalizeEvent(event, buyerKey),
+      decrypt: jest.fn(async (pubkey: string, content: string) =>
+        nip44.decrypt(content, nip44.getConversationKey(buyerKey, pubkey))
+      ),
+    };
+
+    beforeEach(() => {
+      jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
+    });
+
+    async function receipt(
+      content: string,
+      createdAt: number,
+      recipient = buyer
+    ) {
+      const { createGiftWrapEvent } = await import("../gift-wrap");
+      const rumor = {
+        kind: 14,
+        pubkey: seller,
+        created_at: createdAt,
+        content,
+        tags: [
+          ["p", recipient],
+          ["subject", "order-receipt"],
+          ["order", "7f0c1a52-3d4e-4b6f-8a9b-0c1d2e3f4a5b"],
+          ["b", recipient],
+          ["type", "4"],
+          ["amount", "2000"],
+          ["status", "confirmed"],
+          ["item", `30402:${seller}:listing-1`, "1"],
+        ],
+      };
+      return createGiftWrapEvent(
+        JSON.stringify({ ...rumor, id: getEventHash(rumor) }),
+        recipient,
+        { randomPrivKey: sellerKey }
+      );
+    }
+
+    async function loadInbox(
+      nostr: ReturnType<typeof mockMessageRelays>,
+      cache: unknown[],
+      cacheAvailable = true
+    ) {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: cacheAvailable,
+        status: cacheAvailable ? 200 : 503,
+        json: async () => JSON.parse(JSON.stringify(cache)),
+      }) as typeof global.fetch;
+
+      const { fetchGiftWrappedChatsAndMessages } =
+        await import("../fetch-service");
+      const editChatContext = jest.fn();
+      const { profileSetFromChats } = await fetchGiftWrappedChatsAndMessages(
+        nostr as unknown as NostrManager,
+        signer as unknown as NostrSigner,
+        ["wss://relay.example"],
+        editChatContext,
+        buyer
+      );
+      expect(editChatContext).toHaveBeenCalledTimes(1);
+      const [chats, isLoading] = editChatContext.mock.calls[0]!;
+      expect(isLoading).toBe(false);
+      return {
+        messages: chats.get(seller),
+        profileSetFromChats,
+        cacheEventsToDatabase,
+      };
+    }
+
+    it.each(["incomplete", "failed"])(
+      "recovers a cached receipt after a %s relay sync",
+      async (sync) => {
+        const cached = await receipt("Order paid", 100);
+        const nostr = mockMessageRelays([], false);
+        if (sync === "failed") {
+          nostr.fetchWithStatus.mockRejectedValueOnce(
+            new Error("Relay disconnected")
+          );
+        }
+
+        const { messages, profileSetFromChats, cacheEventsToDatabase } =
+          await loadInbox(nostr, [{ ...cached, is_read: true }]);
+
+        expect(messages).toEqual([
+          expect.objectContaining({
+            content: "Order paid",
+            wrappedEventId: cached.id,
+            read: true,
+          }),
+        ]);
+        expect(profileSetFromChats).toEqual(new Set([seller]));
+        expect(cacheEventsToDatabase).not.toHaveBeenCalled();
+      }
+    );
+
+    it("combines partial relay results with cached receipts in message order", async () => {
+      const cached = await receipt("First", 100);
+      const fresh = await receipt("Second", 200);
+
+      const { messages, cacheEventsToDatabase } = await loadInbox(
+        mockMessageRelays([fresh], false),
+        [
+          { ...fresh, is_read: true },
+          { ...cached, is_read: false },
+        ]
+      );
+
+      expect(messages).toEqual([
+        expect.objectContaining({
+          content: "First",
+          wrappedEventId: cached.id,
+          read: false,
+        }),
+        expect.objectContaining({
+          content: "Second",
+          wrappedEventId: fresh.id,
+          read: true,
+        }),
+      ]);
+      expect(cacheEventsToDatabase).toHaveBeenCalledWith([fresh]);
+    });
+
+    it("does not restore a cache-only receipt after a complete relay sync", async () => {
+      const cached = await receipt("Cached receipt", 100);
+
+      const { messages } = await loadInbox(mockMessageRelays(), [cached]);
+
+      expect(messages).toBeUndefined();
+      expect(signer.decrypt).not.toHaveBeenCalled();
+    });
+
+    it("keeps relay receipts when the cache is unavailable", async () => {
+      const fresh = await receipt("Relay receipt", 100);
+      const log = jest.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { messages } = await loadInbox(
+          mockMessageRelays([fresh]),
+          [],
+          false
+        );
+        expect(messages).toEqual([
+          expect.objectContaining({
+            content: "Relay receipt",
+            wrappedEventId: fresh.id,
+          }),
+        ]);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it("skips expired, invalid and other accounts' cached wraps", async () => {
+      const valid = await receipt("Valid receipt", 100);
+      const otherAccount = await receipt(
+        "Another receipt",
+        200,
+        getPublicKey(generateSecretKey())
+      );
+      const expired = finalizeEvent(
+        {
+          kind: 1059,
+          created_at: 100,
+          tags: [
+            ["p", buyer],
+            ["expiration", "101"],
+          ],
+          content: "expired",
+        },
+        generateSecretKey()
+      );
+      const unreadable = finalizeEvent(
+        {
+          kind: 1059,
+          created_at: 100,
+          tags: [["p", buyer]],
+          content: "not encrypted",
+        },
+        generateSecretKey()
+      );
+
+      const { messages } = await loadInbox(mockMessageRelays([], false), [
+        null,
+        expired,
+        { ...valid, id: "0".repeat(64) },
+        otherAccount,
+        unreadable,
+        valid,
+      ]);
+
+      expect(messages).toEqual([
+        expect.objectContaining({ wrappedEventId: valid.id }),
+      ]);
+      expect(signer.decrypt).toHaveBeenCalledTimes(3);
+      expect(signer.decrypt).toHaveBeenCalledWith(
+        unreadable.pubkey,
+        unreadable.content
+      );
+    });
+  });
+
+  it("reports a relay error when the cache has no messages", async () => {
     jest.doMock("@/utils/db/db-client", () => ({
       cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
     }));
@@ -5539,7 +5987,9 @@ describe("fetchGiftWrappedChatsAndMessages", () => {
       ok: true,
       json: async () => [],
     }) as typeof global.fetch;
-    const nostr = { fetch: jest.fn().mockRejectedValue(fetchError) } as any;
+    const nostr = {
+      fetchWithStatus: jest.fn().mockRejectedValue(fetchError),
+    } as any;
 
     await expect(
       fetchGiftWrappedChatsAndMessages(
@@ -5760,6 +6210,145 @@ describe("fetchCashuWallet", () => {
   beforeEach(() => {
     jest.resetModules();
     jest.clearAllMocks();
+  });
+
+  describe("active mint", () => {
+    const mintA = "https://mint-a.example";
+    const mintB = "https://mint-b.example";
+    const proofMint = "https://proof-mint.example";
+    const userPubkey = "a".repeat(64);
+    const config = (id: string, created_at: number, mints: string[]) =>
+      makeBaseEvent({
+        id,
+        kind: 17375,
+        pubkey: userPubkey,
+        created_at,
+        content: JSON.stringify([
+          ["privkey", "11".repeat(32)],
+          ...mints.map((mint) => ["mint", mint]),
+        ]),
+      });
+    const older = config("b".repeat(64), 100, [mintA, mintB]);
+    const newer = config("a".repeat(64), 200, [mintB, mintA]);
+    const proof = { id: "proof-keyset", secret: "proof-secret", amount: 1 };
+    const proofEvent = makeBaseEvent({
+      id: "c".repeat(64),
+      kind: 7375,
+      pubkey: userPubkey,
+      created_at: 300,
+      content: JSON.stringify({ mint: proofMint, proofs: [proof] }),
+    });
+
+    it.each([
+      {
+        name: "uses the newer relay config over the cache",
+        cached: [older],
+        relayed: [newer],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "uses the newer cached config over the relay",
+        cached: [newer],
+        relayed: [older],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "uses the lower event ID when config timestamps match",
+        cached: [{ ...older, created_at: newer.created_at }],
+        relayed: [newer],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "keeps a newer cached token and its mint without making it active",
+        cached: [proofEvent, newer],
+        relayed: [],
+        expectedMints: [mintB, mintA, proofMint],
+        expectedProofs: [proof],
+      },
+      {
+        name: "uses the config with mints when a newer config lists none",
+        cached: [older],
+        relayed: [newer, config("d".repeat(64), 300, [])],
+        expectedMints: [mintB, mintA],
+      },
+      {
+        name: "publishes the preferred mint first when creating a wallet identity",
+        cached: [proofEvent],
+        relayed: [{ ...newer, content: JSON.stringify([["mint", mintB]]) }],
+        expectedMints: [mintB, proofMint],
+        expectedProofs: [proof],
+        publishesConfig: true,
+      },
+    ])(
+      "$name",
+      async ({
+        cached,
+        relayed,
+        expectedMints,
+        expectedProofs = [],
+        publishesConfig = false,
+      }) => {
+        const publishWalletEvent = jest.fn().mockResolvedValue(undefined);
+        jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+          getLocalStorageData: jest.fn(() => ({ tokens: [] })),
+          publishWalletEvent,
+        }));
+        jest.doMock("@cashu/cashu-ts", () => ({
+          Mint: jest.fn(),
+          Wallet: jest.fn(() => ({
+            loadMint: jest.fn().mockResolvedValue(undefined),
+            checkProofsStates: jest.fn().mockResolvedValue([]),
+          })),
+          hashToCurve: jest.fn(() => ({ toHex: () => "proof-y" })),
+        }));
+
+        const { fetchCashuWallet } = await import("../fetch-service");
+        global.fetch = jest
+          .fn()
+          .mockResolvedValue(makeDbPayload(cached)) as typeof global.fetch;
+        const nostr = {
+          fetch: jest
+            .fn()
+            .mockResolvedValueOnce(relayed)
+            .mockResolvedValueOnce([]),
+        } as unknown as NostrManager;
+        const signer: NostrSigner = {
+          connect: jest.fn(),
+          getPubKey: jest.fn().mockResolvedValue(userPubkey),
+          sign: jest.fn(),
+          encrypt: jest.fn(),
+          decrypt: jest.fn(async (_pubkey: string, content: string) => content),
+          close: jest.fn(),
+          toJSON: jest.fn(),
+        };
+        const editWalletContext = jest.fn();
+
+        const result = await fetchCashuWallet(
+          nostr,
+          signer,
+          ["wss://relay.example"],
+          editWalletContext
+        );
+
+        expect(result.cashuMints).toEqual(expectedMints);
+        expect(result.cashuProofs).toEqual(expectedProofs);
+        expect(editWalletContext).toHaveBeenLastCalledWith(
+          result.proofEvents,
+          expectedMints,
+          expectedProofs,
+          false,
+          expect.any(Object)
+        );
+        if (publishesConfig) {
+          expect(publishWalletEvent).toHaveBeenCalledWith(
+            nostr,
+            signer,
+            expect.any(Object),
+            { mints: expectedMints }
+          );
+        }
+      }
+    );
   });
 
   it("returns empty wallet state without touching relays or cache when no signer pubkey is available", async () => {
@@ -6763,6 +7352,161 @@ describe("fetchCashuWallet", () => {
     expect(result.cashuProofs).toContainEqual(
       expect.objectContaining({ secret: "s-change" })
     );
+  });
+
+  it("does not add back spent proofs from a partly spent event that history never marked destroyed", async () => {
+    const userPubkey = "a".repeat(64);
+    const mintUrl = "https://partly-spent-mint.example";
+    const spentProof = { id: "keyset", secret: "s-spent", amount: 1024 };
+    const keptProof = { id: "keyset", secret: "s-kept", amount: 512 };
+    const changeProof = { id: "keyset", secret: "s-change", amount: 24 };
+    const deleteEvent = jest.fn().mockResolvedValue(undefined);
+
+    jest.doMock("@cashu/cashu-ts", () => ({
+      Mint: jest.fn(),
+      Wallet: jest.fn(() => ({
+        loadMint: jest.fn().mockResolvedValue(undefined),
+        checkProofsStates: jest.fn(async (proofs: { secret: string }[]) =>
+          proofs.map(({ secret }) => ({
+            state: secret === spentProof.secret ? "SPENT" : "UNSPENT",
+            Y: `Y-${secret}`,
+          }))
+        ),
+      })),
+      hashToCurve: jest.fn((bytes: Uint8Array) => ({
+        toHex: () => `Y-${Buffer.from(bytes).toString("utf8")}`,
+      })),
+    }));
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: jest.fn(() => ({
+        tokens: [keptProof, changeProof],
+      })),
+      deleteEvent,
+      publishWalletEvent: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const { fetchCashuWallet } = await import("../fetch-service");
+
+    const walletEvent = (id: string, kind: number, content: unknown) =>
+      makeBaseEvent({
+        id,
+        kind,
+        pubkey: userPubkey,
+        content: JSON.stringify(content),
+      });
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
+    const nostr = {
+      fetch: jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          walletEvent("received", 7375, {
+            mint: mintUrl,
+            proofs: [spentProof, keptProof],
+          }),
+          walletEvent("received-history", 7376, [
+            ["direction", "in"],
+            ["e", "received", "", "created"],
+          ]),
+          walletEvent("recovered", 7375, {
+            mint: mintUrl,
+            proofs: [keptProof, changeProof],
+          }),
+          walletEvent("recovered-history", 7376, [
+            ["direction", "in"],
+            ["e", "recovered", "", "created"],
+          ]),
+        ]),
+    } as any;
+    const signer = {
+      getPubKey: jest.fn().mockResolvedValue(userPubkey),
+      decrypt: jest.fn(async (_pubkey: string, content: string) => content),
+    };
+
+    const result = await fetchCashuWallet(
+      nostr,
+      signer as any,
+      ["wss://relay.example"],
+      jest.fn()
+    );
+
+    expect(result.cashuProofs).toEqual([keptProof, changeProof]);
+    expect(result.spentProofSecrets).toEqual(new Set([spentProof.secret]));
+    expect(deleteEvent).not.toHaveBeenCalled();
+  });
+
+  it("ignores a mint that reports another mint's proofs as spent under a copied keyset ID", async () => {
+    const userPubkey = "a".repeat(64);
+    const goodProof = { id: "keyset", secret: "s-good", amount: 512 };
+    const localProof = { id: "keyset", secret: "s-local", amount: 64 };
+    const copiedProof = { id: "keyset", secret: "s-copied", amount: 1 };
+    let mintUrl = "";
+
+    jest.doMock("@cashu/cashu-ts", () => ({
+      Mint: jest.fn((url: string) => {
+        mintUrl = url;
+      }),
+      Wallet: jest.fn(() => {
+        const isCopycat = mintUrl === "https://copycat-mint.example";
+        return {
+          loadMint: jest.fn().mockResolvedValue(undefined),
+          checkProofsStates: jest.fn(async (proofs: { secret: string }[]) =>
+            proofs.map(({ secret }) => ({
+              state: isCopycat ? "SPENT" : "UNSPENT",
+              Y: `Y-${secret}`,
+            }))
+          ),
+        };
+      }),
+      hashToCurve: jest.fn((bytes: Uint8Array) => ({
+        toHex: () => `Y-${Buffer.from(bytes).toString("utf8")}`,
+      })),
+    }));
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: jest.fn(() => ({
+        tokens: [goodProof, localProof, copiedProof],
+      })),
+      deleteEvent: jest.fn().mockResolvedValue(undefined),
+      publishWalletEvent: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const { fetchCashuWallet } = await import("../fetch-service");
+
+    const proofEvent = (id: string, mint: string, proofs: unknown[]) =>
+      makeBaseEvent({
+        id,
+        kind: 7375,
+        pubkey: userPubkey,
+        content: JSON.stringify({ mint, proofs }),
+      });
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
+    const nostr = {
+      fetch: jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          proofEvent("good", "https://good-mint.example", [goodProof]),
+          proofEvent("copied", "https://copycat-mint.example", [copiedProof]),
+        ]),
+    } as any;
+    const signer = {
+      getPubKey: jest.fn().mockResolvedValue(userPubkey),
+      decrypt: jest.fn(async (_pubkey: string, content: string) => content),
+    };
+
+    const result = await fetchCashuWallet(
+      nostr,
+      signer as any,
+      ["wss://relay.example"],
+      jest.fn()
+    );
+
+    expect(result.cashuProofs).toEqual([goodProof, localProof]);
+    expect(result.spentProofSecrets).toEqual(new Set([copiedProof.secret]));
   });
 
   it("calls deleteEvent with IDs of fully-spent proof events", async () => {
@@ -8021,13 +8765,14 @@ describe("fetchShopProfile", () => {
     expect(editShopContext).toHaveBeenCalledWith(new Map(), false);
   });
 
-  it("hydrates shop profiles from DB before querying relays", async () => {
+  it("hydrates shop profiles from the unfiltered DB request before querying relays", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
 
     const { fetchShopProfile } = await import("../fetch-service");
 
-    const pubkey = "seller-shop-db";
+    const pubkey = "a".repeat(64);
+    const chatPubkey = "b".repeat(64);
     const shopEvent = makeShopEvent({
       id: "shop-event-db",
       pubkey,
@@ -8036,9 +8781,15 @@ describe("fetchShopProfile", () => {
       sig: "sig-shop-db",
     });
 
-    global.fetch = jest
-      .fn()
-      .mockResolvedValue(makeDbPayload([shopEvent])) as typeof global.fetch;
+    global.fetch = jest.fn().mockResolvedValue(
+      makeDbPayload([
+        shopEvent,
+        makeShopEvent({
+          pubkey: chatPubkey,
+          content: '{"name":"Chat contact shop"}',
+        }),
+      ])
+    ) as typeof global.fetch;
 
     const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
     const editShopContext = jest.fn();
@@ -8046,17 +8797,40 @@ describe("fetchShopProfile", () => {
     const { shopProfileMap } = await fetchShopProfile(
       nostr,
       ["wss://relay.example"],
-      [pubkey],
+      [pubkey, chatPubkey],
       editShopContext
     );
 
+    expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(global.fetch).toHaveBeenCalledWith("/api/db/fetch-profiles");
+    expect(shopProfileMap.get(chatPubkey)?.content.name).toBe(
+      "Chat contact shop"
+    );
     expect(shopProfileMap.get(pubkey)).toMatchObject({
       pubkey,
       created_at: 100,
       content: { name: "DB Shop" },
     });
     expect(cacheEventsToDatabase).not.toHaveBeenCalled();
+  });
+
+  it("limits the scoped shop cache request to public listing authors", async () => {
+    const { fetchShopProfile } = await import("../fetch-service");
+    const sellerPubkey = "a".repeat(64);
+    const chatPubkey = "b".repeat(64);
+    global.fetch = jest.fn().mockResolvedValue(makeDbPayload([]));
+    const nostr = new NostrManager();
+    jest.spyOn(nostr, "fetch").mockResolvedValue([]);
+
+    await fetchShopProfile(nostr, [], [sellerPubkey, chatPubkey], jest.fn(), {
+      mode: "public-listing-authors",
+      pubkeys: [sellerPubkey],
+    }).finally(() => nostr.close());
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith(
+      "/api/db/fetch-profiles?kind=30019&pubkeys=" + sellerPubkey
+    );
   });
 
   it("relay results overwrite DB results for the same pubkey", async () => {
@@ -8906,6 +9680,7 @@ describe("fetchPendingPosts", () => {
       fetch: jest
         .fn()
         .mockResolvedValueOnce([approvalEvent]) // fetchCommunityPosts: approval fetch
+        .mockResolvedValueOnce([]) // fetchCommunityPosts: no retractions
         .mockResolvedValueOnce([postApproved]) // fetchCommunityPosts: post fetch by ids
         .mockResolvedValueOnce([postApproved, postPending]), // fetchPendingPosts: request fetch
     } as any;
@@ -9162,7 +9937,7 @@ describe("fetchReviews", () => {
       created_at: 100,
       tags: [
         ["d", productAddress],
-        ["rating", "1", "overall"],
+        ["rating", "0", "overall"],
       ],
     });
     // Relay has newer review with higher rating
@@ -9172,7 +9947,7 @@ describe("fetchReviews", () => {
       created_at: 200,
       tags: [
         ["d", productAddress],
-        ["rating", "5", "overall"],
+        ["rating", "1", "overall"],
       ],
     });
 
@@ -9191,8 +9966,8 @@ describe("fetchReviews", () => {
       editReviewsContext
     );
 
-    // Score must reflect the newer review (rating 5 → 2.5), not the older (rating 1 → 0.5)
-    expect(result.merchantScoresMap.get("seller-a")).toEqual([2.5]);
+    // Score must reflect the newer review (1), not the older one (0)
+    expect(result.merchantScoresMap.get("seller-a")).toEqual([1]);
   });
 
   it("aggregates merchant scores using calculateWeightedScore of the review tags", async () => {
@@ -9205,7 +9980,8 @@ describe("fetchReviews", () => {
       id: "score-review",
       tags: [
         ["d", productAddress],
-        ["rating", "4", "overall"],
+        ["rating", "1", "thumb"],
+        ["rating", "0", "quality"],
       ],
     });
 
@@ -9224,16 +10000,186 @@ describe("fetchReviews", () => {
       editReviewsContext
     );
 
-    expect(result.merchantScoresMap.get("seller-a")).toEqual([2]);
+    expect(result.merchantScoresMap.get("seller-a")).toEqual([0.5]);
   });
 
-  it("strips internal created_at entries from review payloads before resolving", async () => {
+  describe("review integrity", () => {
+    async function run(dbEvents: unknown[], relayEvents: unknown[]) {
+      jest.doMock("@/utils/db/db-client", () => ({
+        cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+      }));
+      const { fetchReviews } = await import("../fetch-service");
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => dbEvents,
+      }) as typeof global.fetch;
+      const nostr = { fetch: jest.fn().mockResolvedValue(relayEvents) };
+      return fetchReviews(
+        nostr as any,
+        ["wss://relay.example"],
+        [product as any],
+        jest.fn()
+      );
+    }
+
+    const positive = (pubkey: string) =>
+      makeReviewEvent({
+        id: `r-${pubkey}`,
+        pubkey,
+        tags: [
+          ["d", productAddress],
+          ["rating", "1", "thumb"],
+        ],
+      });
+
+    it("keeps scores between 0 and 1 when a review has forged ratings", async () => {
+      const honest = ["a", "b", "c", "d", "e"].map(positive);
+      const huge = makeReviewEvent({
+        id: "huge",
+        pubkey: "attacker-1",
+        tags: [
+          ["d", productAddress],
+          ["rating", "-1e9", "thumb"],
+        ],
+      });
+      const text = makeReviewEvent({
+        id: "text",
+        pubkey: "attacker-2",
+        tags: [
+          ["d", productAddress],
+          ["rating", "great", "thumb"],
+        ],
+      });
+
+      const result = await run([], [...honest, huge, text]);
+      const scores = result.merchantScoresMap.get("seller-a")!;
+
+      expect(scores).toHaveLength(6);
+      expect(scores.every((s) => s >= 0 && s <= 1)).toBe(true);
+    });
+
+    it("skips reviews that have no valid rating", async () => {
+      const noRating = makeReviewEvent({
+        id: "none",
+        tags: [["d", productAddress]],
+      });
+      const result = await run([], [noRating]);
+      expect(result.merchantScoresMap.size).toBe(0);
+      expect(result.productReviewsMap.size).toBe(0);
+    });
+
+    it("ignores a seller's review of their own product", async () => {
+      const result = await run([], [positive("seller-a")]);
+      expect(result.merchantScoresMap.size).toBe(0);
+    });
+
+    it("ignores relay reviews for products that were not requested", async () => {
+      const other = makeReviewEvent({
+        id: "other",
+        tags: [
+          ["d", "a:30402:other-seller:other-listing"],
+          ["rating", "1", "thumb"],
+        ],
+      });
+      const result = await run([], [other]);
+      expect(result.merchantScoresMap.size).toBe(0);
+    });
+
+    it("shows the text and ratings of the newest review", async () => {
+      const older = makeReviewEvent({
+        id: "old",
+        created_at: 100,
+        content: "old text",
+        tags: [
+          ["d", productAddress],
+          ["rating", "1", "thumb"],
+        ],
+      });
+      const newer = makeReviewEvent({
+        id: "new",
+        created_at: 300,
+        content: "new text",
+        tags: [
+          ["d", productAddress],
+          ["rating", "0", "thumb"],
+        ],
+      });
+
+      const result = await run([older], [newer]);
+      const shown = result.productReviewsMap
+        .get("seller-a")!
+        .get("listing-1")!
+        .get("reviewer-1")!;
+
+      expect(shown).toEqual([
+        ["comment", "new text"],
+        ["created_at", "300"],
+        ["event_id", "new"],
+        ["rating", "0", "thumb"],
+      ]);
+      expect(result.merchantScoresMap.get("seller-a")).toEqual([0]);
+    });
+
+    it("stores an old form review without its unticked traits and scores it that way", async () => {
+      const legacy = makeReviewEvent({
+        id: "legacy",
+        created_at: 200,
+        content: "old form",
+        tags: [
+          ["d", productAddress],
+          ["rating", "1", "thumb"],
+          ["rating", "1", "value"],
+          ["rating", "0", "quality"],
+          ["rating", "0", "delivery"],
+          ["rating", "0", "communication"],
+        ],
+      });
+
+      const result = await run([], [legacy]);
+      const shown = result.productReviewsMap
+        .get("seller-a")!
+        .get("listing-1")!
+        .get("reviewer-1")!;
+
+      expect(shown).toEqual([
+        ["comment", "old form"],
+        ["created_at", "200"],
+        ["event_id", "legacy"],
+        ["rating", "1", "thumb"],
+        ["rating", "1", "value"],
+      ]);
+      expect(result.merchantScoresMap.get("seller-a")).toEqual([1]);
+    });
+
+    it("does not let an older relay copy replace a newer cached review", async () => {
+      const newer = makeReviewEvent({
+        id: "new",
+        created_at: 300,
+        content: "new text",
+      });
+      const older = makeReviewEvent({
+        id: "old",
+        created_at: 100,
+        content: "old text",
+      });
+
+      const result = await run([newer], [older]);
+      const shown = result.productReviewsMap
+        .get("seller-a")!
+        .get("listing-1")!
+        .get("reviewer-1")!;
+
+      expect(shown[0]).toEqual(["comment", "new text"]);
+    });
+  });
+
+  it("keeps the review's created_at as an entry in the review payload", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
 
     const { fetchReviews } = await import("../fetch-service");
 
-    const review = makeReviewEvent({ id: "cleanup-review" });
+    const review = makeReviewEvent({ id: "dated-review", created_at: 1234 });
 
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -9255,7 +10201,13 @@ describe("fetchReviews", () => {
       ?.get("listing-1")
       ?.get("reviewer-1");
     expect(reviewerTags).toBeDefined();
-    expect(reviewerTags!.some((item) => item[0] === "created_at")).toBe(false);
+    expect(reviewerTags!.filter((item) => item[0] === "created_at")).toEqual([
+      ["created_at", "1234"],
+    ]);
+    // Seller replies reference the review by its event id.
+    expect(reviewerTags!.filter((item) => item[0] === "event_id")).toEqual([
+      ["event_id", "dated-review"],
+    ]);
   });
 
   it("returns empty maps when the products list is empty", async () => {
@@ -9365,7 +10317,7 @@ describe("fetchReviews", () => {
     consoleErrorSpy.mockRestore();
   });
 
-  it("updates existing review's created_at via map() when a newer relay review supersedes it (lines 1175-1178)", async () => {
+  it("uses the newer relay review when two relay reviews come from the same reviewer", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
 
@@ -9377,7 +10329,7 @@ describe("fetchReviews", () => {
       created_at: 200,
       tags: [
         ["d", productAddress],
-        ["rating", "3", "overall"],
+        ["rating", "0", "overall"],
       ],
       sig: "sig-first-relay",
     });
@@ -9387,7 +10339,7 @@ describe("fetchReviews", () => {
       created_at: 300,
       tags: [
         ["d", productAddress],
-        ["rating", "5", "overall"],
+        ["rating", "1", "overall"],
       ],
       sig: "sig-second-relay",
     });
@@ -9409,7 +10361,7 @@ describe("fetchReviews", () => {
       editReviewsContext
     );
 
-    expect(result.merchantScoresMap.get("seller-a")).toEqual([2.5]);
+    expect(result.merchantScoresMap.get("seller-a")).toEqual([1]);
   });
 
   it("logs cache rejection for valid relay reviews and still resolves (line 1276)", async () => {
@@ -9449,30 +10401,52 @@ describe("fetchReviews", () => {
     consoleErrorSpy.mockRestore();
   });
 
-  it("rejects when nostr.fetch throws in the relay review fetch (line 1282)", async () => {
+  it("keeps the reviews loaded from the DB when the relay review fetch rejects", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
 
     const { fetchReviews } = await import("../fetch-service");
 
     const fetchError = new Error("relay fetch failed for reviews");
+    const dbReview = makeReviewEvent({ id: "db-review" });
 
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
-      json: async () => [],
+      json: async () => [dbReview],
     }) as typeof global.fetch;
 
     const nostr = { fetch: jest.fn().mockRejectedValue(fetchError) };
     const editReviewsContext = jest.fn();
+    const consoleErrorSpy = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
 
-    await expect(
-      fetchReviews(
-        nostr as any,
-        ["wss://relay.example"],
-        [product as any],
-        editReviewsContext
-      )
-    ).rejects.toThrow("relay fetch failed for reviews");
+    const result = await fetchReviews(
+      nostr as any,
+      ["wss://relay.example"],
+      [product as any],
+      editReviewsContext
+    );
+
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      "Failed to fetch reviews from relays: ",
+      fetchError
+    );
+    // The last context update still has the DB review, not empty maps.
+    const [, lastProductReviews, lastIsLoading] =
+      editReviewsContext.mock.calls.at(-1)!;
+    expect(lastIsLoading).toBe(false);
+    expect(
+      lastProductReviews.get("seller-a").get("listing-1").has("reviewer-1")
+    ).toBe(true);
+    expect(
+      result.productReviewsMap
+        .get("seller-a")!
+        .get("listing-1")!
+        .has("reviewer-1")
+    ).toBe(true);
+    expect(cacheEventsToDatabase).not.toHaveBeenCalled();
+    consoleErrorSpy.mockRestore();
   });
 });
 
@@ -9661,6 +10635,7 @@ describe("fetchAllRelays", () => {
 
     const relayEvent = makeRelayEvent({
       id: "relay-dedup-event",
+      created_at: 2,
       sig: "sig-relay-dedup",
       tags: [
         ["r", "wss://shared-default.example"],
@@ -9691,6 +10666,69 @@ describe("fetchAllRelays", () => {
     ).toHaveLength(1);
     expect(result.relayList).toContain("wss://relay-only.example");
   });
+
+  it.each([
+    ["the database", 3, 1],
+    ["a relay", 1, 3],
+  ])(
+    "doesn't bring back removed relays when %s has the newest list",
+    async (_source, dbCreatedAt, relayCreatedAt) => {
+      jest.doMock("@/utils/db/db-client", () => ({
+        cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+      }));
+
+      const { fetchAllRelays } = await import("../fetch-service");
+
+      const makeListEvent = (id: string, created_at: number) =>
+        makeRelayEvent({
+          id,
+          created_at,
+          tags:
+            created_at === 3
+              ? [["r", "wss://kept.example"]]
+              : [
+                  ["r", "wss://kept.example"],
+                  ["r", "wss://removed.example"],
+                  ["r", "wss://removed-read.example", "read"],
+                  ["r", "wss://removed-write.example", "write"],
+                ],
+        });
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(
+          makeDbPayload([makeListEvent("db-list", dbCreatedAt)])
+        ) as typeof global.fetch;
+      const nostr = {
+        fetch: jest
+          .fn()
+          .mockResolvedValue([
+            makeListEvent("relay-list", relayCreatedAt),
+            makeListEvent("older-relay-list", 2),
+          ]),
+      } as any;
+      const editRelaysContext = jest.fn();
+
+      const result = await fetchAllRelays(
+        nostr,
+        makeSigner(userPubkey) as any,
+        ["wss://relay.example"],
+        editRelaysContext
+      );
+
+      expect(result).toEqual({
+        relayList: ["wss://kept.example"],
+        readRelayList: [],
+        writeRelayList: [],
+      });
+      expect(editRelaysContext).toHaveBeenLastCalledWith(
+        ["wss://kept.example"],
+        [],
+        [],
+        false
+      );
+    }
+  );
 
   it("caches only relay events that are valid kind 10002 with id, sig, and pubkey", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
@@ -9886,6 +10924,43 @@ describe("fetchAllRelays", () => {
       )
     ).rejects.toThrow("relay fetch threw for relays");
   });
+
+  it("shows a saved list with only read and write relays before relays answer", async () => {
+    jest.doMock("@/utils/db/db-client", () => ({
+      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+    }));
+    const { fetchAllRelays } = await import("../fetch-service");
+    global.fetch = jest.fn().mockResolvedValue(
+      makeDbPayload([
+        makeRelayEvent({
+          tags: [
+            ["r", "wss://inbox.example", "read"],
+            ["r", "wss://outbox.example", "write"],
+          ],
+        }),
+      ])
+    ) as typeof global.fetch;
+    const editRelaysContext = jest.fn();
+    const nostr = {
+      fetch: jest.fn(async () => {
+        expect(editRelaysContext).toHaveBeenCalledWith(
+          [],
+          ["wss://inbox.example"],
+          ["wss://outbox.example"],
+          false
+        );
+        return [];
+      }),
+    } as any;
+
+    await fetchAllRelays(
+      nostr,
+      makeSigner(userPubkey) as any,
+      ["wss://relay.example"],
+      editRelaysContext
+    );
+    expect(nostr.fetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("fetchAllBlossomServers", () => {
@@ -10028,6 +11103,7 @@ describe("fetchAllBlossomServers", () => {
 
     const relayBlossomEvent = makeBlossomEvent({
       id: "relay-dedup-blossom",
+      created_at: 2,
       sig: "sig-relay-dedup-blossom",
       tags: [
         ["server", "https://shared-server.example"],
@@ -10054,6 +11130,61 @@ describe("fetchAllBlossomServers", () => {
       "https://relay-only-server.example"
     );
   });
+
+  it.each([
+    ["the database", 3, 1],
+    ["a relay", 1, 3],
+  ])(
+    "doesn't bring back removed servers when %s has the newest list",
+    async (_source, dbCreatedAt, relayCreatedAt) => {
+      jest.doMock("@/utils/db/db-client", () => ({
+        cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+      }));
+
+      const { fetchAllBlossomServers } = await import("../fetch-service");
+
+      const makeListEvent = (id: string, created_at: number) =>
+        makeBlossomEvent({
+          id,
+          created_at,
+          tags:
+            created_at === 3
+              ? [["server", "https://kept.example"]]
+              : [
+                  ["server", "https://removed.example"],
+                  ["server", "https://kept.example"],
+                ],
+        });
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(
+          makeDbPayload([makeListEvent("db-list", dbCreatedAt)])
+        ) as typeof global.fetch;
+      const nostr = {
+        fetch: jest
+          .fn()
+          .mockResolvedValue([
+            makeListEvent("relay-list", relayCreatedAt),
+            makeListEvent("older-relay-list", 2),
+          ]),
+      } as any;
+      const editBlossomContext = jest.fn();
+
+      const result = await fetchAllBlossomServers(
+        nostr,
+        makeSigner(userPubkey) as any,
+        ["wss://relay.example"],
+        editBlossomContext
+      );
+
+      expect(result).toEqual({ blossomServers: ["https://kept.example"] });
+      expect(editBlossomContext).toHaveBeenLastCalledWith(
+        ["https://kept.example"],
+        false
+      );
+    }
+  );
 
   it("caches only relay events that are valid kind 10063 with id, sig, and pubkey", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
@@ -10412,6 +11543,83 @@ describe("fetchAllCommunities", () => {
     expect(result.has("other-community-id")).toBe(true);
   });
 
+  it.each([
+    ["the database", 300, 100],
+    ["a relay", 100, 300],
+  ])(
+    "keeps only the newest version of a community when it comes from %s",
+    async (_source, dbCreatedAt, relayCreatedAt) => {
+      jest.doMock("@/utils/db/db-client", () => ({
+        cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+      }));
+
+      const { fetchAllCommunities } = await import("../fetch-service");
+
+      const makeVersion = (created_at: number, pubkey = "owner") =>
+        makeCommunityEvent({
+          id: `${pubkey}-${created_at}`,
+          sig: "sig",
+          pubkey,
+          created_at,
+          tags: [["d", "coffee"]],
+        });
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(
+          makeDbPayload([makeVersion(dbCreatedAt)])
+        ) as typeof global.fetch;
+      const nostr = {
+        fetch: jest
+          .fn()
+          .mockResolvedValue([
+            makeVersion(relayCreatedAt),
+            makeVersion(200),
+            makeVersion(50, "other-owner"),
+          ]),
+      } as any;
+
+      const result = await fetchAllCommunities(
+        nostr,
+        ["wss://relay.example"],
+        jest.fn()
+      );
+
+      expect([...result.keys()].sort()).toEqual([
+        "other-owner-50",
+        "owner-300",
+      ]);
+    }
+  );
+
+  it("keeps the order of communities the relay returns again", async () => {
+    jest.doMock("@/utils/db/db-client", () => ({
+      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const { fetchAllCommunities } = await import("../fetch-service");
+
+    const first = makeCommunityEvent({ id: "first", tags: [["d", "first"]] });
+    const second = makeCommunityEvent({
+      id: "second",
+      tags: [["d", "second"]],
+    });
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue(makeDbPayload([first, second])) as typeof global.fetch;
+    const nostr = {
+      fetch: jest.fn().mockResolvedValue([second, first]),
+    } as any;
+
+    const result = await fetchAllCommunities(
+      nostr,
+      ["wss://relay.example"],
+      jest.fn()
+    );
+
+    expect([...result.keys()]).toEqual(["first", "second"]);
+  });
+
   it("caches only valid kind-34550 relay events that have id, sig, and pubkey", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
@@ -10671,6 +11879,220 @@ describe("fetchCommunityPosts", () => {
     jest.clearAllMocks();
   });
 
+  it("returns a post to pending when another relay still has its retracted approval", async () => {
+    const approvalRelay = "wss://approvals.example";
+    const fallbackRelay = "wss://fallback.example";
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: () => ({ relays: [fallbackRelay] }),
+    }));
+
+    const { fetchCommunityPosts, fetchPendingPosts } =
+      await import("../fetch-service");
+
+    const moderatorKey = generateSecretKey();
+    const communityAddress = "34550:moderator-pk:test-community";
+    const post = finalizeEvent(
+      {
+        kind: 1111,
+        created_at: 100,
+        tags: [["a", communityAddress]],
+        content: "A community post",
+      },
+      generateSecretKey()
+    );
+    const approval = finalizeEvent(
+      {
+        kind: 4550,
+        created_at: 200,
+        tags: [
+          ["a", communityAddress],
+          ["e", post.id],
+        ],
+        content: JSON.stringify(post),
+      },
+      moderatorKey
+    );
+    const retraction = finalizeEvent(
+      { kind: 5, created_at: 300, tags: [["e", approval.id]], content: "" },
+      moderatorKey
+    );
+    const community = makeCommunity({
+      moderators: [approval.pubkey],
+      relays: {
+        approvals: [approvalRelay],
+        requests: [],
+        metadata: [],
+        all: [approvalRelay],
+      },
+    });
+    const relayEvents = new Map([
+      [approvalRelay, [post, approval]],
+      [fallbackRelay, [retraction]],
+    ]);
+    const fetch = jest.fn(async (filters, _params, relays: string[]) =>
+      relays
+        .flatMap((relay) => relayEvents.get(relay) ?? [])
+        .filter((event) => matchFilters(filters, event))
+    );
+    const nostr = { fetch } as unknown as NostrManager;
+
+    await expect(fetchCommunityPosts(nostr, community)).resolves.toEqual([]);
+    await expect(fetchPendingPosts(nostr, community)).resolves.toEqual([post]);
+  });
+
+  it.each([
+    {
+      scenario: "another moderator's approval",
+      signer: "moderator-pk",
+      survivingId: "other-approval",
+    },
+    {
+      scenario: "a later approval by the same moderator",
+      signer: "moderator-pk",
+      survivingId: "new-approval",
+    },
+    {
+      scenario: "a retraction signed by someone else",
+      signer: "other-moderator",
+      survivingId: "first-approval",
+    },
+  ])("keeps a post public with $scenario", async ({ signer, survivingId }) => {
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: () => ({ relays: [] }),
+    }));
+    const { fetchCommunityPosts } = await import("../fetch-service");
+    const post = makeBaseEvent({ id: "post", kind: 1111 });
+    const firstApproval = makeApprovalEvent({
+      id: "first-approval",
+      created_at: 200,
+      tags: [["e", post.id]],
+    });
+    const approvals = [firstApproval];
+    if (survivingId !== firstApproval.id) {
+      approvals.push(
+        makeApprovalEvent({
+          id: survivingId,
+          pubkey:
+            survivingId === "other-approval"
+              ? "other-moderator"
+              : firstApproval.pubkey,
+          created_at: survivingId === "other-approval" ? 100 : 400,
+          tags: [["e", post.id]],
+        })
+      );
+    }
+    const retraction = makeBaseEvent({
+      kind: 5,
+      pubkey: signer,
+      created_at: 300,
+      tags: [
+        ["e", firstApproval.id],
+        ["k", "4550"],
+      ],
+    });
+    const nostr = {
+      fetch: jest
+        .fn()
+        .mockResolvedValueOnce(approvals)
+        .mockResolvedValueOnce([retraction])
+        .mockResolvedValueOnce([post]),
+    } as unknown as NostrManager;
+
+    await expect(
+      fetchCommunityPosts(
+        nostr,
+        makeCommunity({
+          moderators: [firstApproval.pubkey, "other-moderator"],
+        })
+      )
+    ).resolves.toEqual([
+      expect.objectContaining({ id: post.id, approvalEventId: survivingId }),
+    ]);
+  });
+
+  it("uses a local retraction while the relays still serve the old approval", async () => {
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: () => ({ relays: [] }),
+    }));
+    const { fetchCommunityPosts } = await import("../fetch-service");
+    const approval = makeApprovalEvent({ tags: [["e", "post"]] });
+    const retraction = makeBaseEvent({
+      kind: 5,
+      pubkey: approval.pubkey,
+      tags: [
+        ["e", approval.id],
+        ["k", "4550"],
+      ],
+    });
+    const fetch = jest
+      .fn()
+      .mockResolvedValueOnce([approval])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([makeBaseEvent({ id: "post", kind: 1111 })]);
+    const nostr = { fetch } as unknown as NostrManager;
+
+    await expect(
+      fetchCommunityPosts(nostr, makeCommunity(), 20, retraction)
+    ).resolves.toEqual([]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds retraction lookup and keeps other posts when a batch fails", async () => {
+    jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
+      getLocalStorageData: () => ({ relays: [] }),
+    }));
+    const { fetchCommunityPosts } = await import("../fetch-service");
+    const post = makeBaseEvent({ id: "post", kind: 1111 });
+    const approvals = Array.from({ length: 51 }, (_, index) =>
+      makeApprovalEvent({ id: `approval-${index}`, tags: [["e", post.id]] })
+    );
+    const firstBatchRetraction = makeBaseEvent({
+      kind: 5,
+      pubkey: approvals[0]!.pubkey,
+      tags: approvals.slice(0, 50).map((approval) => ["e", approval.id]),
+    });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const fetch = jest
+      .fn()
+      .mockResolvedValueOnce(approvals)
+      .mockResolvedValueOnce([firstBatchRetraction])
+      .mockRejectedValueOnce(new Error("Relay unavailable"))
+      .mockResolvedValueOnce([post]);
+    const nostr = { fetch } as unknown as NostrManager;
+
+    try {
+      await expect(
+        fetchCommunityPosts(nostr, makeCommunity())
+      ).resolves.toEqual([
+        expect.objectContaining({
+          id: post.id,
+          approvalEventId: "approval-50",
+        }),
+      ]);
+      expect(fetch).toHaveBeenNthCalledWith(
+        2,
+        [
+          {
+            kinds: [5],
+            "#e": approvals.slice(0, 50).map((approval) => approval.id),
+          },
+        ],
+        {},
+        ["wss://community-relay.example"],
+        5_000
+      );
+      expect(fetch).toHaveBeenNthCalledWith(
+        3,
+        [{ kinds: [5], "#e": ["approval-50"] }],
+        {},
+        ["wss://community-relay.example"],
+        5_000
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("returns empty array without fetching when community is null or falsy", async () => {
     jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
       getLocalStorageData: jest.fn().mockReturnValue({ relays: [] }),
@@ -10777,6 +12199,7 @@ describe("fetchCommunityPosts", () => {
       fetch: jest
         .fn()
         .mockResolvedValueOnce([earlierApproval, laterApproval])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([post]),
     } as any;
 
@@ -10844,11 +12267,12 @@ describe("fetchCommunityPosts", () => {
 
     await fetchCommunityPosts(nostr, makeCommunity() as any);
 
-    expect(nostr.fetch).toHaveBeenCalledTimes(3);
-    const secondCallIds = nostr.fetch.mock.calls[1][0][0].ids as string[];
-    const thirdCallIds = nostr.fetch.mock.calls[2][0][0].ids as string[];
-    expect(secondCallIds).toHaveLength(50);
-    expect(thirdCallIds).toHaveLength(5);
+    const postFilters = nostr.fetch.mock.calls
+      .map(([filters]: [{ kinds: number[]; ids?: string[] }[]]) => filters[0])
+      .filter((filter: { kinds: number[] }) => filter.kinds.includes(1111));
+    expect(postFilters.map(({ ids }: { ids: string[] }) => ids.length)).toEqual(
+      [50, 5]
+    );
   });
 
   it("annotates approved posts with approval metadata and sets approved: false for unapproved posts", async () => {
@@ -10885,6 +12309,7 @@ describe("fetchCommunityPosts", () => {
       fetch: jest
         .fn()
         .mockResolvedValueOnce([approval])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([approvedPost, unapprovedPost]),
     } as any;
 
@@ -10954,6 +12379,7 @@ describe("fetchCommunityPosts", () => {
       fetch: jest
         .fn()
         .mockResolvedValueOnce([approval])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([postX, postY, postZ]),
     } as any;
 

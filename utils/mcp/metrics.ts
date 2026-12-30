@@ -1,3 +1,5 @@
+import { checkRateLimit } from "@/utils/rate-limit";
+
 interface RequestRecord {
   timestamp: number;
   durationMs: number;
@@ -18,7 +20,9 @@ let failedRequests = 0;
 const toolUsage: Record<string, number> = {};
 const startTime = Date.now();
 
-const onboardRateLimits = new Map<string, { count: number; resetAt: number }>();
+// Kept in the shared limiter, which drops expired callers and caps how many
+// it tracks; a map of its own here grew with every distinct IP.
+const ONBOARD_RATE_LIMIT = { limit: 10, windowMs: ONE_HOUR_MS };
 
 export function recordRequest(
   durationMs: number,
@@ -115,18 +119,5 @@ export function getMetrics() {
 }
 
 export function checkOnboardRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const entry = onboardRateLimits.get(ip);
-
-  if (!entry || now > entry.resetAt) {
-    onboardRateLimits.set(ip, { count: 1, resetAt: now + ONE_HOUR_MS });
-    return true;
-  }
-
-  if (entry.count >= 10) {
-    return false;
-  }
-
-  entry.count++;
-  return true;
+  return checkRateLimit("mcp-onboard", ip, ONBOARD_RATE_LIMIT).ok;
 }

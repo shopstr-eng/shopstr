@@ -1,5 +1,17 @@
-import { useCallback, useContext, useState, useEffect, useRef } from "react";
+import HodlOrderDetails from "@/components/hodl/hodl-order-details";
+import {
+  useCallback,
+  useContext,
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
+import {
+  hasValidShippingPostcode,
+  isShippingPostcodeRequired,
+} from "@/utils/payments/shipping-postcode";
 import {
   CashuWalletContext,
   ChatsContext,
@@ -19,6 +31,7 @@ import {
   BoltIcon,
   CheckIcon,
   ClipboardIcon,
+  ShieldCheckIcon,
   WalletIcon,
 } from "@heroicons/react/24/outline";
 import { getSatoshiValue } from "@getalby/lightning-tools";
@@ -50,12 +63,20 @@ import {
   isEligibleForLightningPayout,
   buildLightningPaymentMessage,
   buildEcashPaymentMessage,
+  buildHodlEscrowPaymentMessage,
   buildShipProductMessage,
   buildShippingAddressTag,
   buildOrderProcessedReceiptMessage,
   buildThankYouReceiptMessage,
   buildPaymentEventOptions,
 } from "@/utils/payments/checkout-messages";
+import {
+  isHodlEscrowFeatureEnabled,
+  registerHodlOrder,
+  getHodlOrder,
+  startNewHodlCheckout,
+  getHodlOrderStatus,
+} from "@/utils/lightning/hodl-order-client";
 import {
   recordPendingMintQuote,
   markMintQuoteClaimed,
@@ -91,6 +112,11 @@ import { NostrWebLNProvider } from "@getalby/sdk";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import type { ListingPricingResult } from "@/utils/payments/listing-pricing";
 import { formatWithCommas } from "./utility-components/display-monetary-info";
+import {
+  toDisplayAmount,
+  toDisplaySavings,
+} from "@/utils/payments/display-amounts";
+import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import SignInModal from "./sign-in/SignInModal";
 import currencySelection from "../public/currencySelection.json";
@@ -106,6 +132,7 @@ import {
   ShippingFormData,
   ContactFormData,
   SavedAddress,
+  TRANSACTION_TYPES,
 } from "@/utils/types/types";
 import { Controller } from "react-hook-form";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
@@ -122,6 +149,14 @@ type ListingPriceOnlyResponse = Omit<
   ListingMintQuoteResponse,
   "request" | "quote"
 >;
+
+function normalizeOptionalSelection(value?: string) {
+  return value?.trim() || undefined;
+}
+
+function normalizeBulkSelection(value?: number) {
+  return value && value !== 1 ? value : undefined;
+}
 
 export default function ProductInvoiceCard({
   productData,
@@ -176,6 +211,15 @@ export default function ProductInvoiceCard({
   const [invoice, setInvoice] = useState("");
   const { copied: copiedToClipboard, copy: copyToClipboard } =
     useCopyToClipboard();
+  // Escrow reaches the same "paid" state by a different route, and saying
+  // "Payment confirmed!" there would be wrong: the sats are locked, not
+  // released. The seller is not paid until the buyer confirms receipt.
+  const [isHodlCheckout, setIsHodlCheckout] = useState(false);
+  const [hodlCheckoutError, setHodlCheckoutError] = useState("");
+  const [hodlActiveHash, setHodlActiveHash] = useState<string | null>(null);
+  const hodlCheckoutParams = useRef<
+    Parameters<typeof registerHodlOrder>[1] | null
+  >(null);
 
   // Tracks the in-flight invoice polling so a "Back" click or unmount can
   // signal the polling loop to exit cleanly instead of letting it complete
@@ -185,11 +229,19 @@ export default function ProductInvoiceCard({
     activeQuoteId: string | null;
   }>({ cancelled: false, activeQuoteId: null });
 
+  // Hold-invoice escrow polls a status endpoint rather than a mint quote, so
+  // it needs its own flag — but it is cancelled by the same "Back"/unmount
+  // path below, so abandoning either kind of checkout stops either loop.
+  const hodlPollRef = useRef<{ cancelled: boolean }>({ cancelled: false });
+
   // Cancels any in-flight invoice polling. If the quote is still awaiting
   // payment we drop the durable record (no money has moved). If the mint
   // has already moved to PAID, the durable record stays so MintRecoveryBoot
   // can claim the proofs back to the buyer's wallet on next boot.
   const cancelInvoicePolling = useCallback(() => {
+    // No durable record to clean up on the escrow side: the order row lives
+    // server-side and the unpaid hold invoice simply expires on its own.
+    hodlPollRef.current.cancelled = true;
     const state = invoicePollRef.current;
     state.cancelled = true;
     const quoteId = state.activeQuoteId;
@@ -296,6 +348,7 @@ export default function ProductInvoiceCard({
 
   // Watch form values to validate completion
   const watchedValues = watch();
+  const postcodeRequired = isShippingPostcodeRequired(watchedValues.Country);
   const [selectedPickupLocation, setSelectedPickupLocation] = useState<
     string | null
   >(null);
@@ -317,7 +370,7 @@ export default function ProductInvoiceCard({
 
   // Extract discount and current price from props
   const appliedDiscount = discountPercentage || 0;
-  const currentPrice =
+  const listingPrice =
     originalPrice !== undefined ? originalPrice : (productData.price ?? 0);
 
   useEffect(() => {
@@ -358,7 +411,10 @@ export default function ProductInvoiceCard({
         watchedValues.Name?.trim() &&
         watchedValues.Address?.trim() &&
         watchedValues.City?.trim() &&
-        watchedValues["Postal Code"]?.trim() &&
+        hasValidShippingPostcode(
+          watchedValues.Country,
+          watchedValues["Postal Code"]
+        ) &&
         watchedValues["State/Province"]?.trim() &&
         watchedValues.Country?.trim() &&
         (!productData.required || watchedValues.Required?.trim())
@@ -572,7 +628,10 @@ export default function ProductInvoiceCard({
           !shippingData.Name?.trim() ||
           !shippingData.Address?.trim() ||
           !shippingData.City?.trim() ||
-          !shippingData["Postal Code"]?.trim() ||
+          !hasValidShippingPostcode(
+            shippingData.Country,
+            shippingData["Postal Code"]
+          ) ||
           !shippingData["State/Province"]?.trim() ||
           !shippingData.Country?.trim()
         ) {
@@ -596,58 +655,83 @@ export default function ProductInvoiceCard({
     }
   };
 
-  const createListingMintQuote =
-    async (): Promise<ListingMintQuoteResponse> => {
-      const response = await fetch("/api/listing/mint-quote", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          productId: productData.id,
-          formType,
-          selectedSize,
-          selectedVolume,
-          selectedWeight,
-          selectedBulkOption,
-          discountCode,
-        }),
-      });
-
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
+  const validateQuoteMatchesSelectedListingOptions = useCallback(
+    (quote: Pick<ListingMintQuoteResponse, "pricing">) => {
+      if (!quote.pricing) {
         throw new Error(
-          typeof payload.error === "string"
-            ? payload.error
-            : "Failed to create listing invoice"
+          "Listing quote did not include validated pricing details"
         );
       }
 
-      const quote = payload as ListingMintQuoteResponse;
-      validateQuoteMatchesSelectedListingOptions(quote);
-      return quote;
-    };
+      const expected = {
+        selectedSize: normalizeOptionalSelection(selectedSize),
+        selectedVolume: normalizeOptionalSelection(selectedVolume),
+        selectedWeight: normalizeOptionalSelection(selectedWeight),
+        selectedBulkOption: normalizeBulkSelection(selectedBulkOption),
+      };
+      const received = {
+        selectedSize: normalizeOptionalSelection(quote.pricing.selectedSize),
+        selectedVolume: normalizeOptionalSelection(
+          quote.pricing.selectedVolume
+        ),
+        selectedWeight: normalizeOptionalSelection(
+          quote.pricing.selectedWeight
+        ),
+        selectedBulkOption: normalizeBulkSelection(
+          quote.pricing.selectedBulkOption
+        ),
+      };
 
-  /**
-   * Server-side repricing without creating a mint quote. Used by the Cashu
-   * path, which spends from the buyer's wallet directly and therefore needs
-   * the validated amount but no bolt11 invoice.
-   */
-  const requestListingPriceQuote =
-    async (): Promise<ListingPriceOnlyResponse> => {
+      const matches =
+        expected.selectedSize === received.selectedSize &&
+        expected.selectedVolume === received.selectedVolume &&
+        expected.selectedWeight === received.selectedWeight &&
+        expected.selectedBulkOption === received.selectedBulkOption;
+
+      if (!matches) {
+        throw new Error(
+          "Listing quote did not match the selected listing options. Please try again."
+        );
+      }
+    },
+    [selectedSize, selectedVolume, selectedWeight, selectedBulkOption]
+  );
+
+  const quoteInputs = useMemo(
+    () => ({
+      productId: productData.id,
+      formType,
+      selectedSize,
+      selectedVolume,
+      selectedWeight,
+      selectedBulkOption,
+      discountCode,
+    }),
+    [
+      productData.id,
+      formType,
+      selectedSize,
+      selectedVolume,
+      selectedWeight,
+      selectedBulkOption,
+      discountCode,
+    ]
+  );
+
+  const fetchListingQuote = useCallback(
+    async <T extends ListingPriceOnlyResponse>(
+      priceOnly: boolean,
+      signal?: AbortSignal
+    ): Promise<T> => {
       const response = await fetch("/api/listing/mint-quote", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          productId: productData.id,
-          formType,
-          selectedSize,
-          selectedVolume,
-          selectedWeight,
-          selectedBulkOption,
-          discountCode,
-          priceOnly: true,
+          ...quoteInputs,
+          priceOnly: priceOnly || undefined,
         }),
+        signal,
       });
-
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(
@@ -656,11 +740,73 @@ export default function ProductInvoiceCard({
             : "Failed to verify the listing price"
         );
       }
-
-      const quote = payload as ListingPriceOnlyResponse;
+      const quote = payload as T;
       validateQuoteMatchesSelectedListingOptions(quote);
       return quote;
-    };
+    },
+    [quoteInputs, validateQuoteMatchesSelectedListingOptions]
+  );
+
+  const requiresShippingQuote =
+    formType === "shipping" && (productData.shippingCost ?? 0) > 0;
+  const [shippingPreview, setShippingPreview] = useState<{
+    inputs: typeof quoteInputs;
+    pricing?: ListingPricingResult;
+    error?: string;
+    changed?: boolean;
+  }>();
+  const [shippingQuoteAttempt, setShippingQuoteAttempt] = useState(0);
+  const currentShippingPreview =
+    requiresShippingQuote && shippingPreview?.inputs === quoteInputs
+      ? shippingPreview
+      : undefined;
+  const confirmedShippingPricing = currentShippingPreview?.pricing;
+  const submittingPayment = useRef(false);
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+  const canPay =
+    isFormValid &&
+    !isSubmittingPayment &&
+    (!requiresShippingQuote || !!confirmedShippingPricing);
+
+  useEffect(() => {
+    if (!requiresShippingQuote) return;
+    const controller = new AbortController();
+    void fetchListingQuote(true, controller.signal)
+      .then((quote) => {
+        if (!controller.signal.aborted) {
+          setShippingPreview({ inputs: quoteInputs, pricing: quote.pricing });
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setShippingPreview({
+            inputs: quoteInputs,
+            error:
+              error instanceof Error
+                ? error.message
+                : "Could not check shipping.",
+          });
+        }
+      });
+    return () => controller.abort();
+  }, [
+    requiresShippingQuote,
+    fetchListingQuote,
+    quoteInputs,
+    shippingQuoteAttempt,
+  ]);
+
+  const reviewShippingQuote = (quote: ListingPriceOnlyResponse) => {
+    if (!confirmedShippingPricing) return true;
+    const shown = confirmedShippingPricing;
+    const { pricing } = quote;
+    const changed =
+      shown.shippingCost !== pricing.shippingCost ||
+      shown.currency !== pricing.currency ||
+      shown.total !== pricing.total;
+    setShippingPreview({ inputs: quoteInputs, pricing, changed });
+    return !changed;
+  };
 
   /**
    * Guards automatic payment paths (NWC / Cashu) against paying more than
@@ -687,88 +833,42 @@ export default function ProductInvoiceCard({
     }
   };
 
-  const normalizeOptionalSelection = (value?: string) => {
-    const trimmed = value?.trim();
-    return trimmed ? trimmed : undefined;
-  };
-
-  const normalizeBulkSelection = (value?: number) => {
-    return value && value !== 1 ? value : undefined;
-  };
-
-  const validateQuoteMatchesSelectedListingOptions = (
-    quote: Pick<ListingMintQuoteResponse, "pricing">
-  ) => {
-    if (!quote.pricing) {
-      throw new Error(
-        "Listing quote did not include validated pricing details"
-      );
-    }
-
-    const expected = {
-      selectedSize: normalizeOptionalSelection(selectedSize),
-      selectedVolume: normalizeOptionalSelection(selectedVolume),
-      selectedWeight: normalizeOptionalSelection(selectedWeight),
-      selectedBulkOption: normalizeBulkSelection(selectedBulkOption),
-    };
-    const received = {
-      selectedSize: normalizeOptionalSelection(quote.pricing.selectedSize),
-      selectedVolume: normalizeOptionalSelection(quote.pricing.selectedVolume),
-      selectedWeight: normalizeOptionalSelection(quote.pricing.selectedWeight),
-      selectedBulkOption: normalizeBulkSelection(
-        quote.pricing.selectedBulkOption
-      ),
-    };
-
-    const matches =
-      expected.selectedSize === received.selectedSize &&
-      expected.selectedVolume === received.selectedVolume &&
-      expected.selectedWeight === received.selectedWeight &&
-      expected.selectedBulkOption === received.selectedBulkOption;
-
-    if (!matches) {
-      throw new Error(
-        "Listing quote did not match the selected listing options. Please try again."
-      );
-    }
-  };
-
   const onFormSubmit = async (
     data: { [x: string]: string },
-    paymentType?: "lightning" | "cashu" | "nwc"
+    paymentType?: "lightning" | "cashu" | "nwc" | "hodl"
   ) => {
+    if (
+      submittingPayment.current ||
+      (requiresShippingQuote && !confirmedShippingPricing)
+    )
+      return;
+    submittingPayment.current = true;
+    setIsSubmittingPayment(true);
     try {
-      // Use discounted total instead of original price
-      let price = discountedTotal;
-
+      const currency = displayCurrency;
+      const normalizedCurrency = currency.toLowerCase();
       if (
-        !currencySelection.hasOwnProperty(productData.currency.toUpperCase())
+        !Object.prototype.hasOwnProperty.call(
+          currencySelection,
+          currency.toUpperCase()
+        )
       ) {
-        throw new Error(`${productData.currency} is not a supported currency.`);
-      } else if (
-        currencySelection.hasOwnProperty(productData.currency.toUpperCase()) &&
-        productData.currency.toLowerCase() !== "sats" &&
-        productData.currency.toLowerCase() !== "sat"
-      ) {
+        throw new Error(`${currency} is not a supported currency.`);
+      }
+
+      // The shipping preview confirms the total in the listing currency.
+      // Convert it at payment time so an older exchange rate cannot block checkout.
+      let price = discountedTotal;
+      if (normalizedCurrency !== "sats" && normalizedCurrency !== "sat") {
         try {
-          const currencyData = {
-            amount: price,
-            currency: productData.currency,
-          };
-          const numSats = await getSatoshiValue(currencyData);
+          const numSats = await getSatoshiValue({ amount: price, currency });
           price = Math.round(numSats);
         } catch (err) {
-          // Use console.warn so the Next.js dev overlay doesn't escalate
-          // this. Re-throw so the outer onFormSubmit catch surfaces a
-          // real failure modal — silently proceeding with the original
-          // fiat number would charge the buyer the wrong amount.
           console.warn("Failed to convert price to sats:", err);
           throw new Error(
-            `Could not look up the current ${productData.currency} → sats exchange rate. Please try again in a moment.`
+            `Could not look up the current ${currency} → sats exchange rate. Please try again in a moment.`
           );
         }
-      } else if (productData.currency.toLowerCase() === "btc") {
-        price = price * 100000000;
       }
 
       const invoiceAmount = toCashuMintAmountSats(price);
@@ -794,11 +894,14 @@ export default function ProductInvoiceCard({
 
       const emailAddressTag =
         paymentData.shippingName && paymentData.shippingAddress
-          ? `${paymentData.shippingName}, ${paymentData.shippingAddress}, ${
-              paymentData.shippingCity || ""
-            }, ${paymentData.shippingState || ""}, ${
-              paymentData.shippingPostalCode || ""
-            }, ${paymentData.shippingCountry || ""}`
+          ? buildShippingAddressTag({
+              name: paymentData.shippingName,
+              address: paymentData.shippingAddress,
+              city: paymentData.shippingCity,
+              state: paymentData.shippingState,
+              postalCode: paymentData.shippingPostalCode,
+              country: paymentData.shippingCountry,
+            })
           : undefined;
       pendingOrderRef.current = {
         orderId: "",
@@ -815,6 +918,8 @@ export default function ProductInvoiceCard({
         await handleCashuPayment(invoiceAmount, paymentData);
       } else if (paymentType === "nwc") {
         await handleNWCPayment(invoiceAmount, paymentData);
+      } else if (paymentType === "hodl") {
+        await handleHodlEscrowPayment(invoiceAmount, paymentData);
       } else {
         await handleLightningPayment(invoiceAmount, paymentData);
       }
@@ -827,6 +932,9 @@ export default function ProductInvoiceCard({
           : "Something went wrong while preparing your order. Please try again.";
       setFailureText(message);
       setShowFailureModal(true);
+    } finally {
+      submittingPayment.current = false;
+      setIsSubmittingPayment(false);
     }
   };
 
@@ -911,12 +1019,10 @@ export default function ProductInvoiceCard({
         validatePaymentData(invoiceAmount);
       }
 
-      const {
-        request: pr,
-        quote: hash,
-        amount,
-        mintUrl,
-      } = await createListingMintQuote();
+      const mintQuote =
+        await fetchListingQuote<ListingMintQuoteResponse>(false);
+      if (!reviewShippingQuote(mintQuote)) return;
+      const { request: pr, quote: hash, amount, mintUrl } = mintQuote;
       const serverInvoiceAmount = toCashuMintAmountSats(amount);
       // NWC pays automatically without showing the buyer an invoice, so a
       // silent server-side repricing above the displayed price must abort
@@ -995,14 +1101,15 @@ export default function ProductInvoiceCard({
         validatePaymentData(invoiceAmount);
       }
 
-      setShowInvoiceCard(true);
-      const {
-        request: pr,
-        quote: hash,
-        amount,
-        mintUrl,
-      } = await createListingMintQuote();
+      const mintQuote =
+        await fetchListingQuote<ListingMintQuoteResponse>(false);
+      if (!reviewShippingQuote(mintQuote)) return;
+      const { request: pr, quote: hash, amount, mintUrl } = mintQuote;
       const serverInvoiceAmount = toCashuMintAmountSats(amount);
+      if (confirmedShippingPricing) {
+        assertServerAmountWithinTolerance(serverInvoiceAmount, invoiceAmount);
+      }
+      setShowInvoiceCard(true);
       updatePendingOrderAmount(serverInvoiceAmount);
       const wallet = new CashuWallet(new CashuMint(mintUrl));
       await wallet.loadMint();
@@ -1063,6 +1170,334 @@ export default function ProductInvoiceCard({
       setInvoice("");
       setQrCodeUrl(null);
     }
+  };
+
+  /**
+   * Buys through a Lightning hold invoice held in escrow.
+   *
+   * The shape mirrors handleLightningPayment, with two differences that matter:
+   * the sats are locked rather than captured — the seller is paid only once the
+   * buyer confirms receipt — and there is no WebLN auto-pay attempt, because
+   * the only backend implemented so far issues invoices no wallet can pay and
+   * handing one to a wallet produces a confusing failure rather than a clear
+   * "waiting for payment".
+   */
+  const handleHodlEscrowPayment = async (convertedPrice: number, data: any) => {
+    try {
+      const displayedAmount = toCashuMintAmountSats(convertedPrice);
+      if (
+        data.shippingName ||
+        data.shippingAddress ||
+        data.shippingCity ||
+        data.shippingPostalCode ||
+        data.shippingState ||
+        data.shippingCountry
+      ) {
+        validatePaymentData(displayedAmount, {
+          Name: data.shippingName || "",
+          Address: data.shippingAddress || "",
+          Unit: data.shippingUnitNo || "",
+          City: data.shippingCity || "",
+          "Postal Code": data.shippingPostalCode || "",
+          "State/Province": data.shippingState || "",
+          Country: data.shippingCountry || "",
+          Required: data.additionalInfo || "",
+        });
+      } else if (data.contact || data.contactType || data.contactInstructions) {
+        validatePaymentData(displayedAmount, {
+          Contact: data.contact || "",
+          "Contact Type": data.contactType || "",
+          Instructions: data.contactInstructions || "",
+          Required: data.additionalInfo || "",
+        });
+      } else {
+        validatePaymentData(displayedAmount);
+      }
+
+      if (!signer || !userPubkey) {
+        throw new Error(
+          "A Nostr identity is required to pay through Lightning escrow."
+        );
+      }
+
+      // register-hodl-order treats amountSats as an untrusted claim: it
+      // re-prices the listing from the same selection inputs the mint-quote
+      // call uses and rejects a mismatch. Repricing here as well keeps the
+      // displayed-price tolerance check that guards against a stale listing.
+      const priceQuote = await fetchListingQuote(true);
+      if (!reviewShippingQuote(priceQuote)) return;
+      const serverAmount = toCashuMintAmountSats(priceQuote.amount);
+      assertServerAmountWithinTolerance(serverAmount, displayedAmount);
+      setShowInvoiceCard(true);
+      setIsHodlCheckout(true);
+      hodlPollRef.current = { cancelled: false };
+      updatePendingOrderAmount(serverAmount);
+
+      hodlCheckoutParams.current = {
+        productId: productData.id,
+        amountSats: serverAmount,
+        formType,
+        selectedSize,
+        selectedVolume,
+        selectedWeight,
+        selectedBulkOption,
+        discountCode,
+        fulfillment: {
+          address: pendingOrderRef.current?.shippingAddress,
+          pickupLocation: selectedPickupLocation || undefined,
+          contact: [data.contactType, data.contact, data.contactInstructions]
+            .filter(Boolean)
+            .join("\n"),
+          additionalInfo: data.additionalInfo,
+        },
+      };
+      const registered = await registerHodlOrder(
+        signer,
+        hodlCheckoutParams.current
+      );
+      const { invoice: holdInvoice, paymentHash } = registered;
+      setHodlActiveHash(paymentHash);
+      setHodlCheckoutError("");
+      if (registered.reused) {
+        const existing = await getHodlOrder(signer, paymentHash);
+        if (
+          existing.status !== "open" ||
+          (existing.expiresAt ?? 0) * 1000 <= Date.now()
+        )
+          throw new Error(
+            "This checkout already has a saved order. Review it in Orders before choosing a separate new purchase."
+          );
+      }
+
+      setInvoice(holdInvoice);
+      QRCode.toDataURL(holdInvoice)
+        .then((url: string) => {
+          setQrCodeUrl(url);
+        })
+        .catch((err: unknown) => {
+          console.error("ERROR", err);
+        });
+
+      await hodlInvoiceHasBeenAccepted(
+        paymentHash,
+        serverAmount,
+        data.shippingName ? data.shippingName : undefined,
+        data.shippingAddress ? data.shippingAddress : undefined,
+        data.shippingUnitNo ? data.shippingUnitNo : undefined,
+        data.shippingCity ? data.shippingCity : undefined,
+        data.shippingPostalCode ? data.shippingPostalCode : undefined,
+        data.shippingState ? data.shippingState : undefined,
+        data.shippingCountry ? data.shippingCountry : undefined,
+        data.additionalInfo ? data.additionalInfo : undefined
+      );
+    } catch (err) {
+      setHodlCheckoutError(
+        err instanceof Error
+          ? err.message
+          : "Escrow checkout could not be opened. Your saved order remains in Orders."
+      );
+      console.error("Lightning escrow checkout failed");
+      setInvoiceGenerationFailed(true);
+      setShowInvoiceCard(false);
+      setInvoice("");
+      setQrCodeUrl(null);
+    }
+  };
+
+  /** WAITS FOR THE HOLD INVOICE TO BE PAID (open -> accepted) */
+  async function hodlInvoiceHasBeenAccepted(
+    paymentHash: string,
+    amountSats: number,
+    shippingName?: string,
+    shippingAddress?: string,
+    shippingUnitNo?: string,
+    shippingCity?: string,
+    shippingPostalCode?: string,
+    shippingState?: string,
+    shippingCountry?: string,
+    additionalInfo?: string
+  ) {
+    // Keep the invoice available through its payment window; Orders also resumes it.
+    for (let attempt = 0; attempt < 360; attempt++) {
+      if (hodlPollRef.current.cancelled) return;
+      let status;
+      try {
+        status = (await getHodlOrderStatus(signer!, paymentHash)).status;
+      } catch (error) {
+        if (attempt === 359) throw error;
+      }
+      if (hodlPollRef.current.cancelled) return;
+      if (status === "cancelled")
+        throw new Error(
+          "This escrow invoice was cancelled. Review it in Orders before starting a new purchase."
+        );
+      if (status === "accepted" || status === "settled") {
+        setPaymentConfirmed(true);
+        setQrCodeUrl(null);
+        setInvoiceIsPaid(true);
+        try {
+          await sendHodlOrderMessages(
+            paymentHash,
+            amountSats,
+            shippingName,
+            shippingAddress,
+            shippingUnitNo,
+            shippingCity,
+            shippingPostalCode,
+            shippingState,
+            shippingCountry,
+            additionalInfo
+          );
+        } catch {
+          console.error(
+            "Escrow order is saved; optional order notification could not be sent"
+          );
+        }
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10000));
+    }
+    throw new Error(
+      "Payment window ended. Your saved invoice and payment status are available in Orders."
+    );
+  }
+
+  /**
+   * Sends the order DMs for an escrow purchase.
+   *
+   * Deliberately separate from sendTokens: that function's job is splitting and
+   * handing over Cashu proofs, none of which exists here. The sats sit in the
+   * hold invoice, so the only thing to communicate is the payment hash — which
+   * rides in the `payment` tag and is how the seller's dashboard, and later the
+   * arbiter, identify this order.
+   *
+   * There is also no donation split. The hold invoice pays out in full to the
+   * seller on settlement; there are no proofs to divert, so the donation the
+   * Cashu path takes at checkout has no equivalent step here.
+   */
+  const sendHodlOrderMessages = async (
+    paymentHash: string,
+    amountSats: number,
+    shippingName?: string,
+    shippingAddress?: string,
+    shippingUnitNo?: string,
+    shippingCity?: string,
+    shippingPostalCode?: string,
+    shippingState?: string,
+    shippingCountry?: string,
+    additionalInfo?: string
+  ) => {
+    const orderId = paymentHash;
+    if (pendingOrderRef.current && !pendingOrderRef.current.orderId) {
+      pendingOrderRef.current.orderId = orderId;
+    }
+
+    const productDetails = buildProductDetailsSuffix({
+      selectedSize,
+      selectedVolume,
+      selectedWeight,
+      selectedBulkOption,
+      pickupLocation: selectedPickupLocation,
+    });
+
+    // Step 1: tell the seller funds are locked, and hand them the payment hash.
+    const paymentMessage = buildHodlEscrowPaymentMessage({
+      buyerNpub: userNPub,
+      title: productData.title,
+      productDetails,
+      paymentHash,
+    });
+    await sendPaymentAndContactMessage({
+      pubkeyToReceiveMessage: productData.pubkey,
+      message: paymentMessage,
+      isPayment: true,
+      orderId,
+      paymentType: "hodl",
+      paymentReference: paymentHash,
+      messageAmount: amountSats,
+      pickup: selectedPickupLocation || undefined,
+    });
+
+    // Step 2: additional customer information.
+    if (additionalInfo) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      try {
+        await sendPaymentAndContactMessage({
+          pubkeyToReceiveMessage: productData.pubkey,
+          message: "Additional customer information: " + additionalInfo,
+          orderId,
+        });
+      } catch (error) {
+        console.error("Failed to send additional info message:", error);
+      }
+    }
+
+    // Step 3: shipping or pickup details, then the buyer's own receipt.
+    const hasShippingAddress = !!(
+      shippingName &&
+      shippingAddress &&
+      shippingCity &&
+      hasValidShippingPostcode(shippingCountry, shippingPostalCode) &&
+      shippingState &&
+      shippingCountry
+    );
+
+    let addressTagForShipping: string | undefined;
+    if (hasShippingAddress) {
+      const shippingAddr = {
+        name: shippingName!,
+        address: shippingAddress!,
+        unitNo: shippingUnitNo,
+        city: shippingCity!,
+        postalCode: shippingPostalCode,
+        state: shippingState!,
+        country: shippingCountry!,
+      };
+      addressTagForShipping = buildShippingAddressTag(shippingAddr);
+
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await sendPaymentAndContactMessage({
+        pubkeyToReceiveMessage: productData.pubkey,
+        message: buildShipProductMessage(productDetails, shippingAddr),
+        orderId,
+        address: addressTagForShipping,
+      });
+    } else if (
+      productData.shippingType === "N/A" ||
+      productData.shippingType === "Pickup" ||
+      productData.shippingType === "Free/Pickup"
+    ) {
+      await sendInquiryDM(productData.pubkey, productData.title);
+    }
+
+    if (!userPubkey) return;
+
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const receiptMessage = hasShippingAddress
+      ? buildOrderProcessedReceiptMessage(
+          productData.title,
+          productDetails,
+          nip19.npubEncode(productData.pubkey)
+        )
+      : buildThankYouReceiptMessage(
+          productData.title,
+          productDetails,
+          nip19.npubEncode(productData.pubkey)
+        );
+
+    // The buyer's own copy carries the payment hash too — it is what their
+    // orders dashboard reads to offer "Confirm Receipt".
+    await sendPaymentAndContactMessage({
+      pubkeyToReceiveMessage: userPubkey,
+      message: receiptMessage,
+      isReceipt: true,
+      orderId,
+      paymentType: "hodl",
+      paymentReference: paymentHash,
+      messageAmount: amountSats,
+      address: addressTagForShipping,
+      pickup: selectedPickupLocation || undefined,
+    });
   };
 
   /** CHECKS WHETHER INVOICE HAS BEEN PAID */
@@ -1348,7 +1783,7 @@ export default function ProductInvoiceCard({
 
     const donationRecipientPubkey = getDonationRecipientPubkey();
     const donationPercentage = donationRecipientPubkey
-      ? sellerProfile?.content?.shopstr_donation ?? 2.1
+      ? (sellerProfile?.content?.shopstr_donation ?? 2.1)
       : 0;
     const { donationAmount, sellerAmount } = splitDonationAndSellerAmount(
       totalPrice,
@@ -1514,7 +1949,7 @@ export default function ProductInvoiceCard({
           shippingName &&
           shippingAddress &&
           shippingCity &&
-          shippingPostalCode &&
+          hasValidShippingPostcode(shippingCountry, shippingPostalCode) &&
           shippingState &&
           shippingCountry
             ? buildShippingAddressTag({
@@ -1635,7 +2070,7 @@ export default function ProductInvoiceCard({
       shippingName &&
       shippingAddress &&
       shippingCity &&
-      shippingPostalCode &&
+      hasValidShippingPostcode(shippingCountry, shippingPostalCode) &&
       shippingState &&
       shippingCountry
     ) {
@@ -1773,11 +2208,6 @@ export default function ProductInvoiceCard({
     void copyToClipboard(invoice);
   };
 
-  const formattedTotalCost = formatWithCommas(
-    formType === "shipping" ? productData.totalCost : (productData.price ?? 0),
-    productData.currency
-  );
-
   const handleCashuPayment = async (price: number, data: any) => {
     let cashuPaymentContext:
       | {
@@ -1826,7 +2256,8 @@ export default function ProductInvoiceCard({
       // Cashu spends from the buyer's wallet without a confirmation step, so
       // reprice the listing server-side first and refuse to spend materially
       // more than the buyer was shown.
-      const priceQuote = await requestListingPriceQuote();
+      const priceQuote = await fetchListingQuote(true);
+      if (!reviewShippingQuote(priceQuote)) return;
       const serverAmount = toCashuMintAmountSats(priceQuote.amount);
       assertServerAmountWithinTolerance(serverAmount, price);
       updatePendingOrderAmount(serverAmount);
@@ -1885,7 +2316,7 @@ export default function ProductInvoiceCard({
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
       storage.setJson(STORAGE_KEYS.HISTORY, [
         {
-          type: 5,
+          type: TRANSACTION_TYPES.PURCHASE,
           amount: serverAmount,
           date: Math.floor(Date.now() / 1000),
         },
@@ -1914,10 +2345,10 @@ export default function ProductInvoiceCard({
           (proof) => !consumedSecrets.has(proof.secret)
         );
         try {
-          localStorage.setItem(
-            "tokens",
-            JSON.stringify([...unaffectedProofs, ...error.recoverableProofs])
-          );
+          storage.setJson(STORAGE_KEYS.TOKENS, [
+            ...unaffectedProofs,
+            ...error.recoverableProofs,
+          ]);
         } catch (storageError) {
           console.warn(
             "[product-invoice-card] failed to restore confirmed-unspent proofs to the local wallet:",
@@ -1931,20 +2362,28 @@ export default function ProductInvoiceCard({
     }
   };
 
-  // Calculate discounted price with proper rounding
-  const discountAmount =
-    appliedDiscount > 0
-      ? Math.ceil(((currentPrice * appliedDiscount) / 100) * 100) / 100
-      : 0;
-
-  const discountedPrice =
-    appliedDiscount > 0 ? currentPrice - discountAmount : currentPrice;
-
-  // Calculate shipping cost based on form type
+  const displayCurrency =
+    confirmedShippingPricing?.currency ?? productData.currency;
+  const currentPrice = confirmedShippingPricing?.unitPrice ?? listingPrice;
+  const discountAmount = confirmedShippingPricing
+    ? confirmedShippingPricing.unitPrice - confirmedShippingPricing.subtotal
+    : computeDiscountAmount(currentPrice, appliedDiscount);
+  const discountedPrice = currentPrice - discountAmount;
   const shippingCostToAdd =
-    formType === "shipping" ? (productData.shippingCost ?? 0) : 0;
-
-  const discountedTotal = discountedPrice + shippingCostToAdd;
+    confirmedShippingPricing?.shippingCost ??
+    (formType === "shipping" ? (productData.shippingCost ?? 0) : 0);
+  const discountedTotal =
+    confirmedShippingPricing?.total ?? discountedPrice + shippingCostToAdd;
+  const showShippingCost =
+    !!confirmedShippingPricing ||
+    (!requiresShippingQuote && shippingCostToAdd > 0);
+  const formattedTotalCost =
+    requiresShippingQuote && !confirmedShippingPricing
+      ? "—"
+      : formatWithCommas(
+          toDisplayAmount(discountedTotal, displayCurrency),
+          displayCurrency
+        );
 
   const renderContactForm = () => {
     if (!formType) return null;
@@ -2168,7 +2607,7 @@ export default function ProductInvoiceCard({
                 name="Postal Code"
                 control={formControl}
                 rules={{
-                  required: "A postal code is required.",
+                  required: postcodeRequired && "A postal code is required.",
                   maxLength: {
                     value: 50,
                     message: "This input exceed maxLength of 50.",
@@ -2183,7 +2622,10 @@ export default function ProductInvoiceCard({
                     fullWidth={true}
                     label={
                       <span>
-                        Postal code <span className="text-red-500">*</span>
+                        Postal code{" "}
+                        {postcodeRequired && (
+                          <span className="text-red-500">*</span>
+                        )}
                       </span>
                     }
                     labelPlacement="inside"
@@ -2319,24 +2761,9 @@ export default function ProductInvoiceCard({
                         <div className="flex justify-between text-sm">
                           <span className="ml-2">Product cost:</span>
                           <span className="text-gray-500 line-through">
-                            {formatWithCommas(
-                              currentPrice,
-                              productData.currency
-                            )}
+                            {formatWithCommas(currentPrice, displayCurrency)}
                           </span>
                         </div>
-                        {productData.shippingCost! > 0 &&
-                          formType === "shipping" && (
-                            <div className="flex justify-between text-sm">
-                              <span className="ml-2">Shipping cost:</span>
-                              <span>
-                                {formatWithCommas(
-                                  productData.shippingCost!,
-                                  productData.currency
-                                )}
-                              </span>
-                            </div>
-                          )}
                         <div className="flex justify-between text-sm text-green-600 dark:text-green-400">
                           <span className="ml-2">
                             {discountCode || "Discount"} ({appliedDiscount}%):
@@ -2344,8 +2771,12 @@ export default function ProductInvoiceCard({
                           <span>
                             -
                             {formatWithCommas(
-                              discountAmount,
-                              productData.currency
+                              toDisplaySavings(
+                                currentPrice,
+                                discountAmount,
+                                displayCurrency
+                              ),
+                              displayCurrency
                             )}
                           </span>
                         </div>
@@ -2353,8 +2784,8 @@ export default function ProductInvoiceCard({
                           <span className="ml-2">Discounted price:</span>
                           <span>
                             {formatWithCommas(
-                              discountedPrice,
-                              productData.currency
+                              toDisplayAmount(discountedPrice, displayCurrency),
+                              displayCurrency
                             )}
                           </span>
                         </div>
@@ -2363,28 +2794,27 @@ export default function ProductInvoiceCard({
                       <div className="flex justify-between text-sm">
                         <span className="ml-2">Product cost:</span>
                         <span>
-                          {formatWithCommas(currentPrice, productData.currency)}
+                          {formatWithCommas(currentPrice, displayCurrency)}
                         </span>
                       </div>
                     )}
-                    {formType === "shipping" &&
-                      productData.shippingCost! > 0 && (
-                        <div className="flex justify-between text-sm">
-                          <span className="ml-2">Shipping cost:</span>
-                          <span>
-                            {formatWithCommas(
-                              productData.shippingCost!,
-                              productData.currency
-                            )}
-                          </span>
-                        </div>
-                      )}
+                    {showShippingCost && (
+                      <div className="flex justify-between text-sm">
+                        <span className="ml-2">Shipping cost:</span>
+                        <span>
+                          {shippingCostToAdd === 0
+                            ? "Free"
+                            : formatWithCommas(
+                                shippingCostToAdd,
+                                displayCurrency
+                              )}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="flex justify-between border-t pt-2 font-semibold">
                     <span>Total:</span>
-                    <span>
-                      {formatWithCommas(discountedTotal, productData.currency)}
-                    </span>
+                    <span>{formattedTotalCost}</span>
                   </div>
                 </div>
               </div>
@@ -2408,7 +2838,11 @@ export default function ProductInvoiceCard({
           <div className="w-full p-6 lg:w-1/2">
             <div className="w-full">
               <div className="mb-6">
-                <h2 className="text-2xl font-bold">Lightning Invoice</h2>
+                <h2 className="text-2xl font-bold">
+                  {isHodlCheckout
+                    ? "Lightning Escrow Invoice"
+                    : "Lightning Invoice"}
+                </h2>
               </div>
               <div className="flex flex-col items-center">
                 {!paymentConfirmed ? (
@@ -2416,8 +2850,9 @@ export default function ProductInvoiceCard({
                     {qrCodeUrl && (
                       <>
                         <h3 className="text-light-text dark:text-dark-text mt-3 text-center text-lg leading-6 font-medium text-gray-900">
-                          Don&apos;t refresh or close the page until the payment
-                          has been confirmed!
+                          {isHodlCheckout
+                            ? "Your invoice is saved. You can resume payment from Orders."
+                            : "Don't refresh or close the page until the payment has been confirmed!"}
                         </h3>
                         <Image
                           alt="Lightning invoice"
@@ -2459,8 +2894,20 @@ export default function ProductInvoiceCard({
                 ) : (
                   <div className="flex flex-col items-center justify-center">
                     <h3 className="mt-3 text-center text-lg leading-6 font-medium text-gray-900">
-                      Payment confirmed!
+                      {isHodlCheckout
+                        ? "Payment locked in escrow!"
+                        : "Payment confirmed!"}
                     </h3>
+                    {isHodlCheckout && hodlActiveHash && (
+                      <HodlOrderDetails paymentHash={hodlActiveHash} />
+                    )}
+                    {isHodlCheckout && (
+                      <p className="text-light-text dark:text-dark-text mt-2 max-w-sm text-center text-sm">
+                        Your sats are temporarily held. Confirm receipt from
+                        Orders after delivery, or raise a dispute before the
+                        Lightning hold expires.
+                      </p>
+                    )}
                     <Image
                       alt="Payment Confirmed"
                       className="object-cover"
@@ -2536,7 +2983,7 @@ export default function ProductInvoiceCard({
                       <div className="flex justify-between text-sm">
                         <span className="ml-2">Product cost:</span>
                         <span className="text-gray-500 line-through">
-                          {formatWithCommas(currentPrice, productData.currency)}
+                          {formatWithCommas(currentPrice, displayCurrency)}
                         </span>
                       </div>
                       <div className="flex justify-between text-sm text-green-600 dark:text-green-400">
@@ -2546,8 +2993,12 @@ export default function ProductInvoiceCard({
                         <span>
                           -
                           {formatWithCommas(
-                            discountAmount,
-                            productData.currency
+                            toDisplaySavings(
+                              currentPrice,
+                              discountAmount,
+                              displayCurrency
+                            ),
+                            displayCurrency
                           )}
                         </span>
                       </div>
@@ -2555,8 +3006,8 @@ export default function ProductInvoiceCard({
                         <span className="ml-2">Discounted price:</span>
                         <span>
                           {formatWithCommas(
-                            discountedPrice,
-                            productData.currency
+                            toDisplayAmount(discountedPrice, displayCurrency),
+                            displayCurrency
                           )}
                         </span>
                       </div>
@@ -2565,27 +3016,27 @@ export default function ProductInvoiceCard({
                     <div className="flex justify-between text-sm">
                       <span className="ml-2">Product cost:</span>
                       <span>
-                        {formatWithCommas(currentPrice, productData.currency)}
+                        {formatWithCommas(currentPrice, displayCurrency)}
                       </span>
                     </div>
                   )}
-                  {formType === "shipping" && productData.shippingCost! > 0 && (
+                  {showShippingCost && (
                     <div className="flex justify-between text-sm">
                       <span className="ml-2">Shipping cost:</span>
                       <span>
-                        {formatWithCommas(
-                          productData.shippingCost!,
-                          productData.currency
-                        )}
+                        {shippingCostToAdd === 0
+                          ? "Free"
+                          : formatWithCommas(
+                              shippingCostToAdd,
+                              displayCurrency
+                            )}
                       </span>
                     </div>
                   )}
                 </div>
                 <div className="flex justify-between border-t pt-2 font-semibold">
                   <span>Total:</span>
-                  <span>
-                    {formatWithCommas(discountedTotal, productData.currency)}
-                  </span>
+                  <span>{formattedTotalCost}</span>
                 </div>
               </div>
             </div>
@@ -2693,11 +3144,34 @@ export default function ProductInvoiceCard({
                     </h3>
                   )}
 
+                  {requiresShippingQuote &&
+                    !confirmedShippingPricing &&
+                    (currentShippingPreview?.error ? (
+                      <div>
+                        <p role="alert">{currentShippingPreview.error}</p>
+                        <Button
+                          onClick={() => {
+                            setShippingPreview(undefined);
+                            setShippingQuoteAttempt((attempt) => attempt + 1);
+                          }}
+                        >
+                          Retry shipping quote
+                        </Button>
+                      </div>
+                    ) : (
+                      <p role="status">Checking shipping…</p>
+                    ))}
+                  {currentShippingPreview?.changed && (
+                    <p role="status">
+                      The price changed. Review the new total before paying.
+                    </p>
+                  )}
+
                   <Button
                     className={`${SHOPSTRBUTTONCLASSNAMES} w-full ${
-                      !isFormValid ? "cursor-not-allowed opacity-50" : ""
+                      !canPay ? "cursor-not-allowed opacity-50" : ""
                     }`}
-                    disabled={!isFormValid}
+                    disabled={!canPay}
                     onClick={() => {
                       if (!isLoggedIn) {
                         onOpen();
@@ -2712,12 +3186,73 @@ export default function ProductInvoiceCard({
                     Pay with Lightning: {formattedTotalCost}
                   </Button>
 
+                  {hodlCheckoutError && (
+                    <div className="text-sm text-red-500">
+                      <p>{hodlCheckoutError}</p>
+                      <a className="underline" href="/orders">
+                        Review saved orders
+                      </a>
+                      {hodlActiveHash && (
+                        <Button
+                          size="sm"
+                          onPress={async () => {
+                            if (signer && hodlCheckoutParams.current) {
+                              await startNewHodlCheckout(
+                                signer,
+                                hodlCheckoutParams.current
+                              );
+                              setHodlActiveHash(null);
+                              setHodlCheckoutError("");
+                            }
+                          }}
+                        >
+                          Start a separate new purchase
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {isHodlEscrowFeatureEnabled() && (
+                    <p className="text-sm text-amber-700 dark:text-amber-400">
+                      Lightning escrow holds payment for a limited number of
+                      blocks, not days of guaranteed protection. Complete
+                      pickup/delivery and resolve disputes before the hold
+                      expires.{" "}
+                      {formType === "shipping" &&
+                      process.env.NEXT_PUBLIC_HODL_ALLOW_SHIPPING !== "true"
+                        ? "This checkout supports HODL escrow for pickup/contact only."
+                        : ""}
+                    </p>
+                  )}
+                  {isHodlEscrowFeatureEnabled() &&
+                    (formType === "contact" ||
+                      process.env.NEXT_PUBLIC_HODL_ALLOW_SHIPPING ===
+                        "true") && (
+                      <Button
+                        className={`${SHOPSTRBUTTONCLASSNAMES} w-full ${
+                          !canPay ? "cursor-not-allowed opacity-50" : ""
+                        }`}
+                        disabled={!canPay}
+                        onClick={() => {
+                          if (!isLoggedIn) {
+                            onOpen();
+                            return;
+                          }
+                          handleFormSubmit((data) =>
+                            onFormSubmit(data, "hodl")
+                          )();
+                        }}
+                        startContent={<ShieldCheckIcon className="h-6 w-6" />}
+                      >
+                        Pay with Lightning Escrow: {formattedTotalCost}
+                      </Button>
+                    )}
+
                   {hasTokensAvailable && (
                     <Button
                       className={`${SHOPSTRBUTTONCLASSNAMES} w-full ${
-                        !isFormValid ? "cursor-not-allowed opacity-50" : ""
+                        !canPay ? "cursor-not-allowed opacity-50" : ""
                       }`}
-                      disabled={!isFormValid}
+                      disabled={!canPay}
                       onClick={() => {
                         if (!isLoggedIn) {
                           onOpen();
@@ -2736,9 +3271,9 @@ export default function ProductInvoiceCard({
                   {nwcInfo && hasStoredConnection && (
                     <Button
                       className={`${SHOPSTRBUTTONCLASSNAMES} w-full ${
-                        !isFormValid ? "cursor-not-allowed opacity-50" : ""
+                        !canPay ? "cursor-not-allowed opacity-50" : ""
                       }`}
-                      disabled={!isFormValid || isNwcLoading}
+                      disabled={!canPay || isNwcLoading}
                       isLoading={isNwcLoading}
                       onClick={() => {
                         if (!isLoggedIn) {

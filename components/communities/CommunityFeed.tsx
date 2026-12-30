@@ -38,10 +38,11 @@ interface CommunityFeedProps {
 
 const isImage = (url: string) => /\.(jpeg|jpg|gif|png|webp)$/i.test(url);
 const isVideo = (url: string) => /\.(mp4|webm|mov)$/i.test(url);
-const isYouTube = (url: string) =>
-  /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|youtu\.be)\/(?:watch\?v=)?(.+)/i.test(
-    url
-  );
+// The embed URL takes only the video id, without a timestamp or playlist
+const getYouTubeVideoId = (url: string) =>
+  url.match(
+    /(?:youtube\.com\/(?:watch\?(?:[^\s?]*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([\w-]{11})(?![\w-])/i
+  )?.[1];
 
 const RenderContent = ({
   content,
@@ -79,16 +80,17 @@ const RenderContent = ({
               />
             );
           }
-          if (isYouTube(part)) {
-            const videoId = part.match(
-              /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|youtu\.be)\/(?:watch\?v=)?(.+)/i
-            )?.[1];
+          const videoId = getYouTubeVideoId(part);
+          if (videoId) {
             return (
               <iframe
                 key={index}
                 className="mt-2 aspect-video w-full rounded-lg"
                 src={sanitizeUrl(`https://www.youtube.com/embed/${videoId}`)}
                 title="YouTube video player"
+                // Our pages send no referrer, and YouTube won't play without one.
+                // This sends only the site's origin, not the page address.
+                referrerPolicy="strict-origin-when-cross-origin"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 allowFullScreen
               ></iframe>
@@ -126,24 +128,29 @@ const CommunityFeed: React.FC<CommunityFeedProps> = ({ community }) => {
 
   const isModerator = pubkey ? community.moderators.includes(pubkey) : false;
 
-  const loadPosts = useCallback(async () => {
-    if (nostr) {
+  const loadPosts = useCallback(
+    async (localRetraction?: NostrEvent) => {
+      if (!nostr) return;
       setIsLoading(true);
-      // fetch approved posts (annotated with approval metadata)
-      const approved = (await fetchCommunityPosts(
-        nostr,
-        community,
-        50
-      )) as CommunityPost[];
-      setApprovedPosts(approved);
-
-      if (isModerator) {
-        const pending = await fetchPendingPosts(nostr, community, 50);
-        setPendingPosts(pending);
+      try {
+        await Promise.all([
+          fetchCommunityPosts(nostr, community, 50, localRetraction).then(
+            (posts) => setApprovedPosts(posts as CommunityPost[])
+          ),
+          isModerator
+            ? fetchPendingPosts(nostr, community, 50, localRetraction).then(
+                setPendingPosts
+              )
+            : setPendingPosts([]),
+        ]);
+      } catch (error) {
+        console.error("Failed to load community posts", error);
+      } finally {
+        setIsLoading(false);
       }
-      setIsLoading(false);
-    }
-  }, [community, nostr, isModerator]);
+    },
+    [community, nostr, isModerator]
+  );
 
   useEffect(() => {
     loadPosts();
@@ -226,19 +233,16 @@ const CommunityFeed: React.FC<CommunityFeedProps> = ({ community }) => {
   const handleRetractApproval = async (approvalEventId?: string) => {
     if (!signer || !nostr || !approvalEventId) return;
     try {
-      await retractApproval(
+      const retraction = await retractApproval(
         signer,
         nostr,
         approvalEventId,
-        "Retracted by moderator"
+        "Retracted by moderator",
+        community.relays.approvals.length
+          ? community.relays.approvals
+          : community.relays.all
       );
-      // optimistic: move that post from approved back to pending
-      setApprovedPosts((prev) =>
-        prev.filter((p) => p.approvalEventId !== approvalEventId)
-      );
-      // reload pending posts shortly
-      const pending = await fetchPendingPosts(nostr, community, 50);
-      setPendingPosts(pending);
+      await loadPosts(retraction);
     } catch (error) {
       console.error("Failed to retract approval", error);
       alert("Failed to retract approval.");
@@ -255,9 +259,21 @@ const CommunityFeed: React.FC<CommunityFeedProps> = ({ community }) => {
 
     const topLevelPosts: CommunityPost[] = [];
     const repliesByParentId = new Map<string, CommunityPost[]>();
+    const parentIds = new Map(
+      allPosts.map((post) => [
+        post.id,
+        post.tags.find((tag) => tag[0] === "e")?.[1],
+      ])
+    );
 
     for (const post of allPosts) {
-      const parentId = post.tags.find((tag) => tag[0] === "e")?.[1];
+      // Replies are shown one level deep, so list a reply to a reply under the
+      // post that started the thread. Event ids are hashes that cover the tags,
+      // so the parents can't form a loop.
+      let parentId = parentIds.get(post.id);
+      while (parentId && parentIds.get(parentId)) {
+        parentId = parentIds.get(parentId);
+      }
 
       if (parentId) {
         if (!repliesByParentId.has(parentId)) {

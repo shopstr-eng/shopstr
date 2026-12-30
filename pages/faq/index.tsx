@@ -205,15 +205,15 @@ export default function Faq() {
             Answers to common questions about using Shopstr
           </p>
 
-          {faqSections.map((section, sectionIndex) => (
-            <div key={sectionIndex} className="mb-8">
+          {faqSections.map((section) => (
+            <div key={section.title} className="mb-8">
               <h2 className="text-light-text dark:text-dark-text mb-4 border-b border-gray-200 pb-2 text-xl font-semibold dark:border-gray-700">
                 {section.title}
               </h2>
 
               <div className="overflow-hidden rounded-xl border border-gray-200 dark:border-gray-700">
                 {section.items.map((item, itemIndex) => {
-                  const key = `${sectionIndex}-${itemIndex}`;
+                  const key = `${section.title}-${item.title}`;
                   const isOpen = !!openItems[key];
                   return (
                     <div

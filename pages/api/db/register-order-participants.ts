@@ -6,6 +6,7 @@ import {
   fetchProductByDTagAndPubkey,
   registerOrderParticipants,
 } from "@/utils/db/db-service";
+import { MAX_PRODUCT_ADDRESS_LENGTH } from "@/utils/orders/order-id-list";
 
 // A cart checkout registers one order per product, so the per-pubkey limit
 // has to cover a large cart; the per-IP limit stays looser for shared NAT.
@@ -18,7 +19,6 @@ const PER_PUBKEY_LIMIT = { limit: 60, windowMs: 60 * 1000 };
 const ORDER_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const HEX_32_BYTE = /^[0-9a-f]{64}$/;
-const MAX_PRODUCT_ADDRESS_LENGTH = 512;
 
 // Regular listings are referenced by address and resolved from the product
 // cache. Zapsnag listings are kind-1 notes the cache does not hold, so the
@@ -155,10 +155,11 @@ export default async function handler(
       sellerPubkey,
       productAddress: productReference,
     });
+    // Either the id is registered with different participants, or it
+    // belongs to an order placed before registration existed (it already has
+    // order messages), which can never be registered after the fact.
     if (result === "conflict") {
-      return res.status(409).json({
-        error: "Order is already registered with different participants",
-      });
+      return res.status(409).json({ error: "Order id is already in use" });
     }
     return res.status(result === "created" ? 201 : 200).json({
       success: true,

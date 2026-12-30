@@ -113,10 +113,120 @@ export const resolveExplicitPaymentMethod = (paymentTag?: string) => {
       return "Cashu";
     case "lightning":
       return "Lightning";
+    case "hodl":
+      return "Lightning Escrow";
     default:
       return paymentTag.charAt(0).toUpperCase() + paymentTag.slice(1);
   }
 };
+
+export const isCheckoutOrderSubject = (subject: string | undefined) =>
+  subject === "order-payment" ||
+  subject === "order-info" ||
+  subject === "order-receipt" ||
+  subject === "zapsnag-order";
+
+export function parseOrderItemQuantity(itemTag?: string[]): number | undefined {
+  const quantity = Number(itemTag?.[2]);
+  return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : undefined;
+}
+
+export function getCheckoutOrderQuantity(
+  messages: NostrMessageEvent[],
+  orderId: string,
+  productAddress: string
+): number | undefined {
+  if (!orderId || !productAddress) return undefined;
+
+  let quantity: number | undefined;
+  for (const message of messages) {
+    const tags = buildTagMap(message);
+    if (
+      tags.get("order") !== orderId ||
+      !isCheckoutOrderSubject(tags.get("subject"))
+    ) {
+      continue;
+    }
+    const itemTag = message.tags.find(
+      ([key, address]) => key === "item" && address === productAddress
+    );
+    const itemQuantity = parseOrderItemQuantity(itemTag);
+    if (itemQuantity !== undefined) {
+      // Older checkout copies could default to one for a multi-unit order.
+      quantity = Math.max(quantity ?? 1, itemQuantity);
+    }
+  }
+  return quantity;
+}
+
+export const RETURN_REQUEST_SUBJECT = "return-request";
+
+export const RETURN_REQUEST_LABELS = {
+  return: "Return",
+  refund: "Refund",
+  exchange: "Exchange",
+} as const;
+
+export type ReturnRequestType = keyof typeof RETURN_REQUEST_LABELS;
+
+export type OrderReturnRequest = {
+  orderId: string;
+  sellerPubkey: string;
+  type: ReturnRequestType;
+  event: NostrMessageEvent;
+};
+
+export function readReturnRequest(
+  event: NostrMessageEvent
+): OrderReturnRequest | null {
+  const tags = buildTagMap(event);
+  const orderId = tags.get("order");
+  const sellerPubkey = tags.get("p");
+  const type = tags.get("status");
+  if (
+    event.kind !== 14 ||
+    tags.get("subject") !== RETURN_REQUEST_SUBJECT ||
+    !orderId ||
+    !sellerPubkey ||
+    !event.content.trim() ||
+    !event.id ||
+    !Number.isFinite(event.created_at) ||
+    (type !== "return" && type !== "refund" && type !== "exchange")
+  ) {
+    return null;
+  }
+  return { orderId, sellerPubkey, type, event };
+}
+
+export const ADDRESS_CHANGE_SUBJECT = "address-change";
+
+export type OrderAddressChange = {
+  orderId: string;
+  sellerPubkey: string;
+  address: string;
+  event: NostrMessageEvent;
+};
+
+export function readAddressChange(
+  event: NostrMessageEvent
+): OrderAddressChange | null {
+  const tags = buildTagMap(event);
+  const orderId = tags.get("order");
+  const sellerPubkey = tags.get("p");
+  const address = tags.get("address")?.trim();
+  if (
+    event.kind !== 14 ||
+    tags.get("subject") !== ADDRESS_CHANGE_SUBJECT ||
+    !orderId ||
+    !sellerPubkey ||
+    !address ||
+    !event.id ||
+    !Number.isFinite(event.created_at)
+  ) {
+    return null;
+  }
+  return { orderId, sellerPubkey, address, event };
+}
 
 export type ShippingInfo = {
   tracking: string;

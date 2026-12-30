@@ -13,6 +13,7 @@ import {
   profileNameToSlug,
 } from "../db-service";
 import type { NostrEvent } from "../../types/types";
+import { Invoice } from "@getalby/lightning-tools";
 
 type DbServiceModule = typeof import("../db-service");
 
@@ -129,7 +130,15 @@ async function withPostgresTestContainer<T>(
 }
 
 async function withPostgresDbService<T>(
-  callback: (db: DbServiceModule) => Promise<T>
+  callback: (db: DbServiceModule) => Promise<T>,
+  options: {
+    /**
+     * Runs against the fresh database before db-service is imported, so
+     * before its table initialization has had a chance to run. For tests that
+     * need to stand up a legacy schema shape and watch a migration convert it.
+     */
+    beforeInit?: (databaseUrl: string) => Promise<void>;
+  } = {}
 ): Promise<T> {
   return withPostgresTestContainer(async (databaseUrl) => {
     const prev = process.env.DATABASE_URL;
@@ -138,6 +147,10 @@ async function withPostgresDbService<T>(
     process.env.SHOPSTR_DB_AUTO_INIT_IN_TESTS = "1";
 
     try {
+      if (options.beforeInit) {
+        await options.beforeInit(databaseUrl);
+      }
+
       let result: T | undefined;
       await jest.isolateModulesAsync(async () => {
         jest.resetModules();
@@ -401,6 +414,326 @@ describe("db-service helpers", () => {
   });
 
   const maybeItTc = process.env.RUN_TESTCONTAINERS === "1" ? test : test.skip;
+
+  maybeItTc("concurrent cold starts initialize one fresh schema", async () => {
+    await withIsolatedDatabase(async (databaseUrl) => {
+      const previousUrl = process.env.DATABASE_URL;
+      const previousAutoInit = process.env.SHOPSTR_DB_AUTO_INIT_IN_TESTS;
+      process.env.DATABASE_URL = databaseUrl;
+      process.env.SHOPSTR_DB_AUTO_INIT_IN_TESTS = "1";
+      const instances: DbServiceModule[] = [];
+      try {
+        // Separate module instances reproduce API and instrumentation bundles.
+        for (let i = 0; i < 4; i++) {
+          jest.resetModules();
+          jest.unmock("pg");
+          instances.push(await import("../db-service"));
+        }
+        const pools = await Promise.all(
+          instances.map((instance) => instance.getInitializedDbPool())
+        );
+        for (const pool of pools) {
+          const result = await pool.query(
+            "SELECT count(*) FROM hodl_escrow_orders"
+          );
+          expect(result.rows[0].count).toBe("0");
+        }
+      } finally {
+        await Promise.all(instances.map((instance) => instance.closeDbPool()));
+        restoreEnv("DATABASE_URL", previousUrl);
+        restoreEnv("SHOPSTR_DB_AUTO_INIT_IN_TESTS", previousAutoInit);
+      }
+    });
+  });
+
+  maybeItTc(
+    "HODL: encrypted orders, durable payout recovery and concurrent workers",
+    async () => {
+      const previous = process.env.ARBITER_NOSTR_PUBKEY;
+      process.env.ARBITER_NOSTR_PUBKEY = "a".repeat(64);
+      try {
+        await withPostgresDbService(async (db) => {
+          // Real LND regtest invoice for the preimage below (42 sats, 1h expiry).
+          const invoice =
+            "lnbcrt420n1p4f7xrlpp5ct6gp4xa4869y2uld4vsqytrdkgy4n87t8cjl8tx5q3pcf2cuw3qdpa2d5x7urnw3ezq5r0wd6xwun92dg5cgrfde6x2emjv96xjmmwypnxj7r5w4ex2cqzzsxqrrsssp5u323smey4fwja6hqy95s6rm0v34723xn4pehy6xmms2k23scafts9qxpqysgqcyzxln02gfscmenuguuqrkgy2wdarwrt3r0ywscaglxynqcnhk8407fsz8tlc6fzzlgtmazcnmr94j2sdxu2uvhtpw6dxcju7cz4k0gpjsevae";
+          const decoded = new Invoice({ pr: invoice });
+          const hash = decoded.paymentHash;
+          const preimage = "c".repeat(64);
+          const buyer = "1".repeat(64),
+            seller = "2".repeat(64);
+          const details = {
+            productId: "listing",
+            productAddress: `30402:${seller}:item`,
+            productTitle: "Test item",
+            fulfillment: { address: "Private shipping address" },
+          };
+          await db.registerHodlEscrowOrder({
+            paymentHash: hash,
+            preimage,
+            buyerNostrPubkey: buyer,
+            sellerNostrPubkey: seller,
+            invoice,
+            amountSats: decoded.satoshi,
+            expiresAt: new Date((decoded.timestamp + 3600) * 1000),
+            details,
+          });
+          const pool = await db.getInitializedDbPool();
+          const raw = (
+            await pool.query(
+              "SELECT preimage, order_details FROM hodl_escrow_orders WHERE payment_hash=$1",
+              [hash]
+            )
+          ).rows[0];
+          expect(raw.preimage).toMatch(/^v1:/);
+          expect(raw.preimage).not.toContain(preimage);
+          expect(raw.order_details).not.toContain("Private shipping address");
+          expect(await db.getHodlEscrowSettlementSecret(hash)).toBe(preimage);
+          const { listHodlOrders } = await import("../hodl-order-store");
+          expect((await listHodlOrders(buyer))[0]).toMatchObject({
+            details,
+            invoice,
+            amountSats: 42,
+            createdAt: decoded.timestamp,
+            expiresAt: decoded.timestamp + 3600,
+          });
+          expect((await listHodlOrders(seller))[0]?.details).toEqual(details);
+          expect(await listHodlOrders("3".repeat(64))).toEqual([]);
+          await db.updateHodlEscrowOrderStatusIfAdvancing(hash, "settled");
+          const { withHodlPayout, listOwedHodlPayouts } =
+            await import("../hodl-payout-store");
+          expect(await listOwedHodlPayouts()).toContain(hash);
+          await withHodlPayout(hash, async (row) => {
+            expect(row?.orderStatus).toBe("settled");
+            const competing = jest.fn();
+            expect(await withHodlPayout(hash, competing)).toBeNull();
+            expect(competing).not.toHaveBeenCalled();
+            await row!.saveInvoice("immutable-invoice");
+            // A different connection sees this write before the worker sends money.
+            expect(
+              (
+                await pool.query(
+                  "SELECT payout_invoice FROM hodl_escrow_payouts WHERE payment_hash=$1",
+                  [hash]
+                )
+              ).rows[0]?.payout_invoice
+            ).toBe("immutable-invoice");
+          });
+          await expect(
+            withHodlPayout(hash, async (row) => {
+              expect(row!.invoice).toBe("immutable-invoice");
+              await row!.saveInvoice("replacement");
+            })
+          ).rejects.toThrow("already recorded");
+          await withHodlPayout(hash, async (row) => {
+            await row!.finish("paid", null);
+            await row!.finish("failed", "late stale failure");
+          });
+          expect(
+            (
+              await pool.query(
+                "SELECT status FROM hodl_escrow_payouts WHERE payment_hash=$1",
+                [hash]
+              )
+            ).rows[0]?.status
+          ).toBe("paid");
+          expect((await listHodlOrders(seller))[0]).toMatchObject({
+            payoutStatus: "paid",
+            payoutConfirmedAt: expect.any(Number),
+          });
+          expect(
+            (await listHodlOrders(buyer))[0]?.payoutConfirmedAt
+          ).toBeUndefined();
+          expect(await listOwedHodlPayouts()).not.toContain(hash);
+        });
+      } finally {
+        restoreEnv("ARBITER_NOSTR_PUBKEY", previous);
+      }
+    }
+  );
+
+  maybeItTc(
+    "HODL: lease expiration allows worker takeover and blocks stale worker writes and cleanup",
+    async () => {
+      const previous = process.env.ARBITER_NOSTR_PUBKEY;
+      process.env.ARBITER_NOSTR_PUBKEY = "a".repeat(64);
+      try {
+        await withPostgresDbService(async (db) => {
+          const pool = await db.getInitializedDbPool();
+          const { withHodlPayout, listOwedHodlPayouts } =
+            await import("../hodl-payout-store");
+          type PayoutRecord = import("../hodl-payout-store").PayoutRecord;
+
+          const registerSettled = async (paymentHash: string) => {
+            await db.registerHodlEscrowOrder({
+              paymentHash,
+              preimage: "c".repeat(64),
+              buyerNostrPubkey: "1".repeat(64),
+              sellerNostrPubkey: "2".repeat(64),
+              invoice: "lnbcrt420n1test",
+              amountSats: 42,
+              expiresAt: new Date(Date.now() + 3_600_000),
+            });
+            await db.updateHodlEscrowOrderStatusIfAdvancing(
+              paymentHash,
+              "settled"
+            );
+          };
+
+          const startPausedWorker = async <R>(
+            paymentHash: string,
+            onResume: (row: PayoutRecord) => Promise<R>
+          ) => {
+            let row!: PayoutRecord;
+            let markEntered!: () => void;
+            let release!: () => void;
+            const entered = new Promise<void>((resolve) => {
+              markEntered = resolve;
+            });
+            const gate = new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            const done = withHodlPayout(paymentHash, async (claimed) => {
+              row = claimed!;
+              markEntered();
+              await gate;
+              return onResume(row);
+            });
+            await entered;
+            return { row, release, done };
+          };
+
+          // Case 1: lease expires -> Worker B claims -> stale Worker A cannot write or clear B's lease.
+          const hash1 = "d".repeat(64);
+          await registerSettled(hash1);
+          const a1 = await startPausedWorker(hash1, async () => undefined);
+          let b1:
+            Awaited<ReturnType<typeof startPausedWorker<string>>> | undefined;
+          try {
+            expect(await withHodlPayout(hash1, async () => "busy")).toBeNull();
+
+            await pool.query(
+              "UPDATE hodl_escrow_payouts SET claimed_at = clock_timestamp() - INTERVAL '181 seconds', updated_at = clock_timestamp() - INTERVAL '31 seconds' WHERE payment_hash = $1",
+              [hash1]
+            );
+            expect(await listOwedHodlPayouts()).toContain(hash1);
+
+            b1 = await startPausedWorker(hash1, async (row) => {
+              await row.saveInvoice("winner-invoice-1");
+              await row.recordAttempt();
+              await row.finish("paid", null);
+              return "paid";
+            });
+
+            const tokenB1 = (
+              await pool.query(
+                "SELECT claimed_at::text AS token FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash1]
+              )
+            ).rows[0]?.token;
+            expect(tokenB1).toBeTruthy();
+
+            await expect(a1.row.saveInvoice("stale-invoice")).rejects.toThrow(
+              "already recorded"
+            );
+            await expect(a1.row.recordAttempt()).rejects.toThrow("lease lost");
+
+            a1.release();
+            await a1.done;
+
+            const afterA1Exit = (
+              await pool.query(
+                "SELECT status, payout_invoice, attempt_count, claimed_at::text AS token FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash1]
+              )
+            ).rows[0];
+            expect(afterA1Exit).toMatchObject({
+              status: "pending",
+              payout_invoice: null,
+              attempt_count: 0,
+              token: tokenB1,
+            });
+
+            b1.release();
+            expect(await b1.done).toBe("paid");
+
+            const afterB1 = (
+              await pool.query(
+                "SELECT status, payout_invoice, attempt_count, claimed_at FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash1]
+              )
+            ).rows[0];
+            expect(afterB1).toMatchObject({
+              status: "paid",
+              payout_invoice: "winner-invoice-1",
+              attempt_count: 1,
+              claimed_at: null,
+            });
+          } finally {
+            a1.release();
+            b1?.release();
+            await Promise.allSettled([a1.done, b1?.done].filter(Boolean));
+          }
+
+          // Case 2: stale Worker A calls finish() after Worker B took over -> rejects without updating status or clearing B's lease.
+          const hash2 = "e".repeat(64);
+          await registerSettled(hash2);
+          const a2 = await startPausedWorker(hash2, async () => undefined);
+          let b2:
+            Awaited<ReturnType<typeof startPausedWorker<string>>> | undefined;
+          try {
+            await pool.query(
+              "UPDATE hodl_escrow_payouts SET claimed_at = clock_timestamp() - INTERVAL '181 seconds' WHERE payment_hash = $1",
+              [hash2]
+            );
+
+            b2 = await startPausedWorker(hash2, async (row) => {
+              await row.finish("paid", null);
+              return "paid";
+            });
+
+            const tokenB2 = (
+              await pool.query(
+                "SELECT claimed_at::text AS token FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash2]
+              )
+            ).rows[0]?.token;
+            expect(tokenB2).toBeTruthy();
+
+            await expect(a2.row.finish("paid", null)).rejects.toThrow(
+              "lease lost"
+            );
+
+            const duringB2 = (
+              await pool.query(
+                "SELECT status, claimed_at::text AS token FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash2]
+              )
+            ).rows[0];
+            expect(duringB2).toEqual({ status: "pending", token: tokenB2 });
+
+            a2.release();
+            await a2.done;
+            b2.release();
+            expect(await b2.done).toBe("paid");
+
+            const finalRow2 = (
+              await pool.query(
+                "SELECT status, claimed_at FROM hodl_escrow_payouts WHERE payment_hash = $1",
+                [hash2]
+              )
+            ).rows[0];
+            expect(finalRow2).toEqual({ status: "paid", claimed_at: null });
+          } finally {
+            a2.release();
+            b2?.release();
+            await Promise.allSettled([a2.done, b2?.done].filter(Boolean));
+          }
+        });
+      } finally {
+        restoreEnv("ARBITER_NOSTR_PUBKEY", previous);
+      }
+    }
+  );
 
   maybeItTc("testcontainers: initialize + failed publish flow", async () => {
     await withPostgresTestContainer(async (databaseUrl) => {
@@ -1202,10 +1535,103 @@ describe("db-service helpers", () => {
       });
     });
 
+    test.each([
+      [
+        "a direct Neon host",
+        "postgres://test@ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "a direct Neon host without credentials",
+        "postgres://ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "a direct Neon host with a port, password and query",
+        "postgresql://u:secret@ep-test-1234.us-east-2.aws.neon.tech:5432/testdb?sslmode=require",
+        "postgresql://u:secret@ep-test-1234-pooler.us-east-2.aws.neon.tech:5432/testdb?sslmode=require",
+      ],
+      [
+        "a direct Neon host with an unencoded @ in the password",
+        "postgres://u:p@ss@ep-test-1234.us-east-2.aws.neon.tech/testdb",
+        "postgres://u:p@ss@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "an already pooled Neon host",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+        "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb",
+      ],
+      [
+        "an AWS RDS host in us-east-2",
+        "postgres://test@db.abc123.us-east-2.rds.amazonaws.com:5432/testdb",
+        "postgres://test@db.abc123.us-east-2.rds.amazonaws.com:5432/testdb",
+      ],
+      [
+        "a local host with a Neon host in a query value",
+        "postgres://u@localhost/db?application_name=worker@ep-demo.us-east-2.aws.neon.tech",
+        "postgres://u@localhost/db?application_name=worker@ep-demo.us-east-2.aws.neon.tech",
+      ],
+      [
+        "a local host with a Neon host in the path",
+        "postgres://u@localhost/ep-demo.us-east-2.aws.neon.tech",
+        "postgres://u@localhost/ep-demo.us-east-2.aws.neon.tech",
+      ],
+      [
+        "a local host with a Neon host as the password",
+        "postgres://u:ep-demo.us-east-2.aws.neon.tech@localhost/db",
+        "postgres://u:ep-demo.us-east-2.aws.neon.tech@localhost/db",
+      ],
+      [
+        "a Neon host in another region",
+        "postgres://u@ep-demo.eu-west-2.aws.neon.tech/db",
+        "postgres://u@ep-demo.eu-west-2.aws.neon.tech/db",
+      ],
+      [
+        "a host that only ends in the Neon domain",
+        "postgres://u@ep-demo.us-east-2.aws.neon.tech.example.com/db",
+        "postgres://u@ep-demo.us-east-2.aws.neon.tech.example.com/db",
+      ],
+    ])(
+      "getDbPool uses the right host for %s",
+      async (_, databaseUrl, expected) => {
+        await jest.isolateModulesAsync(async () => {
+          const prev = process.env.DATABASE_URL;
+          process.env.DATABASE_URL = databaseUrl;
+          const connectionStrings: string[] = [];
+
+          try {
+            jest.doMock("pg", () => ({
+              Pool: class {
+                on = jest.fn();
+                end = jest.fn(async () => undefined);
+                connect = jest.fn(async () => ({
+                  query: jest.fn(async () => ({ rows: [], rowCount: 1 })),
+                  release: jest.fn(),
+                }));
+                constructor(options: FakePoolOptions) {
+                  connectionStrings.push(options.connectionString);
+                }
+              },
+            }));
+
+            const mod = await import("../db-service");
+            mod.getDbPool();
+
+            expect(connectionStrings).toEqual([expected]);
+
+            await mod.closeDbPool();
+          } finally {
+            process.env.DATABASE_URL = prev;
+          }
+        });
+      }
+    );
+
     test("getDbPool registers and logs idle pool errors", async () => {
       await jest.isolateModulesAsync(async () => {
         const prev = process.env.DATABASE_URL;
-        process.env.DATABASE_URL = "postgres://test@db.us-east-2/testdb";
+        process.env.DATABASE_URL =
+          "postgres://test@ep-test-1234.us-east-2.aws.neon.tech/testdb";
         const errorSpy = jest
           .spyOn(console, "error")
           .mockImplementation(() => undefined);
@@ -1230,7 +1656,7 @@ describe("db-service helpers", () => {
             Pool: class {
               constructor(options: FakePoolOptions) {
                 expect(options.connectionString).toBe(
-                  "postgres://test@db-pooler.us-east-2/testdb"
+                  "postgres://test@ep-test-1234-pooler.us-east-2.aws.neon.tech/testdb"
                 );
                 return pool;
               }
@@ -2035,6 +2461,121 @@ describe("db-service helpers", () => {
       }
     });
 
+    test("getVerifiedReviewers sends the listing as parameters and maps the rows", async () => {
+      const merchant = "a".repeat(64);
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({
+          rows: [{ pubkey: "b".repeat(64) }, { pubkey: "c".repeat(64) }],
+        })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.getVerifiedReviewers(merchant, "mug:blue")
+        ).resolves.toEqual(["b".repeat(64), "c".repeat(64)]);
+      });
+
+      const [sql, params] = client.query.mock.calls[0];
+      // Everything user-controlled is a parameter, never part of the SQL.
+      expect(String(sql)).not.toContain("mug:blue");
+      expect(String(sql)).not.toContain(merchant);
+      expect(String(sql)).toContain("FROM review_events");
+      expect(String(sql)).toContain("JOIN order_participants");
+      expect(params).toEqual([
+        merchant,
+        `30402:${merchant}:mug:blue`,
+        JSON.stringify([["d", `a:30402:${merchant}:mug:blue`]]),
+      ]);
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("fetchReviewRepliesFromDb sends the listing as parameters and maps the rows", async () => {
+      const merchant = "a".repeat(64);
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({
+          rows: [
+            {
+              id: "reply-1",
+              pubkey: merchant,
+              created_at: "1700000000",
+              kind: "1111",
+              tags: [["K", "31555"]],
+              content: "Thanks!",
+              sig: "sig",
+            },
+          ],
+        })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.fetchReviewRepliesFromDb(merchant, "mug:blue")
+        ).resolves.toEqual([
+          {
+            id: "reply-1",
+            pubkey: merchant,
+            created_at: 1700000000,
+            kind: 1111,
+            tags: [["K", "31555"]],
+            content: "Thanks!",
+            sig: "sig",
+          },
+        ]);
+      });
+
+      const [sql, params] = client.query.mock.calls[0];
+      // Everything user-controlled is a parameter, never part of the SQL.
+      expect(String(sql)).not.toContain("mug:blue");
+      expect(String(sql)).not.toContain(merchant);
+      expect(String(sql)).toContain("FROM community_events c");
+      expect(String(sql)).toContain("c.kind = 1111");
+      expect(String(sql)).toContain("c.pubkey = $1");
+      expect(String(sql)).toContain("FROM review_events r");
+      expect(String(sql)).toContain("LIMIT 500");
+      expect(params).toEqual([
+        merchant,
+        `a:30402:${merchant}:mug:blue`,
+        JSON.stringify([["d", `a:30402:${merchant}:mug:blue`]]),
+      ]);
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("fetchReviewRepliesFromDb rethrows query errors and releases client", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => {
+          throw new Error("review replies failed");
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.fetchReviewRepliesFromDb("a".repeat(64), "listing")
+        ).rejects.toThrow("review replies failed");
+      });
+
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("getVerifiedReviewers rethrows query errors and releases client", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => {
+          throw new Error("verified reviewers failed");
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.getVerifiedReviewers("a".repeat(64), "listing")
+        ).rejects.toThrow("verified reviewers failed");
+      });
+
+      expect(client.release).toHaveBeenCalled();
+    });
+
     test("updateOrderStatus logs query errors and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
@@ -2061,6 +2602,60 @@ describe("db-service helpers", () => {
       } finally {
         errorSpy.mockRestore();
       }
+    });
+
+    test("getHighestOrderStatus returns the furthest status on any message of the order", async () => {
+      // The buyer canceled on their message; the seller's newer message still
+      // says confirmed because each side's write only reaches its own rows.
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({
+          rows: [{ order_status: "confirmed" }, { order_status: "canceled" }],
+          rowCount: 2,
+        })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(mod.getHighestOrderStatus("order-1")).resolves.toBe(
+          "canceled"
+        );
+      });
+
+      expect(client.query).toHaveBeenCalledWith(
+        expect.not.stringContaining("DISTINCT ON"),
+        ["order-1"]
+      );
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("getHighestOrderStatus returns undefined for an order with no status", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => ({ rows: [], rowCount: 0 })),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.getHighestOrderStatus("order-1")
+        ).resolves.toBeUndefined();
+      });
+    });
+
+    test("getHighestOrderStatus rethrows query errors and releases client", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async () => {
+          throw new Error("highest order status failed");
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(mod.getHighestOrderStatus("order-1")).rejects.toThrow(
+          "highest order status failed"
+        );
+      });
+
+      expect(client.release).toHaveBeenCalled();
     });
 
     test("getOrderStatuses returns empty object on query error and releases client", async () => {
@@ -2248,6 +2843,85 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
+    test("discount codes are stored, matched and deleted in upper case", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          if (text.includes("SELECT discount_percentage, expiration")) {
+            return {
+              rows: [{ discount_percentage: "20", expiration: null }],
+              rowCount: 1,
+            };
+          }
+          return { rows: [], rowCount: 1 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await mod.addDiscountCode("summer20", "merchant-1", 20);
+        await expect(
+          mod.validateDiscountCode("Summer20", "merchant-1")
+        ).resolves.toEqual({ valid: true, discount_percentage: 20 });
+        await mod.deleteDiscountCode("summer20", "merchant-1");
+      });
+
+      const calls = client.query.mock.calls.map(
+        ([q, params]: [QueryInput, unknown[] | undefined]) => ({
+          text: typeof q === "string" ? q : q.text || "",
+          code: (typeof q === "object" && "values" in q
+            ? (q as { values: unknown[] }).values
+            : params)?.[0],
+        })
+      );
+      const codeQueries = calls.filter((c) =>
+        c.text.includes("discount_codes")
+      );
+      expect(codeQueries.map((c) => c.code)).toEqual([
+        "SUMMER20",
+        "SUMMER20",
+        "SUMMER20",
+        "SUMMER20",
+      ]);
+      // Codes saved in lower case before normalization still match, and
+      // adding a code replaces an older spelling inside one transaction.
+      expect(calls.map((c) => c.text.split(/\s+/)[0])).toEqual([
+        "BEGIN",
+        "DELETE",
+        "INSERT",
+        "COMMIT",
+        "SELECT",
+        "DELETE",
+      ]);
+      expect(codeQueries[0]!.text).toContain(
+        "UPPER(code) = $1 AND pubkey = $2 AND code <> $1"
+      );
+      expect(codeQueries[2]!.text).toContain("WHERE UPPER(code) = $1");
+      expect(codeQueries[3]!.text).toContain("WHERE UPPER(code) = $1");
+    });
+
+    test("addDiscountCode rolls back when the insert fails", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          if (text.includes("INSERT INTO discount_codes")) {
+            throw new Error("insert failed");
+          }
+          return { rows: [], rowCount: 0 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.addDiscountCode("summer20", "merchant-1", 20)
+        ).rejects.toThrow("insert failed");
+      });
+
+      expect(client.query).toHaveBeenLastCalledWith("ROLLBACK");
+      expect(client.release).toHaveBeenCalled();
+    });
+
     test("validateDiscountCode returns invalid for expired discount code", async () => {
       const client: MockDbClient = {
         query: jest.fn(async () => ({
@@ -2304,6 +2978,29 @@ describe("db-service helpers", () => {
       });
 
       expect(client.release).toHaveBeenCalled();
+    });
+
+    test("validateDiscountCode ignores spaces around a pasted code", async () => {
+      const client: MockDbClient = {
+        query: jest.fn(async (_q: QueryInput, params?: unknown[]) =>
+          params?.[0] === "SAVE12"
+            ? {
+                rows: [{ discount_percentage: "12.5", expiration: null }],
+                rowCount: 1,
+              }
+            : { rows: [], rowCount: 0 }
+        ),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.validateDiscountCode(" SAVE12 ", "merchant-1")
+        ).resolves.toEqual({
+          valid: true,
+          discount_percentage: 12.5,
+        });
+      });
     });
 
     test("fetchCachedEvents returns empty array on query error and releases client", async () => {
@@ -2446,7 +3143,9 @@ describe("db-service helpers", () => {
       }
     });
 
-    test("fetchAllProductsFromDb returns empty array on query error and releases client", async () => {
+    // An empty page tells the browser the catalogue has ended, so an error
+    // must not look like one.
+    test("fetchAllProductsFromDb rejects on query error and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
         .mockImplementation(() => undefined);
@@ -2463,14 +3162,12 @@ describe("db-service helpers", () => {
         };
 
         await withMockedDbService(client, async (mod) => {
-          await expect(mod.fetchAllProductsFromDb()).resolves.toEqual([]);
+          await expect(mod.fetchAllProductsFromDb()).rejects.toThrow(
+            "fetch products failed"
+          );
         });
 
         expect(client.release).toHaveBeenCalled();
-        expect(errorSpy).toHaveBeenCalledWith(
-          "Failed to fetch products from database:",
-          expect.any(Error)
-        );
       } finally {
         errorSpy.mockRestore();
       }
@@ -3121,6 +3818,69 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
+    // pg returns BIGINT columns as strings; Nostr events need a number, or
+    // verifyEvent and time comparisons fail for whoever reads them.
+    test.each<[string, (db: DbServiceModule) => Promise<unknown>]>([
+      ["fetchAllProductsFromDb", (db) => db.fetchAllProductsFromDb()],
+      ["fetchProductByIdFromDb", (db) => db.fetchProductByIdFromDb("event-1")],
+      [
+        "fetchProductByDTagAndPubkey",
+        (db) => db.fetchProductByDTagAndPubkey("listing-1", "seller-1"),
+      ],
+      [
+        "fetchProductByListingSlug",
+        (db) => db.fetchProductByListingSlug("listing-1"),
+      ],
+      ["fetchAllProfilesFromDb", (db) => db.fetchAllProfilesFromDb()],
+      [
+        "fetchShopProfileByPubkeyFromDb",
+        (db) => db.fetchShopProfileByPubkeyFromDb("seller-1"),
+      ],
+      [
+        "fetchAllWalletEventsFromDb",
+        (db) => db.fetchAllWalletEventsFromDb("seller-1"),
+      ],
+      [
+        "fetchRelevantReportsFromDb",
+        (db) => db.fetchRelevantReportsFromDb(["event-1"], []),
+      ],
+      [
+        "fetchCommunityByPubkeyAndIdentifier",
+        (db) => db.fetchCommunityByPubkeyAndIdentifier("seller-1", "c-1"),
+      ],
+    ])("%s returns created_at as a number", async (_, read) => {
+      const row = {
+        id: "event-1",
+        pubkey: "seller-1",
+        created_at: "1796880619",
+        kind: 30402,
+        tags: [
+          ["d", "listing-1"],
+          ["title", "listing-1"],
+        ],
+        content: "",
+        sig: "sig",
+      };
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          return /^\s*SELECT/i.test(text) && text.includes("created_at")
+            ? { rows: [row], rowCount: 1 }
+            : { rows: [], rowCount: 0 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (db) => {
+        const result = await read(db);
+        const events = (Array.isArray(result) ? result : [result]) as {
+          created_at: unknown;
+        }[];
+        expect(events.length).toBeGreaterThan(0);
+        for (const event of events) expect(event.created_at).toBe(1796880619);
+      });
+    });
+
     test("fetchAllProductsFromDb maps rows from the latest-product query", async () => {
       const client: MockDbClient = {
         query: jest.fn(async (q: QueryInput) => {
@@ -3131,7 +3891,8 @@ describe("db-service helpers", () => {
                 {
                   id: "product-1",
                   pubkey: "seller-1",
-                  created_at: 20,
+                  // pg returns BIGINT columns as strings.
+                  created_at: "20",
                   kind: 30402,
                   tags: [["d", "listing-1"]],
                   content: "product content",
@@ -3163,7 +3924,7 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
-    test("fetchAllMessagesFromDb maps rows with read status", async () => {
+    test("fetchAllMessagesFromDb maps PostgreSQL timestamps and read status", async () => {
       const client: MockDbClient = {
         query: jest.fn(async (q: QueryInput) => {
           const text = typeof q === "string" ? q : q.text || "";
@@ -3173,7 +3934,7 @@ describe("db-service helpers", () => {
                 {
                   id: "message-1",
                   pubkey: "sender-1",
-                  created_at: 20,
+                  created_at: "20",
                   kind: 1059,
                   tags: [["p", "recipient-1"]],
                   content: "message content",
@@ -3264,6 +4025,53 @@ describe("db-service helpers", () => {
             query.params?.[0] === "shipped"
         )
       ).toBe(true);
+      expect(client.release).toHaveBeenCalled();
+    });
+
+    test("updateOrderStatus with messageId links message to order and updates status", async () => {
+      const queries: { text: string; params?: any[] }[] = [];
+      const client: MockDbClient = {
+        query: jest.fn(async (q: QueryInput, params?: any[]) => {
+          const text = typeof q === "string" ? q : q.text || "";
+          queries.push({ text, params });
+          return { rows: [], rowCount: 1 };
+        }),
+        release: jest.fn(),
+      };
+
+      await withMockedDbService(client, async (mod) => {
+        await expect(
+          mod.updateOrderStatus("order-1", "shipped", "seller-1", "message-1")
+        ).resolves.toBeUndefined();
+      });
+
+      const messageUpdateQuery = queries.find(
+        (q) =>
+          q.text.includes("SET order_status = $1,") &&
+          q.text.includes("order_id = $3")
+      );
+      expect(messageUpdateQuery).toBeDefined();
+      expect(messageUpdateQuery?.params).toEqual([
+        "shipped",
+        "message-1",
+        "order-1",
+        "seller-1",
+      ]);
+      expect(
+        messageUpdateQuery?.text.includes("(order_id IS NULL OR order_id = $3)")
+      ).toBe(true);
+
+      const orderUpdateQuery = queries.find(
+        (q) =>
+          q.text.includes("UPDATE message_events") &&
+          q.text.includes("WHERE order_id = $2")
+      );
+      expect(orderUpdateQuery).toBeDefined();
+      expect(orderUpdateQuery?.params).toEqual([
+        "shipped",
+        "order-1",
+        "seller-1",
+      ]);
       expect(client.release).toHaveBeenCalled();
     });
 
@@ -3789,6 +4597,436 @@ describe("db-service helpers", () => {
     );
 
     maybeItTc(
+      "verifies a reviewer only with a registered order the seller shipped",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, [
+            "order_participants",
+            "mcp_orders",
+            "message_events",
+            "review_events",
+          ]);
+
+          const merchant = "m".repeat(64);
+          const otherSeller = "x".repeat(64);
+          const listing = "mug:blue";
+          const address = `30402:${merchant}:${listing}`;
+          let sequence = 0;
+          const nextId = () => `id-${++sequence}`;
+
+          const review = async (pubkey: string, productAddress = address) => {
+            await db.cacheEvent(
+              reviewEvent({
+                id: nextId(),
+                pubkey,
+                created_at: 1000 + sequence,
+                tags: [
+                  ["d", `a:${productAddress}`],
+                  ["rating", "1", "thumb"],
+                ],
+              })
+            );
+          };
+          const register = async (
+            buyer: string,
+            productAddress = address,
+            seller = merchant
+          ) => {
+            const orderId = nextId();
+            await expect(
+              db.registerOrderParticipants({
+                orderId,
+                buyerPubkey: buyer,
+                sellerPubkey: seller,
+                productAddress,
+              })
+            ).resolves.toBe("created");
+            return orderId;
+          };
+          // A cached gift wrap addressed to `recipient` (random signer key).
+          const giftWrap = async (recipient: string) => {
+            const id = nextId();
+            const client = await db.getDbPool().connect();
+            try {
+              await client.query(
+                `INSERT INTO message_events (id, pubkey, created_at, kind, tags, content, sig)
+                 VALUES ($1, $2, $3, 1059, $4::jsonb, '', 'sig')`,
+                [
+                  id,
+                  `random-${id}`,
+                  sequence,
+                  JSON.stringify([["p", recipient, "wss://relay.example"]]),
+                ]
+              );
+            } finally {
+              client.release();
+            }
+            return id;
+          };
+          // Status written the way update-order-status writes it.
+          const setStatus = async (
+            orderId: string,
+            status: string,
+            actor: string
+          ) => {
+            await db.updateOrderStatus(
+              orderId,
+              status,
+              actor,
+              await giftWrap(actor)
+            );
+          };
+          const mcpOrder = async (
+            buyer: string,
+            status: string,
+            mcpBuyer = buyer
+          ) => {
+            const orderId = `mcp_${++sequence}_ab`;
+            await db.registerOrderParticipants({
+              orderId,
+              buyerPubkey: buyer,
+              sellerPubkey: merchant,
+              productAddress: address,
+            });
+            const client = await db.getDbPool().connect();
+            try {
+              await client.query(
+                `INSERT INTO mcp_orders (order_id, buyer_pubkey, seller_pubkey, product_id, amount_total, order_status)
+                 VALUES ($1, $2, $3, 'product', 10, $4)`,
+                [orderId, mcpBuyer, merchant, status]
+              );
+            } finally {
+              client.release();
+            }
+          };
+          const buyer = (name: string) => name.padEnd(64, "0");
+
+          // Verified.
+          const shipped = buyer("a1");
+          await review(shipped);
+          await setStatus(await register(shipped), "shipped", merchant);
+
+          const completed = buyer("a2");
+          await review(completed);
+          await setStatus(await register(completed), "completed", merchant);
+
+          const mcpShipped = buyer("a3");
+          await review(mcpShipped);
+          await mcpOrder(mcpShipped, "shipped");
+
+          const mcpDelivered = buyer("a4");
+          await review(mcpDelivered);
+          await mcpOrder(mcpDelivered, "delivered");
+
+          const canceledAndShipped = buyer("a5");
+          await review(canceledAndShipped);
+          const canceledOrder = await register(canceledAndShipped);
+          await setStatus(canceledOrder, "shipped", merchant);
+          await setStatus(canceledOrder, "canceled", canceledAndShipped);
+          await setStatus(
+            await register(canceledAndShipped),
+            "shipped",
+            merchant
+          );
+
+          // Not verified.
+          const rowOnly = buyer("b1");
+          await review(rowOnly);
+          await register(rowOnly);
+
+          const confirmed = buyer("b2");
+          await review(confirmed);
+          await setStatus(await register(confirmed), "confirmed", merchant);
+
+          const revoked = buyer("b3");
+          await review(revoked);
+          const revokedOrder = await register(revoked);
+          await setStatus(revokedOrder, "shipped", merchant);
+          await setStatus(revokedOrder, "pending", merchant);
+
+          const buyerSetShipped = buyer("b4");
+          await review(buyerSetShipped);
+          await setStatus(
+            await register(buyerSetShipped),
+            "shipped",
+            buyerSetShipped
+          );
+
+          const otherSellerShipped = buyer("b5");
+          await review(otherSellerShipped);
+          await setStatus(
+            await register(otherSellerShipped),
+            "shipped",
+            otherSeller
+          );
+
+          const canceled = buyer("b6");
+          await review(canceled);
+          const onlyCanceled = await register(canceled);
+          await setStatus(onlyCanceled, "shipped", merchant);
+          await setStatus(onlyCanceled, "canceled", canceled);
+
+          const otherProduct = buyer("b7");
+          await review(otherProduct);
+          await setStatus(
+            await register(otherProduct, `30402:${merchant}:other`),
+            "shipped",
+            merchant
+          );
+
+          const notTheBuyer = buyer("b8");
+          await review(notTheBuyer);
+          await setStatus(await register(buyer("c1")), "shipped", merchant);
+
+          const noReview = buyer("b9");
+          await review(noReview, `30402:${merchant}:other`);
+          await setStatus(await register(noReview), "shipped", merchant);
+
+          await review(merchant);
+          await setStatus(await register(merchant), "shipped", merchant);
+
+          const mcpPending = buyer("ba");
+          await review(mcpPending);
+          await mcpOrder(mcpPending, "confirmed");
+
+          const mcpMismatch = buyer("bb");
+          await review(mcpMismatch);
+          await mcpOrder(mcpMismatch, "shipped", buyer("c2"));
+
+          await expect(
+            db.getVerifiedReviewers(merchant, listing)
+          ).resolves.toEqual([
+            shipped,
+            completed,
+            mcpShipped,
+            mcpDelivered,
+            canceledAndShipped,
+          ]);
+          await expect(
+            db.getVerifiedReviewers(merchant, "unknown")
+          ).resolves.toEqual([]);
+        });
+      }
+    );
+
+    maybeItTc(
+      "returns only the seller's replies to cached reviews of the listing",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["community_events", "review_events"]);
+
+          const merchant = "m".repeat(64);
+          const otherSeller = "x".repeat(64);
+          const listing = "mug:blue";
+          const alice = "a".repeat(64);
+          const bob = "b".repeat(64);
+          const carol = "c".repeat(64);
+          const reviewD = (seller: string, d: string) =>
+            `a:30402:${seller}:${d}`;
+          const reviewAddress = (
+            reviewer: string,
+            seller = merchant,
+            d = listing
+          ) => `31555:${reviewer}:${reviewD(seller, d)}`;
+
+          await db.cacheEvent(
+            reviewEvent({
+              id: "review-alice",
+              pubkey: alice,
+              tags: [
+                ["d", reviewD(merchant, listing)],
+                ["rating", "1", "thumb"],
+              ],
+            })
+          );
+          await db.cacheEvent(
+            reviewEvent({
+              id: "review-bob-other",
+              pubkey: bob,
+              tags: [
+                ["d", reviewD(merchant, "other")],
+                ["rating", "1", "thumb"],
+              ],
+            })
+          );
+
+          const comment = (
+            id: string,
+            pubkey: string,
+            address: string,
+            rootKind = "31555",
+            created_at = 100
+          ): NostrEvent => ({
+            id,
+            pubkey,
+            created_at,
+            kind: 1111,
+            tags: [
+              ["A", address],
+              ["K", rootKind],
+              ["a", address],
+              ["k", rootKind],
+            ],
+            content: id,
+            sig: "sig",
+          });
+
+          for (const event of [
+            comment("valid-old", merchant, reviewAddress(alice), "31555", 100),
+            comment("valid-new", merchant, reviewAddress(alice), "31555", 200),
+            // By the reviewer, not the seller.
+            comment("by-reviewer", alice, reviewAddress(alice)),
+            // Another seller's listing with the same d.
+            comment(
+              "other-seller",
+              otherSeller,
+              reviewAddress(alice, otherSeller)
+            ),
+            // A review of another listing.
+            comment(
+              "other-listing",
+              merchant,
+              reviewAddress(bob, merchant, "other")
+            ),
+            // A reviewer with no cached review of this listing.
+            comment("no-review", merchant, reviewAddress(carol)),
+            // Not a comment on a review.
+            comment("not-k-31555", merchant, reviewAddress(alice), "30402"),
+          ]) {
+            await db.cacheEvent(event);
+          }
+
+          const replies = await db.fetchReviewRepliesFromDb(merchant, listing);
+          expect(replies.map((reply) => reply.id)).toEqual([
+            "valid-new",
+            "valid-old",
+          ]);
+          expect(replies[0]).toMatchObject({
+            pubkey: merchant,
+            kind: 1111,
+            created_at: 200,
+          });
+          await expect(
+            db.fetchReviewRepliesFromDb(merchant, "unknown")
+          ).resolves.toEqual([]);
+        });
+      }
+    );
+
+    maybeItTc(
+      "refuses to register an order id that already has order messages",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["order_participants", "message_events"]);
+
+          const registration = {
+            orderId: "9a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            buyerPubkey: "1".repeat(64),
+            sellerPubkey: "2".repeat(64),
+            productAddress: `30402:${"2".repeat(64)}:listing-1`,
+          };
+          const client = await db.getDbPool().connect();
+          try {
+            // An order placed before order_participants existed: the seller
+            // marked it shipped, so its message rows carry the order id.
+            await client.query(
+              `INSERT INTO message_events (id, pubkey, created_at, kind, tags, content, sig, order_id, order_status)
+               VALUES ('old-wrap', 'random', 1, 1059, $1::jsonb, '', 'sig', $2, 'shipped')`,
+              [
+                JSON.stringify([["p", registration.sellerPubkey]]),
+                "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+              ]
+            );
+
+            await expect(
+              db.registerOrderParticipants({
+                ...registration,
+                orderId: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+              })
+            ).resolves.toBe("conflict");
+            const stored = await client.query(
+              `SELECT count(*) FROM order_participants WHERE order_id = $1`,
+              ["5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"]
+            );
+            expect(stored.rows[0].count).toBe("0");
+
+            // A fresh checkout id registers, and a retry after the order got
+            // status rows is still "existing".
+            await expect(
+              db.registerOrderParticipants(registration)
+            ).resolves.toBe("created");
+            await client.query(
+              `INSERT INTO message_events (id, pubkey, created_at, kind, tags, content, sig, order_id, order_status)
+               VALUES ('new-wrap', 'random', 2, 1059, '[]'::jsonb, '', 'sig', $1, 'shipped')`,
+              [registration.orderId]
+            );
+            await expect(
+              db.registerOrderParticipants(registration)
+            ).resolves.toBe("existing");
+          } finally {
+            client.release();
+          }
+        });
+      }
+    );
+
+    maybeItTc(
+      "creates the message_events status indexes on fresh and migrated databases",
+      async () => {
+        const indexNames = async (db: DbServiceModule) => {
+          const result = await db.getDbPool().query<{ indexname: string }>(
+            `SELECT indexname FROM pg_indexes
+               WHERE tablename = 'message_events'
+                 AND indexname = ANY($1::text[])
+               ORDER BY indexname`,
+            [["idx_message_events_is_read", "idx_message_events_order_id"]]
+          );
+          return result.rows.map((row) => row.indexname);
+        };
+        const expected = [
+          "idx_message_events_is_read",
+          "idx_message_events_order_id",
+        ];
+
+        await withPostgresDbService(async (db) => {
+          await db.getInitializedDbPool();
+          await expect(indexNames(db)).resolves.toEqual(expected);
+        });
+
+        await withPostgresDbService(
+          async (db) => {
+            await db.getInitializedDbPool();
+            await expect(indexNames(db)).resolves.toEqual(expected);
+          },
+          {
+            // message_events as it was before is_read/order_status/order_id.
+            beforeInit: async (databaseUrl) => {
+              const { Pool } = await import("pg");
+              const legacyPool = new Pool({ connectionString: databaseUrl });
+              try {
+                await legacyPool.query(`
+                  CREATE TABLE message_events (
+                      id TEXT PRIMARY KEY,
+                      pubkey TEXT NOT NULL,
+                      created_at BIGINT NOT NULL,
+                      kind INTEGER NOT NULL,
+                      tags JSONB NOT NULL,
+                      content TEXT NOT NULL,
+                      sig TEXT NOT NULL,
+                      cached_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                      CONSTRAINT message_events_kind_check CHECK (kind = 1059)
+                  );
+                `);
+              } finally {
+                await legacyPool.end();
+              }
+            },
+          }
+        );
+      }
+    );
+
+    maybeItTc(
       "persists immutable P2PK escrow commitments and one final ruling",
       async () => {
         await withPostgresDbService(async (db) => {
@@ -3833,6 +5071,273 @@ describe("db-service helpers", () => {
             db.recordP2pkEscrowRuling(registration.orderId, "seller")
           ).resolves.toBe("conflict");
         });
+      }
+    );
+
+    /**
+     * hodl_escrow_orders.accepted_at is the input to
+     * evaluateHodlDisputeActionability's SELLER_DISPUTE_TIMEOUT_SECONDS
+     * arithmetic, so it has to survive the trip to Postgres and back as one
+     * absolute instant. It shipped as a plain TIMESTAMP first, which does not:
+     * bare wall-clock digits get resolved against the reading process's local
+     * zone, shifting every read by that zone's UTC offset.
+     *
+     * This runs the whole real path against a real server: CURRENT_TIMESTAMP
+     * write through updateHodlEscrowOrderStatusIfAdvancing, read back through
+     * getHodlEscrowOrderDisputeContext.
+     *
+     * The decisive half is the second one, which writes from a session pinned
+     * to a non-UTC zone and asserts an exact instant — that fails under a plain
+     * TIMESTAMP column in any runner zone, UTC included. The bracket check
+     * before it only bites when the runner itself is off UTC; the process zone
+     * cannot be varied from inside Jest, since its sandboxed process.env never
+     * reaches the hook that invalidates V8's timezone cache.
+     */
+    maybeItTc(
+      "round-trips hodl accepted_at as an absolute instant across session zones",
+      async () => {
+        const prevArbiter = process.env.ARBITER_NOSTR_PUBKEY;
+        const prevPublicArbiter = process.env.NEXT_PUBLIC_ARBITER_NOSTR_PUBKEY;
+
+        process.env.ARBITER_NOSTR_PUBKEY = "a".repeat(64);
+        delete process.env.NEXT_PUBLIC_ARBITER_NOSTR_PUBKEY;
+
+        try {
+          await withPostgresDbService(async (db) => {
+            await waitForTables(db, ["hodl_escrow_orders"]);
+            await waitForColumns(db, "hodl_escrow_orders", ["accepted_at"]);
+
+            // registerHodlEscrowOrder routes through getInitializedDbPool, so
+            // awaiting it is what guarantees initialization has finished — the
+            // waits above only prove the table and column exist, which says
+            // nothing about the later migration statements. Schema inspection
+            // therefore comes after this call, not before it.
+            const paymentHash = "b".repeat(64);
+            await expect(
+              db.registerHodlEscrowOrder({
+                paymentHash,
+                preimage: "c".repeat(64),
+                buyerNostrPubkey: "1".repeat(64),
+                sellerNostrPubkey: "2".repeat(64),
+                invoice: "lnbc420n1pjexample",
+                amountSats: 42,
+                expiresAt: new Date(Date.now() + 3_600_000),
+              })
+            ).resolves.toBe("created");
+
+            const pool = db.getDbPool();
+            const typeClient = await pool.connect();
+            try {
+              const declared = await typeClient.query<{ data_type: string }>(
+                `SELECT data_type
+                 FROM information_schema.columns
+                 WHERE table_schema = 'public'
+                   AND table_name = 'hodl_escrow_orders'
+                   AND column_name = 'accepted_at'`
+              );
+              expect(declared.rows[0]?.data_type).toBe(
+                "timestamp with time zone"
+              );
+            } finally {
+              typeClient.release();
+            }
+
+            const unaccepted =
+              await db.getHodlEscrowOrderDisputeContext(paymentHash);
+            expect(unaccepted?.acceptedAt).toBeNull();
+
+            // Bracket the CURRENT_TIMESTAMP write with the process clock.
+            // Both bounds are absolute instants, so a value that came back
+            // reinterpreted in some local zone falls outside them.
+            const before = Date.now();
+            await expect(
+              db.updateHodlEscrowOrderStatusIfAdvancing(paymentHash, "accepted")
+            ).resolves.toBe("accepted");
+            const after = Date.now();
+
+            const accepted =
+              await db.getHodlEscrowOrderDisputeContext(paymentHash);
+            expect(accepted?.acceptedAt).toBeInstanceOf(Date);
+            const acceptedAtMs = accepted!.acceptedAt!.getTime();
+
+            // Generous slack: the container clock can drift from the host's by
+            // a little, while the failure this guards against is a whole UTC
+            // offset — at minimum 15 minutes, and hours for most zones.
+            expect(acceptedAtMs).toBeGreaterThanOrEqual(before - 60_000);
+            expect(acceptedAtMs).toBeLessThanOrEqual(after + 60_000);
+
+            // Stamp a known instant from a session pinned to a non-UTC zone,
+            // then read it back through the public helper on a connection that
+            // never saw that setting. Under TIMESTAMPTZ the instant survives
+            // whichever pooled connection serves the read and whatever zone it
+            // is on. Under TIMESTAMP the write would truncate to this session's
+            // wall clock (08:00 rather than 12:00) and the read-back would miss
+            // by four hours — in any runner zone, so this assertion is the one
+            // that pins the column type unconditionally.
+            const knownInstant = new Date("2026-08-05T12:00:00.000Z");
+            const writeClient = await pool.connect();
+            try {
+              await writeClient.query("SET TIME ZONE 'America/New_York'");
+              await writeClient.query(
+                `UPDATE hodl_escrow_orders
+                 SET accepted_at = $2
+                 WHERE payment_hash = $1`,
+                [paymentHash, knownInstant]
+              );
+            } finally {
+              await writeClient.query("RESET TIME ZONE");
+              writeClient.release();
+            }
+
+            const reread =
+              await db.getHodlEscrowOrderDisputeContext(paymentHash);
+            expect(reread?.acceptedAt?.toISOString()).toBe(
+              knownInstant.toISOString()
+            );
+
+            // No later transition may disturb it.
+            await expect(
+              db.updateHodlEscrowOrderStatusIfAdvancing(paymentHash, "settled")
+            ).resolves.toBe("settled");
+            const afterSettle =
+              await db.getHodlEscrowOrderDisputeContext(paymentHash);
+            expect(afterSettle?.acceptedAt?.toISOString()).toBe(
+              knownInstant.toISOString()
+            );
+          });
+        } finally {
+          restoreEnv("ARBITER_NOSTR_PUBKEY", prevArbiter);
+          restoreEnv("NEXT_PUBLIC_ARBITER_NOSTR_PUBKEY", prevPublicArbiter);
+        }
+      }
+    );
+
+    /**
+     * Operators already running the first cut of this schema have accepted_at
+     * as a plain TIMESTAMP, and rows already stamped through it. Table
+     * initialization has to convert the column in place rather than leave the
+     * old type sitting there, and has to carry the existing values over
+     * without moving them.
+     */
+    maybeItTc(
+      "migrates a pre-existing TIMESTAMP accepted_at column to TIMESTAMPTZ",
+      async () => {
+        // Wall-clock digits as the legacy column holds them, with no zone
+        // attached — which is the whole problem with the old type.
+        const LEGACY_WALL_CLOCK = "2026-08-05 12:00:00";
+        const paymentHash = "d".repeat(64);
+
+        // Filled in by beforeInit. The in-place ALTER COLUMN deliberately
+        // carries no USING clause, so it reinterprets those digits through the
+        // server's session zone — correct precisely because that is the same
+        // zone CURRENT_TIMESTAMP was coerced through on the way in. Rather than
+        // hardcode an instant and assume the container runs on UTC, ask the
+        // server what those digits mean in its own zone and expect exactly that.
+        let expectedInstantIso = "";
+
+        await withPostgresDbService(
+          async (db) => {
+            // Deliberately not waitForTables/waitForColumns: both the table and
+            // the column already exist here, beforeInit having created them, so
+            // both would return before initializeTables — fired and forgotten
+            // from getDbPool — had run the migration. Any db-service call that
+            // routes through getInitializedDbPool awaits initialization in full,
+            // migrations included, so read the row first and use that as the
+            // barrier before inspecting the schema.
+            expect(expectedInstantIso).not.toBe("");
+            const context =
+              await db.getHodlEscrowOrderDisputeContext(paymentHash);
+
+            // The legacy row's stamp still denotes the instant it always did,
+            // now readable without depending on the reader's zone.
+            expect(context?.acceptedAt?.toISOString()).toBe(expectedInstantIso);
+            const encrypted = await (
+              await db.getInitializedDbPool()
+            ).query(
+              "SELECT preimage FROM hodl_escrow_orders WHERE payment_hash=$1",
+              [paymentHash]
+            );
+            expect(encrypted.rows[0]?.preimage).toMatch(/^v1:/);
+            expect(await db.getHodlEscrowSettlementSecret(paymentHash)).toBe(
+              "c".repeat(64)
+            );
+
+            const pool = db.getDbPool();
+            const client = await pool.connect();
+            try {
+              const migrated = await client.query<{ data_type: string }>(
+                `SELECT data_type
+                   FROM information_schema.columns
+                   WHERE table_schema = 'public'
+                     AND table_name = 'hodl_escrow_orders'
+                     AND column_name = 'accepted_at'`
+              );
+              expect(migrated.rows[0]?.data_type).toBe(
+                "timestamp with time zone"
+              );
+            } finally {
+              client.release();
+            }
+          },
+          {
+            beforeInit: async (databaseUrl) => {
+              const { Pool } = await import("pg");
+              const legacyPool = new Pool({ connectionString: databaseUrl });
+              const legacyClient = await legacyPool.connect();
+              try {
+                // The session zone is left exactly as the server defaults it,
+                // so this connection and the migration's agree on it without
+                // either being pinned. Nothing here presumes that default is
+                // UTC.
+                const interpreted = await legacyClient.query<{
+                  instant: Date;
+                }>(
+                  `SELECT ($1::timestamp AT TIME ZONE current_setting('TimeZone')) AS instant`,
+                  [LEGACY_WALL_CLOCK]
+                );
+                expectedInstantIso = interpreted.rows[0]!.instant.toISOString();
+
+                // The first cut of the table, accepted_at included.
+                await legacyClient.query(`
+                    CREATE TABLE hodl_escrow_orders (
+                        payment_hash TEXT PRIMARY KEY,
+                        preimage TEXT NOT NULL,
+                        buyer_nostr_pubkey TEXT NOT NULL,
+                        seller_nostr_pubkey TEXT NOT NULL,
+                        arbiter_nostr_pubkey TEXT NOT NULL,
+                        invoice TEXT NOT NULL,
+                        amount_sats BIGINT NOT NULL CHECK (amount_sats > 0),
+                        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'accepted', 'settled', 'cancelled')),
+                        accepted_at TIMESTAMP,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        expires_at TIMESTAMP NOT NULL
+                    )
+                  `);
+                await legacyClient.query(
+                  `INSERT INTO hodl_escrow_orders (
+                       payment_hash, preimage, buyer_nostr_pubkey,
+                       seller_nostr_pubkey, arbiter_nostr_pubkey, invoice,
+                       amount_sats, status, accepted_at, expires_at
+                     )
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'accepted', $8::timestamp, CURRENT_TIMESTAMP + interval '1 hour')`,
+                  [
+                    paymentHash,
+                    "c".repeat(64),
+                    "1".repeat(64),
+                    "2".repeat(64),
+                    "a".repeat(64),
+                    "lnbc420n1pjexample",
+                    42,
+                    LEGACY_WALL_CLOCK,
+                  ]
+                );
+              } finally {
+                legacyClient.release();
+                await legacyPool.end();
+              }
+            },
+          }
+        );
       }
     );
 
@@ -4017,6 +5522,174 @@ describe("db-service helpers", () => {
           const blossomConfig =
             await db.fetchBlossomConfigFromDb("config-owner");
           expect(blossomConfig.map((event) => event.id)).toEqual(["blossom-2"]);
+        });
+      }
+    );
+
+    maybeItTc(
+      "fetchProductStatsFromDb counts listings past the list query limit",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          await expect(db.fetchProductStatsFromDb()).resolves.toEqual({
+            count: 0,
+            latestCreatedAt: 0,
+          });
+
+          // Inserted in bulk. One listing gets a second revision below.
+          const insert = `INSERT INTO product_events
+              (id, pubkey, created_at, kind, tags, content, sig)`;
+          await db.getDbPool().query(
+            `${insert}
+             SELECT 'listing-' || n, 'seller-1', n, 30402,
+                    jsonb_build_array(jsonb_build_array('d', 'd-' || n)),
+                    '', 'sig'
+             FROM generate_series(1, 501) n`
+          );
+          await db.getDbPool().query(
+            `${insert} VALUES
+             ('revision', 'seller-1', 900, 30402, '[["d","d-1"]]', '', 'sig'),
+             ('other-seller', 'seller-2', 800, 30402, '[["d","d-1"]]', '', 'sig'),
+             ('no-d-1', 'seller-3', 10, 30402, '[]', '', 'sig'),
+             ('no-d-2', 'seller-3', 11, 30402, '[]', '', 'sig')`
+          );
+
+          // 501 listings, plus another seller's and two without a d tag.
+          await expect(db.fetchProductStatsFromDb()).resolves.toEqual({
+            count: 504,
+            latestCreatedAt: 900,
+          });
+          await expect(db.fetchAllProductsFromDb(1000)).resolves.toHaveLength(
+            504
+          );
+          await expect(db.fetchAllProductsFromDb()).resolves.toHaveLength(500);
+        });
+      }
+    );
+
+    maybeItTc(
+      "fetchMcpStatusCountsFromDb counts shops and reviews in the database",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["profile_events", "review_events"]);
+
+          await expect(db.fetchMcpStatusCountsFromDb()).resolves.toEqual({
+            shopProfiles: 0,
+            latestProfileCreatedAt: 0,
+            reviews: 0,
+            latestReviewCreatedAt: 0,
+          });
+
+          await db.getDbPool().query(
+            `INSERT INTO profile_events
+               (id, pubkey, created_at, kind, tags, content, sig) VALUES
+             ('shop-1', 'seller-1', 100, 30019, '[]', '{}', 'sig'),
+             ('shop-2', 'seller-2', 200, 30019, '[]', '{}', 'sig'),
+             ('user-1', 'buyer-1', 300, 0, '[]', '{}', 'sig')`
+          );
+          await db.getDbPool().query(
+            `INSERT INTO review_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             SELECT 'review-' || n, 'buyer-' || n, n, 31555,
+                    jsonb_build_array(jsonb_build_array('d', 'd-' || n)),
+                    '', 'sig'
+             FROM generate_series(1, 3) n`
+          );
+
+          // Only shop profiles are counted; the newest time covers every
+          // profile, as the status route reported before.
+          await expect(db.fetchMcpStatusCountsFromDb()).resolves.toEqual({
+            shopProfiles: 2,
+            latestProfileCreatedAt: 300,
+            reviews: 3,
+            latestReviewCreatedAt: 3,
+          });
+        });
+      }
+    );
+
+    maybeItTc(
+      "fetchAllProductsFromDb pages equal-time listings in id order with numeric times",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          // Inserted out of id order, all at the same time.
+          await db.getDbPool().query(
+            `INSERT INTO product_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             VALUES
+               ('p-c', 'seller-1', 100, 30402, '[["d","c"]]', '', 'sig'),
+               ('p-a', 'seller-2', 100, 30402, '[["d","a"]]', '', 'sig'),
+               ('p-b', 'seller-3', 100, 30402, '[["d","b"]]', '', 'sig')`
+          );
+
+          const pages = [];
+          for (const offset of [0, 1, 2]) {
+            pages.push(...(await db.fetchAllProductsFromDb(1, offset)));
+          }
+          expect(pages.map((event) => event.id)).toEqual(["p-a", "p-b", "p-c"]);
+          expect(pages.map((event) => event.created_at)).toEqual([
+            100, 100, 100,
+          ]);
+        });
+      }
+    );
+
+    maybeItTc(
+      "fetchProductPageFromDb pages through listings without skips or repeats",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          // b, c and d share a timestamp. "a" has an older revision.
+          await db.getDbPool().query(
+            `INSERT INTO product_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             VALUES
+               ('a', 'seller-1', 300, 30402, '[["d","1"]]', '', 'sig'),
+               ('d', 'seller-1', 200, 30402, '[["d","2"]]', '', 'sig'),
+               ('b', 'seller-2', 200, 30402, '[["d","2"]]', '', 'sig'),
+               ('c', 'seller-3', 200, 30402, '[]', '', 'sig'),
+               ('old-a', 'seller-1', 100, 30402, '[["d","1"]]', '', 'sig'),
+               ('e', 'seller-1', 50, 30402, '[["d","3"]]', '', 'sig')`
+          );
+
+          const ids: string[][] = [];
+          let after: { createdAt: number; id: string } | undefined;
+          for (let page = 0; page < 4; page++) {
+            const events = await db.fetchProductPageFromDb(2, after);
+            ids.push(events.map((event) => event.id));
+            const last = events[events.length - 1];
+            if (!last) break;
+            after = { createdAt: last.created_at, id: last.id };
+          }
+
+          expect(ids).toEqual([["a", "b"], ["c", "d"], ["e"], []]);
+        });
+      }
+    );
+
+    maybeItTc(
+      "picks the lowest id between two revisions with the same timestamp",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          await waitForTables(db, ["product_events"]);
+
+          await db.getDbPool().query(
+            `INSERT INTO product_events
+               (id, pubkey, created_at, kind, tags, content, sig)
+             VALUES
+               ('z', 'seller-1', 100, 30402, '[["d","1"]]', '', 'sig'),
+               ('m', 'seller-1', 100, 30402, '[["d","1"]]', '', 'sig')`
+          );
+
+          const page = await db.fetchProductPageFromDb(10);
+          expect(page.map((event) => event.id)).toEqual(["m"]);
+          await expect(
+            db.fetchProductByDTagAndPubkey("1", "seller-1")
+          ).resolves.toMatchObject({ id: "m" });
         });
       }
     );
@@ -4292,6 +5965,8 @@ describe("db-service helpers", () => {
             source: "legacy_message_tags",
           });
 
+          // order-1 already has order messages, so registering it now is
+          // refused: it could pair an old status with a chosen product.
           await expect(
             db.registerOrderParticipants({
               orderId: "order-1",
@@ -4299,7 +5974,17 @@ describe("db-service helpers", () => {
               sellerPubkey: "seller-new",
               productAddress: "30402:seller-new:listing-new",
             })
-          ).resolves.toBe("created");
+          ).resolves.toBe("conflict");
+          // A real checkout registers before any message exists.
+          const registerClient = await db.getDbPool().connect();
+          try {
+            await registerClient.query(
+              `INSERT INTO order_participants (order_id, buyer_pubkey, seller_pubkey, product_address)
+               VALUES ('order-1', 'buyer-new', 'seller-new', '30402:seller-new:listing-new')`
+            );
+          } finally {
+            registerClient.release();
+          }
           await expect(db.getOrderParticipants("order-1")).resolves.toEqual({
             buyerPubkey: "buyer-new",
             sellerPubkey: "seller-new",
@@ -5403,6 +7088,59 @@ describe("db-service helpers", () => {
           await expect(
             db.cacheEventStrict(review("review-no-d-2", 200))
           ).resolves.toBe(true);
+        });
+      }
+    );
+
+    maybeItTc(
+      "MCP read tools return only the newest revision of a listing",
+      async () => {
+        await withPostgresDbService(async (db) => {
+          const seller = "5".repeat(64);
+          const revision = (
+            id: string,
+            created_at: number,
+            price: string
+          ): NostrEvent => ({
+            id,
+            pubkey: seller,
+            created_at,
+            kind: 30402,
+            tags: [
+              ["d", "listing-1"],
+              ["title", "Coffee"],
+              ["price", price, "sats"],
+            ],
+            content: "",
+            sig: "sig",
+          });
+          await db.cacheEventStrict(revision("revision-old", 100, "10"));
+          await db.cacheEventStrict(revision("revision-new", 200, "99"));
+
+          const { registerReadTools } =
+            await import("../../../mcp/tools/read-tools");
+          const tools = new Map<string, (args: unknown) => Promise<any>>();
+          registerReadTools({
+            registerTool: (
+              name: string,
+              _options: unknown,
+              callback: (args: unknown) => Promise<any>
+            ) => tools.set(name, callback),
+          } as any);
+          const call = async (name: string, args: unknown) =>
+            JSON.parse((await tools.get(name)!(args)).content[0].text);
+
+          const search = await call("search_products", {});
+          expect(search.products.map((p: { id: string }) => p.id)).toEqual([
+            "revision-new",
+          ]);
+
+          await expect(
+            call("get_product_details", { productId: "revision-old" })
+          ).resolves.toMatchObject({ error: "Product not found" });
+          await expect(
+            call("get_product_details", { productId: "revision-new" })
+          ).resolves.toMatchObject({ id: "revision-new", price: 99 });
         });
       }
     );

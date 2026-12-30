@@ -157,12 +157,15 @@ describe("/api/db/register-order-participants", () => {
     expect(res.statusCode).toBe(200);
   });
 
+  // "conflict" covers both a different claim for a registered id and an id
+  // that already has order messages (an order placed before registration).
   it("answers a conflicting claim with 409", async () => {
     registerOrderParticipantsMock.mockResolvedValue("conflict");
     const res = createResponse();
     await handler(createRequest(), res as any);
 
     expect(res.statusCode).toBe(409);
+    expect(res.jsonBody).toEqual({ error: "Order id is already in use" });
   });
 
   it.each([

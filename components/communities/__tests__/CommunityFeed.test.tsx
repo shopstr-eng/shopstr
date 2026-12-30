@@ -181,12 +181,81 @@ describe("CommunityFeed", () => {
       "src",
       "https://www.youtube.com/embed/dQw4w9WgXcQ"
     );
+    // YouTube answers with "Error 153" when the request has no referrer
+    expect(iframe).toHaveAttribute(
+      "referrerpolicy",
+      "strict-origin-when-cross-origin"
+    );
 
     const taggedImage = screen.getByAltText("Tagged media");
     expect(taggedImage).toHaveAttribute(
       "src",
       "https://example.com/tagged.png"
     );
+  });
+
+  it.each([
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+    "https://www.youtube.com/watch?list=PL123&v=dQw4w9WgXcQ&index=2",
+    "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtu.be/dQw4w9WgXcQ?si=abc123",
+    "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+    "https://www.youtube.com/live/dQw4w9WgXcQ?feature=share",
+  ])("embeds the video from %s", async (url) => {
+    renderComponent(regularUserPubkey, [
+      { ...mockApprovedPost, content: `Watch ${url}` },
+    ]);
+    await screen.findByText(/Watch/);
+
+    expect(document.querySelector("iframe")).toHaveAttribute(
+      "src",
+      "https://www.youtube.com/embed/dQw4w9WgXcQ"
+    );
+  });
+
+  it.each([
+    "https://www.youtube.com/@shopstr",
+    "https://www.youtube.com/playlist?list=PL1234567890",
+  ])("shows %s as text because it isn't a video", async (url) => {
+    renderComponent(regularUserPubkey, [
+      { ...mockApprovedPost, content: `Watch ${url}` },
+    ]);
+
+    expect(await screen.findByText(`Watch ${url}`)).toBeInTheDocument();
+    expect(document.querySelector("iframe")).not.toBeInTheDocument();
+  });
+
+  it("shows replies to replies in the thread, oldest first", async () => {
+    const nestedReply: CommunityPost = {
+      ...mockReplyPost,
+      id: "nested_reply_1",
+      content: "This is a reply to a reply.",
+      tags: [["e", mockReplyPost.id]],
+      created_at: 1700000004,
+    };
+    const deeperReply: CommunityPost = {
+      ...mockReplyPost,
+      id: "nested_reply_2",
+      content: "This is one level deeper.",
+      tags: [["e", nestedReply.id]],
+      created_at: 1700000005,
+    };
+    renderComponent(regularUserPubkey, [
+      mockApprovedPost,
+      deeperReply,
+      nestedReply,
+      mockReplyPost,
+    ]);
+
+    await screen.findByText(mockReplyPost.content);
+    const shown = screen
+      .getAllByText(/approved reply|reply to a reply|level deeper/)
+      .map((element) => element.textContent);
+    expect(shown).toEqual([
+      mockReplyPost.content,
+      nestedReply.content,
+      deeperReply.content,
+    ]);
   });
 
   // --- User Role Tests: Regular User ---
@@ -350,13 +419,57 @@ describe("CommunityFeed", () => {
       });
     });
 
-    it("allows a moderator to retract their own approval", async () => {
-      mockedCommunityModule.retractApproval.mockResolvedValue(undefined as any);
+    it("allows a moderator to approve a pending reply to a reply", async () => {
+      const pendingNestedReply: NostrEvent = {
+        ...mockPendingReply,
+        id: "pending_nested_reply_1",
+        content: "This is a pending reply to a reply.",
+        tags: [["e", mockReplyPost.id]],
+      };
+      renderComponent(
+        moderatorPubkey,
+        [mockApprovedPost, mockReplyPost],
+        [pendingNestedReply]
+      );
+
+      await screen.findByText(pendingNestedReply.content);
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+      await waitFor(() =>
+        expect(mockedCommunityModule.approveCommunityPost).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.anything(),
+          pendingNestedReply,
+          mockCommunity
+        )
+      );
+    });
+
+    it("refreshes approved and pending posts when a moderator retracts an approval", async () => {
+      const retraction: NostrEvent = {
+        id: "retraction-event",
+        kind: 5,
+        pubkey: moderatorPubkey,
+        created_at: 1700000010,
+        tags: [
+          ["e", "approval_event_1"],
+          ["k", "4550"],
+        ],
+        content: "",
+        sig: "",
+      };
+      mockedCommunityModule.retractApproval.mockResolvedValue(retraction);
       renderComponent(moderatorPubkey);
 
       const retractButtons = await screen.findAllByRole("button", {
         name: /Retract Approval/i,
       });
+      mockedFetchService.fetchCommunityPosts.mockResolvedValueOnce([
+        mockApprovedByOtherMod,
+      ]);
+      mockedFetchService.fetchPendingPosts.mockResolvedValueOnce([
+        { ...mockApprovedPost, approved: false } as CommunityPost,
+      ]);
       fireEvent.click(retractButtons[0]!);
 
       await waitFor(() => {
@@ -364,14 +477,28 @@ describe("CommunityFeed", () => {
           expect.anything(),
           expect.anything(),
           mockApprovedPost.approvalEventId,
-          expect.any(String)
+          expect.any(String),
+          []
         );
       });
-      await waitFor(() => {
-        expect(
-          screen.queryByText(/This is an approved post/i)
-        ).not.toBeInTheDocument();
-      });
+      const post = await screen.findByText(/This is an approved post/i);
+      expect(
+        within(post.closest('[tabindex="-1"]') as HTMLElement).getByText(
+          "Pending Approval"
+        )
+      ).toBeInTheDocument();
+      expect(mockedFetchService.fetchCommunityPosts).toHaveBeenLastCalledWith(
+        expect.anything(),
+        mockCommunity,
+        50,
+        retraction
+      );
+      expect(mockedFetchService.fetchPendingPosts).toHaveBeenLastCalledWith(
+        expect.anything(),
+        mockCommunity,
+        50,
+        retraction
+      );
     });
 
     it("does not show retract button for approvals by other moderators", async () => {

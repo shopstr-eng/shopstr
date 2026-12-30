@@ -28,6 +28,35 @@ updates:
       include: "scope"
     rebase-strategy: "auto"
 
+  # The standalone MCP package has its own lockfile, which the root entry
+  # does not cover.
+  - package-ecosystem: "npm"
+    directory: "/packages/shopstr-mcp"
+    schedule:
+      interval: "monthly"
+    target-branch: "main"
+    open-pull-requests-limit: 5
+    groups:
+      mcp-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+      mcp-major-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+    reviewers:
+      - "calvadev"
+    labels:
+      - "dependencies"
+      - "automated"
+    commit-message:
+      prefix: "deps(mcp)"
+    rebase-strategy: "auto"
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

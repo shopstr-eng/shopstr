@@ -25,10 +25,10 @@ export default async function handler(
   if (!applyRateLimit(req, res, "fetch-products", RATE_LIMIT)) return;
 
   try {
-    const limit = Math.min(
-      parseInt((req.query.limit as string) || "500", 10) || 500,
-      1000
-    );
+    // Postgres rejects a negative LIMIT ("LIMIT must not be negative"), so a
+    // value below 1 falls back to the default instead of failing the query.
+    const requestedLimit = parseInt((req.query.limit as string) || "500", 10);
+    const limit = Math.min(requestedLimit >= 1 ? requestedLimit : 500, 1000);
     const offset = Math.max(
       parseInt((req.query.offset as string) || "0", 10) || 0,
       0

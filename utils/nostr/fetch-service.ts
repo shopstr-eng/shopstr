@@ -1,4 +1,5 @@
-import { Filter } from "nostr-tools";
+import { dedupeProductEvents, getProductEventKey } from "./product-events";
+import { type Filter, verifyEvent } from "nostr-tools";
 import {
   NostrEvent,
   NostrMessageEvent,
@@ -18,6 +19,10 @@ import {
   verifyNip05Identifier,
   publishWalletEvent,
 } from "@/utils/nostr/nostr-helper-functions";
+import {
+  fetchCachedProfileEvents,
+  type ProfileCacheRead,
+} from "@/utils/nostr/profile-cache";
 import { isHexPubkey } from "@/utils/nostr/pubkey";
 import {
   pickPreferredReplaceableEvent,
@@ -29,25 +34,32 @@ import {
 } from "@/utils/parsers/product-parser-functions";
 import { productSatisfiesSearchFilter } from "@/utils/parsers/product-filter-helpers";
 import { parseCommunityEvent } from "../parsers/community-parser-functions";
-import { calculateWeightedScore } from "@/utils/parsers/review-parser-functions";
+import { addLatestCommunity } from "@/utils/nostr/community";
+import {
+  getCountedRatings,
+  getReviewScore,
+} from "@/utils/parsers/review-parser-functions";
 import { hashToCurve } from "@cashu/cashu-ts";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
+import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
+import {
+  ADDRESS_CHANGE_SUBJECT,
+  RETURN_REQUEST_SUBJECT,
+} from "@/utils/messages/order-message-utils";
 import {
   cacheEventsToDatabase,
   cacheEventToDatabase,
 } from "@/utils/db/db-client";
 import { mapWithConcurrency } from "@/utils/concurrency";
 import {
-  buildProductAddress,
-  extractProductDeletionTargets,
+  buildProductTombstones,
   isProductTombstoned,
-  type ProductTombstone,
 } from "@/utils/db/product-deletions";
 import {
   applyWalletConfigContent,
   generateCashuWalletKeypair,
-  LatestWalletKeypair,
+  type WalletConfigState,
 } from "@/utils/cashu/wallet-config";
 import {
   BUYER_P2PK_ESCROW_EVENT_KIND,
@@ -80,7 +92,9 @@ const PRODUCT_SEARCH_LIMIT = 100;
 export const NIP50_SEARCH_TIMEOUT_MS = 10_000;
 const NIP11_RELAY_INFO_TIMEOUT_MS = 3_000;
 const NIP11_RELAY_INFO_CACHE_TTL_MS = 5 * 60_000;
+const COMMUNITY_POST_BATCH_SIZE = 50;
 const COMMUNITY_POST_BATCH_CONCURRENCY = 4;
+const COMMUNITY_RETRACTION_TIMEOUT_MS = 5_000;
 export const NIP58_BADGE_HYDRATION_RETRY_MS = 5_000;
 
 export interface Nip58BadgeHydrationOutcome {
@@ -374,40 +388,7 @@ async function getSelectedNip50SearchRelays(
   return selectedSearchRelays;
 }
 
-export function getProductEventKey(event: NostrEvent): string {
-  if (event.kind === 30402) {
-    const dTag = event.tags?.find((tag: string[]) => tag[0] === "d")?.[1];
-    if (dTag) return `${event.kind}:${event.pubkey}:${dTag}`;
-  }
-
-  return `${event.kind}:${event.id}`;
-}
-
-export function dedupeProductEvents(events: NostrEvent[]): NostrEvent[] {
-  const eventMap = new Map<string, NostrEvent>();
-  const orderedKeys: string[] = [];
-
-  for (const event of events) {
-    if (!event?.id) continue;
-
-    const key = getProductEventKey(event);
-    const existing = eventMap.get(key);
-
-    if (!existing) {
-      orderedKeys.push(key);
-      eventMap.set(key, event);
-      continue;
-    }
-
-    if ((event.created_at ?? 0) >= (existing.created_at ?? 0)) {
-      eventMap.set(key, event);
-    }
-  }
-
-  return orderedKeys
-    .map((key) => eventMap.get(key))
-    .filter((event): event is NostrEvent => !!event);
-}
+export { dedupeProductEvents, getProductEventKey } from "./product-events";
 
 export function buildNip50ProductSearchFilters(
   searchQuery: string,
@@ -511,17 +492,13 @@ export async function fetchNip50ProductSearch(
     selectedSearchEventsPromise,
     fallbackSearchEventsPromise,
   ]);
-  let searchProductEvents = filterSearchProductEvents([
+  const searchProductEvents = filterSearchProductEvents([
     ...selectedSearchEvents,
     ...fallbackSearchEvents,
   ]);
-  let relevantSearchProductEvents = searchProductEvents.filter((event) =>
-    eventMatchesProductSearch(event, searchQuery)
-  );
-
   const dedupedSearchProductEvents = dedupeProductEvents(
-    relevantSearchProductEvents
-  );
+    searchProductEvents
+  ).filter((event) => eventMatchesProductSearch(event, searchQuery));
 
   const cacheableProductEvents = dedupedSearchProductEvents.filter(
     (event) => event.kind === 30402
@@ -613,9 +590,12 @@ export const fetchAllPosts = async (
             if (event && event.id) {
               const key = getEventKey(event);
               const existing = dbProductsMap.get(key);
-              if (!existing || event.created_at > existing.created_at) {
-                dbProductsMap.set(key, event);
-              }
+              dbProductsMap.set(
+                key,
+                existing
+                  ? selectPreferredReplaceableEvent(event, existing)
+                  : event
+              );
               if (event.pubkey) profileSetFromProducts.add(event.pubkey);
             }
           }
@@ -652,25 +632,7 @@ export const fetchAllPosts = async (
       const fetchedDeletions = allFetchedEvents.filter(
         (event): event is NostrEvent => event?.kind === 5
       );
-      const tombstones: ProductTombstone[] = fetchedDeletions.flatMap(
-        (deletion) => {
-          const { eventIds, dTags } = extractProductDeletionTargets(deletion);
-          return [
-            ...eventIds.map((target) => ({
-              pubkey: deletion.pubkey,
-              targetType: "event" as const,
-              target,
-              deletedAt: deletion.created_at,
-            })),
-            ...dTags.map((dTag) => ({
-              pubkey: deletion.pubkey,
-              targetType: "address" as const,
-              target: buildProductAddress(deletion.pubkey, dTag),
-              deletedAt: deletion.created_at,
-            })),
-          ];
-        }
-      );
+      const tombstones = buildProductTombstones(fetchedDeletions);
       // Listings the author deleted must not come back from relays that
       // still hold them.
       const fetchedEvents = allFetchedEvents.filter(
@@ -704,9 +666,10 @@ export const fetchAllPosts = async (
         if (!isValidProductRelayEvent(event)) continue;
         const key = getEventKey(event);
         const existing = dbProductsMap.get(key);
-        if (!existing || event.created_at >= existing.created_at) {
-          dbProductsMap.set(key, event);
-        }
+        dbProductsMap.set(
+          key,
+          existing ? selectPreferredReplaceableEvent(event, existing) : event
+        );
         profileSetFromProducts.add(event.pubkey);
       }
 
@@ -737,6 +700,10 @@ export function getReportTargetIdentifiers(event: NostrEvent): {
 
   return { referencedPubkeys, referencedEventIds };
 }
+
+// Matches MAX_TARGETS_PER_PARAM in pages/api/db/fetch-reports.ts.
+const REPORT_QUERY_TARGET_LIMIT = 100;
+const REPORT_QUERY_CONCURRENCY = 4;
 
 export const fetchReports = async (
   nostr: NostrManager,
@@ -779,28 +746,49 @@ export const fetchReports = async (
       };
 
       try {
-        const params = new URLSearchParams();
-        Array.from(sellerPubkeys).forEach((pubkey) =>
-          params.append("p", pubkey)
+        // /api/db/fetch-reports rejects more than 100 values per param, so a
+        // marketplace past 100 listings or sellers is queried in batches.
+        const pubkeyList = Array.from(sellerPubkeys);
+        const productIdList = Array.from(productIds);
+        const batchCount = Math.ceil(
+          Math.max(pubkeyList.length, productIdList.length) /
+            REPORT_QUERY_TARGET_LIMIT
         );
-        Array.from(productIds).forEach((productId) =>
-          params.append("e", productId)
-        );
-        const response = await fetch(
-          `/api/db/fetch-reports?${params.toString()}`
-        );
-        if (response.ok) {
-          const reportsFromDb: NostrEvent[] = await response.json();
-          reportsFromDb.forEach(upsertReportEvent);
-
-          if (reportEventsMap.size > 0) {
-            editReportsContext(
-              Array.from(reportEventsMap.values()).sort(
-                (a, b) => b.created_at - a.created_at
-              ),
-              false
-            );
+        const queries = Array.from({ length: batchCount }, (_, batch) => {
+          const params = new URLSearchParams();
+          const from = batch * REPORT_QUERY_TARGET_LIMIT;
+          const to = from + REPORT_QUERY_TARGET_LIMIT;
+          pubkeyList.slice(from, to).forEach((p) => params.append("p", p));
+          productIdList.slice(from, to).forEach((e) => params.append("e", e));
+          return params;
+        });
+        // Each batch handles its own failure so one bad request does not
+        // discard the reports the other batches returned.
+        const batches = await mapWithConcurrency(
+          queries,
+          REPORT_QUERY_CONCURRENCY,
+          async (params): Promise<NostrEvent[]> => {
+            try {
+              const response = await fetch(
+                `/api/db/fetch-reports?${params.toString()}`
+              );
+              if (!response.ok) return [];
+              return await response.json();
+            } catch (error) {
+              console.error("Failed to fetch reports from database: ", error);
+              return [];
+            }
           }
+        );
+        batches.flat().forEach(upsertReportEvent);
+
+        if (reportEventsMap.size > 0) {
+          editReportsContext(
+            Array.from(reportEventsMap.values()).sort(
+              (a, b) => b.created_at - a.created_at
+            ),
+            false
+          );
         }
       } catch (error) {
         console.error("Failed to fetch reports from database: ", error);
@@ -941,7 +929,8 @@ export const fetchShopProfile = async (
   editShopContext: (
     shopEvents: Map<string, ShopProfile>,
     isLoading: boolean
-  ) => void
+  ) => void,
+  profileCacheRead?: ProfileCacheRead
 ): Promise<{
   shopProfileMap: Map<string, ShopProfile>;
 }> => {
@@ -961,45 +950,45 @@ export const fetchShopProfile = async (
 
       // First load from database
       try {
-        const response = await fetch("/api/db/fetch-profiles");
-        if (response.ok) {
-          const profilesFromDb = await response.json();
-          const shopProfilesFromDb = profilesFromDb.filter(
-            (e: NostrEvent) =>
-              e.kind === 30019 && pubkeyShopProfileToFetch.includes(e.pubkey)
+        const requested = new Set(pubkeyShopProfileToFetch);
+        const profilesFromDb = await fetchCachedProfileEvents(
+          30019,
+          profileCacheRead
+        );
+        const shopProfilesFromDb = profilesFromDb.filter(
+          (event) => event.kind === 30019 && requested.has(event.pubkey)
+        );
+
+        if (shopProfilesFromDb.length > 0) {
+          shopProfilesFromDb.sort(
+            (a: NostrEvent, b: NostrEvent) => b.created_at - a.created_at
           );
-
-          if (shopProfilesFromDb.length > 0) {
-            shopProfilesFromDb.sort(
-              (a: NostrEvent, b: NostrEvent) => b.created_at - a.created_at
-            );
-            const latestEventsMap: Map<string, NostrEvent> = new Map();
-            shopProfilesFromDb.forEach((event: NostrEvent) => {
-              if (!latestEventsMap.has(event.pubkey)) {
-                latestEventsMap.set(event.pubkey, event);
-              }
-            });
-
-            latestEventsMap.forEach((event, pubkey) => {
-              try {
-                const shopProfileSetting = {
-                  pubkey: event.pubkey,
-                  content: JSON.parse(event.content),
-                  created_at: event.created_at,
-                  event: event,
-                };
-                shopProfile.set(pubkey, shopProfileSetting);
-              } catch (error) {
-                console.error(
-                  `Failed to parse shop profile from DB for pubkey: ${pubkey}`,
-                  error
-                );
-              }
-            });
-
-            if (shopProfile.size > 0) {
-              editShopContext(shopProfile, false);
+          const latestEventsMap: Map<string, NostrEvent> = new Map();
+          shopProfilesFromDb.forEach((event: NostrEvent) => {
+            if (!latestEventsMap.has(event.pubkey)) {
+              latestEventsMap.set(event.pubkey, event);
             }
+          });
+
+          latestEventsMap.forEach((event, pubkey) => {
+            try {
+              const shopProfileSetting = {
+                pubkey: event.pubkey,
+                content: JSON.parse(event.content),
+                created_at: event.created_at,
+                event: event,
+              };
+              shopProfile.set(pubkey, shopProfileSetting);
+            } catch (error) {
+              console.error(
+                `Failed to parse shop profile from DB for pubkey: ${pubkey}`,
+                error
+              );
+            }
+          });
+
+          if (shopProfile.size > 0) {
+            editShopContext(shopProfile, false);
           }
         }
       } catch (error) {
@@ -1102,7 +1091,8 @@ export const fetchProfile = async (
     profileMap: Map<string, NipProfile | null>,
     isLoading: boolean
   ) => void,
-  existingProfileMap: Map<string, any> = new Map()
+  existingProfileMap: Map<string, any> = new Map(),
+  profileCacheRead?: ProfileCacheRead
 ): Promise<{
   profileMap: Map<string, NipProfile | null>;
   badgeHydration: Promise<Nip58BadgeHydrationOutcome>;
@@ -1138,45 +1128,43 @@ export const fetchProfile = async (
 
       const dbProfileMap = new Map<string, NipProfile>();
       try {
-        const response = await fetch("/api/db/fetch-profiles");
-        if (response.ok) {
-          const profilesFromDb = await response.json();
-          const latestDbEvents = new Map<string, NostrEvent>();
+        const requested = new Set(pubkeyProfilesToFetch);
+        const profilesFromDb = await fetchCachedProfileEvents(
+          0,
+          profileCacheRead
+        );
+        const latestDbEvents = new Map<string, NostrEvent>();
 
-          for (const event of profilesFromDb) {
-            if (
-              event.kind === 0 &&
-              pubkeyProfilesToFetch.includes(event.pubkey)
-            ) {
-              const existing = latestDbEvents.get(event.pubkey);
-              if (!existing || event.created_at > existing.created_at) {
-                latestDbEvents.set(event.pubkey, event);
-              }
+        for (const event of profilesFromDb) {
+          if (event.kind === 0 && requested.has(event.pubkey)) {
+            const existing = latestDbEvents.get(event.pubkey);
+            if (!existing || event.created_at > existing.created_at) {
+              latestDbEvents.set(event.pubkey, event);
             }
           }
+        }
 
-          for (const [pubkey, event] of latestDbEvents.entries()) {
-            const content = parseJsonSafely<Record<string, any>>(event.content);
-            if (!content) {
-              console.warn(`Skipping invalid profile JSON from DB: ${pubkey}`);
-              continue;
-            }
-
-            const profile: NipProfile = {
-              pubkey: event.pubkey,
-              created_at: event.created_at,
-              content,
-              nip05Verified: false,
-            };
-            dbProfileMap.set(pubkey, profile);
-            updateProfileIfNewer(profile);
+        for (const [pubkey, event] of latestDbEvents.entries()) {
+          const content = parseJsonSafely<Record<string, any>>(event.content);
+          if (!content) {
+            console.warn(`Skipping invalid profile JSON from DB: ${pubkey}`);
+            continue;
           }
 
-          if (dbProfileMap.size > 0) {
-            editProfileContext(new Map(mergedProfileMap), false);
-            await verifyProfilesNip05(dbProfileMap);
-            editProfileContext(new Map(mergedProfileMap), false);
-          }
+          const profile: NipProfile = {
+            pubkey: event.pubkey,
+            created_at: event.created_at,
+            content,
+            nip05Verified: false,
+          };
+          dbProfileMap.set(pubkey, profile);
+          updateProfileIfNewer(profile);
+        }
+
+        if (dbProfileMap.size > 0) {
+          editProfileContext(new Map(mergedProfileMap), false);
+          await verifyProfilesNip05(dbProfileMap);
+          editProfileContext(new Map(mergedProfileMap), false);
         }
       } catch (error) {
         console.error("Failed to fetch profiles from database: ", error);
@@ -1274,7 +1262,10 @@ export const fetchGiftWrappedChatsAndMessages = async (
       return;
     } else {
       // Load from database first
-      const chatMessagesFromCache = new Map<string, NostrMessageEvent>();
+      const chatMessagesFromCache = new Map<
+        string,
+        NostrEvent & { is_read: boolean }
+      >();
 
       if (!signer) {
         // The cached-messages endpoint requires a signed proof of pubkey
@@ -1300,14 +1291,15 @@ export const fetchGiftWrappedChatsAndMessages = async (
             }
           );
           if (response.ok) {
-            const messagesFromDb = await response.json();
+            const messagesFromDb: (NostrEvent & { is_read: boolean })[] =
+              await response.json();
             for (const event of messagesFromDb) {
-              if (!chatMessagesFromCache.has(event.id)) {
-                chatMessagesFromCache.set(event.id, {
-                  ...event,
-                  sig: event.sig || "",
-                  read: event.is_read === true,
-                } as NostrMessageEvent);
+              if (
+                event?.kind === 1059 &&
+                typeof event.id === "string" &&
+                !chatMessagesFromCache.has(event.id)
+              ) {
+                chatMessagesFromCache.set(event.id, event);
               }
             }
           } else {
@@ -1335,47 +1327,55 @@ export const fetchGiftWrappedChatsAndMessages = async (
           }
         };
 
-        const fetchedEvents = await nostr.fetch(
-          [
-            {
-              kinds: [1059],
-              "#p": [userPubkey],
-            },
-          ],
-          {},
-          relays
+        let relayFailure: { cause: unknown } | undefined;
+        const { events: fetchedEvents, complete } = await nostr
+          .fetchWithStatus([{ kinds: [1059], "#p": [userPubkey] }], {}, relays)
+          .catch((cause: unknown) => {
+            if (chatMessagesFromCache.size === 0) throw cause;
+            relayFailure = { cause };
+            return { events: [], complete: false };
+          });
+
+        const eventsToUnwrap = new Map(
+          fetchedEvents.map((event) => [event.id, event])
         );
-
-        for (const event of fetchedEvents) {
-          let messageEvent;
-
-          const sealEventString = await signer!.decrypt(
-            event.pubkey,
-            event.content
-          );
-          if (sealEventString) {
-            const sealEvent = JSON.parse(sealEventString);
-            if (sealEvent?.kind === 13) {
-              const messageEventString = await signer!.decrypt(
-                sealEvent.pubkey,
-                sealEvent.content
-              );
-              if (messageEventString) {
-                const messageEventCheck = JSON.parse(messageEventString);
-                if (messageEventCheck?.pubkey === sealEvent.pubkey) {
-                  messageEvent = messageEventCheck;
-                }
-              } else {
-                continue;
-              }
+        if (!complete) {
+          const now = Math.floor(Date.now() / 1000);
+          for (const [id, event] of chatMessagesFromCache) {
+            if (
+              eventsToUnwrap.has(id) ||
+              !verifyEvent(event) ||
+              !event.tags.some(
+                ([name, value]) => name === "p" && value === userPubkey
+              )
+            ) {
+              continue;
             }
-          } else {
-            continue;
+
+            const expirationTag = event.tags.find(
+              ([name]) => name === "expiration"
+            );
+            if (expirationTag) {
+              const expiration = Number(expirationTag[1]);
+              if (!Number.isSafeInteger(expiration) || expiration <= now)
+                continue;
+            }
+            eventsToUnwrap.set(id, event);
           }
+        }
+
+        for (const event of eventsToUnwrap.values()) {
+          // Anyone can send a gift wrap to this pubkey. Skip anything that
+          // does not unwrap cleanly instead of failing the whole inbox.
+          const rumor = await unwrapGiftWrap(event, signer!);
+          if (!rumor) continue;
+          // Rumors are unsigned; sig is blanked below.
+          const messageEvent = rumor as NostrEvent;
+
           const senderPubkey = messageEvent.pubkey;
 
           const tagsMap: Map<string, string> = new Map(
-            messageEvent.tags.map(([k, v]: [string, string]) => [k, v])
+            messageEvent.tags.map(([k, v]) => [k, v] as [string, string])
           );
           const subject = tagsMap.has("subject")
             ? tagsMap.get("subject")
@@ -1387,6 +1387,8 @@ export const fetchGiftWrappedChatsAndMessages = async (
             subject !== "payment-change" &&
             subject !== "order-receipt" &&
             subject !== "shipping-info" &&
+            subject !== RETURN_REQUEST_SUBJECT &&
+            subject !== ADDRESS_CHANGE_SUBJECT &&
             subject !== "zapsnag-order"
           ) {
             continue;
@@ -1399,29 +1401,20 @@ export const fetchGiftWrappedChatsAndMessages = async (
             );
             continue;
           }
-          const cachedMessage = chatMessagesFromCache.get(event.id);
-          let chatMessage: NostrMessageEvent;
-          if (cachedMessage) {
-            chatMessage = {
-              ...messageEvent,
-              sig: "",
-              read: cachedMessage.read,
-              wrappedEventId: event.id,
-            };
-          } else {
-            chatMessage = {
-              ...messageEvent,
-              sig: "",
-              read: false,
-              wrappedEventId: event.id,
-            };
-          }
+          const chatMessage: NostrMessageEvent = {
+            ...messageEvent,
+            sig: "",
+            read: chatMessagesFromCache.get(event.id)?.is_read === true,
+            wrappedEventId: event.id,
+          };
           if (senderPubkey === userPubkey) {
             addToChatsMap(recipientPubkey, chatMessage);
           } else {
             addToChatsMap(senderPubkey, chatMessage);
           }
         }
+
+        if (relayFailure && chatsMap.size === 0) throw relayFailure.cause;
 
         chatsMap.forEach((value) => {
           value.sort(
@@ -1462,188 +1455,128 @@ export const fetchReviews = async (
   merchantScoresMap: Map<string, number[]>;
   productReviewsMap: Map<string, Map<string, Map<string, string[][]>>>;
 }> => {
-  return new Promise(async function (resolve, reject) {
-    try {
-      const addresses = products
-        .map((product) => {
-          const dTag = product.tags.find(
-            (tag: string[]) => tag[0] === "d"
-          )?.[1];
-          if (!dTag) return null;
-          return `a:${product.kind}:${product.pubkey}:${dTag}`;
-        })
-        .filter((address): address is string => address !== null);
+  const addresses = new Set(
+    products
+      .map((product) => {
+        const dTag = product.tags.find((tag: string[]) => tag[0] === "d")?.[1];
+        if (!dTag) return null;
+        return `a:${product.kind}:${product.pubkey}:${dTag}`;
+      })
+      .filter((address): address is string => address !== null)
+  );
 
-      const productReviewsMap = new Map<
-        string,
-        Map<string, Map<string, string[][]>>
-      >();
+  // Newest review per reviewer and product. Reviews are replaceable, so an
+  // older copy must never win over a newer one, wherever it was fetched from.
+  const latestReviews = new Map<string, NostrEvent>();
 
-      const reviewScoreTracker = new Map<
-        string,
-        { score: number; created_at: number }
-      >();
-      const getReviewScoreKey = (
-        merchantPubkey: string,
-        productDTag: string,
-        reviewerPubkey: string
-      ) => `${merchantPubkey}:${productDTag}:${reviewerPubkey}`;
+  const addReviewEvent = (event: NostrEvent) => {
+    if (!event || !Array.isArray(event.tags)) return;
+    const addressTag = event.tags.find((tag) => tag[0] === "d")?.[1];
+    if (!addressTag || !addresses.has(addressTag)) return;
 
-      const processReviewEvent = (event: NostrEvent, addressTag: string) => {
-        const [_, _kind, merchantPubkey, productDTag] = addressTag.split(":");
-        if (!merchantPubkey || !productDTag) return;
+    const [, , merchantPubkey, ...dTagParts] = addressTag.split(":");
+    const productDTag = dTagParts.join(":");
+    if (!merchantPubkey || !productDTag) return;
 
-        const ratingTags = event.tags.filter(
-          (tag: string[]) => tag[0] === "rating"
-        );
-        const commentArray = ["comment", event.content];
-        ratingTags.unshift(commentArray);
+    // Sellers cannot review their own products.
+    if (event.pubkey === merchantPubkey) return;
 
-        const scoreKey = getReviewScoreKey(
-          merchantPubkey,
-          productDTag,
-          event.pubkey
-        );
-        const score = calculateWeightedScore(event.tags);
-        const existingScore = reviewScoreTracker.get(scoreKey);
+    const key = `${merchantPubkey}:${productDTag}:${event.pubkey}`;
+    const existing = latestReviews.get(key);
+    latestReviews.set(
+      key,
+      existing ? selectPreferredReplaceableEvent(event, existing) : event
+    );
+  };
 
-        if (!existingScore || event.created_at > existingScore.created_at) {
-          reviewScoreTracker.set(scoreKey, {
-            score,
-            created_at: event.created_at,
-          });
-        }
+  const buildMaps = () => {
+    const merchantScoresMap = new Map<string, number[]>();
+    const productReviewsMap = new Map<
+      string,
+      Map<string, Map<string, string[][]>>
+    >();
 
-        if (!productReviewsMap.has(merchantPubkey)) {
-          productReviewsMap.set(merchantPubkey, new Map());
-        }
+    for (const event of latestReviews.values()) {
+      const score = getReviewScore(event.tags);
+      if (score === null) continue;
 
-        const merchantProducts = productReviewsMap.get(merchantPubkey)!;
-        if (!merchantProducts.has(productDTag)) {
-          merchantProducts.set(productDTag, new Map());
-        }
+      const [, , merchantPubkey, ...dTagParts] = event.tags
+        .find((tag) => tag[0] === "d")![1]!
+        .split(":");
+      const productDTag = dTagParts.join(":");
 
-        const productReviews = merchantProducts.get(productDTag)!;
-        const createdAt = event.created_at;
-        const existingReview = productReviews.get(event.pubkey);
+      const scores = merchantScoresMap.get(merchantPubkey!) ?? [];
+      scores.push(score);
+      merchantScoresMap.set(merchantPubkey!, scores);
 
-        if (
-          !existingReview ||
-          createdAt >
-            Number(existingReview.find((item) => item[0] === "created_at")?.[1])
-        ) {
-          const updatedReview = existingReview
-            ? existingReview.map((item) => {
-                if (item[0] === "created_at") {
-                  return ["created_at", createdAt.toString()];
-                }
-                return item;
-              })
-            : [...ratingTags, ["created_at", createdAt.toString()]];
-
-          productReviews.set(event.pubkey, updatedReview);
-        }
-      };
-
-      // First load from database
-      try {
-        const response = await fetch("/api/db/fetch-reviews");
-        if (!response.ok) throw new Error("Failed to fetch reviews");
-        const reviewsFromDb = await response.json();
-
-        for (const event of reviewsFromDb) {
-          const addressTag = event.tags.find(
-            (tag: string[]) => tag[0] === "d"
-          )?.[1];
-          if (!addressTag || !addresses.includes(addressTag)) continue;
-          processReviewEvent(event, addressTag);
-        }
-
-        if (reviewScoreTracker.size > 0 || productReviewsMap.size > 0) {
-          const merchantScoresMap = new Map<string, number[]>();
-          reviewScoreTracker.forEach(({ score }, key) => {
-            const merchantPubkey = key.split(":")[0]!;
-            if (!merchantScoresMap.has(merchantPubkey)) {
-              merchantScoresMap.set(merchantPubkey, []);
-            }
-            merchantScoresMap.get(merchantPubkey)!.push(score);
-          });
-
-          const cleanedProductReviewsMap = new Map(productReviewsMap);
-          cleanedProductReviewsMap.forEach((merchantProducts) => {
-            merchantProducts.forEach((productReviews) => {
-              productReviews.forEach((review, reviewerPubkey) => {
-                const cleanedReview = review.filter(
-                  (item) => item[0] !== "created_at"
-                );
-                if (cleanedReview.length > 0) {
-                  productReviews.set(reviewerPubkey, cleanedReview);
-                }
-              });
-            });
-          });
-          editReviewsContext(
-            merchantScoresMap,
-            cleanedProductReviewsMap,
-            false
-          );
-        }
-      } catch (error) {
-        console.error("Failed to fetch reviews from database: ", error);
-      }
-
-      const reviewsFilter: Filter = {
-        kinds: [31555],
-        "#d": addresses,
-      };
-
-      const fetchedEvents = await nostr.fetch([reviewsFilter], {}, relays);
-
-      for (const event of fetchedEvents) {
-        const addressTag = event.tags.find((tag) => tag[0] === "d")?.[1];
-        if (!addressTag) continue;
-        processReviewEvent(event, addressTag);
-      }
-
-      const merchantScoresMap = new Map<string, number[]>();
-      reviewScoreTracker.forEach(({ score }, key) => {
-        const merchantPubkey = key.split(":")[0]!;
-        if (!merchantScoresMap.has(merchantPubkey)) {
-          merchantScoresMap.set(merchantPubkey, []);
-        }
-        merchantScoresMap.get(merchantPubkey)!.push(score);
-      });
-
-      productReviewsMap.forEach((merchantProducts) => {
-        merchantProducts.forEach((productReviews) => {
-          productReviews.forEach((review, reviewerPubkey) => {
-            const cleanedReview = review.filter(
-              (item) => item[0] !== "created_at"
-            );
-            if (cleanedReview.length > 0) {
-              productReviews.set(reviewerPubkey, cleanedReview);
-            }
-          });
-        });
-      });
-
-      editReviewsContext(merchantScoresMap, productReviewsMap, false);
-
-      // Cache reviews to database via API (only valid events)
-      const validReviews = fetchedEvents.filter(
-        (e) => e.id && e.sig && e.pubkey && e.kind === 31555
+      const ratingTags = [...getCountedRatings(event.tags)].map(
+        ([category, value]) => ["rating", String(value), category]
       );
-      if (validReviews.length > 0) {
-        cacheEventsToDatabase(validReviews).catch((error) =>
-          console.error("Failed to cache reviews to database:", error)
-        );
-      }
 
-      resolve({ merchantScoresMap, productReviewsMap });
-    } catch (error) {
-      reject(error);
+      const merchantProducts =
+        productReviewsMap.get(merchantPubkey!) ??
+        new Map<string, Map<string, string[][]>>();
+      const productReviews =
+        merchantProducts.get(productDTag) ?? new Map<string, string[][]>();
+      productReviews.set(event.pubkey, [
+        ["comment", event.content],
+        ["created_at", String(event.created_at)],
+        // Seller replies reference the review event by id (NIP-22).
+        ["event_id", event.id],
+        ...ratingTags,
+      ]);
+      merchantProducts.set(productDTag, productReviews);
+      productReviewsMap.set(merchantPubkey!, merchantProducts);
     }
-  });
+
+    return { merchantScoresMap, productReviewsMap };
+  };
+
+  // First load from database
+  try {
+    const response = await fetch("/api/db/fetch-reviews");
+    if (!response.ok) throw new Error("Failed to fetch reviews");
+    const reviewsFromDb = await response.json();
+
+    for (const event of reviewsFromDb) addReviewEvent(event);
+
+    const { merchantScoresMap, productReviewsMap } = buildMaps();
+    if (merchantScoresMap.size > 0) {
+      editReviewsContext(merchantScoresMap, productReviewsMap, false);
+    }
+  } catch (error) {
+    console.error("Failed to fetch reviews from database: ", error);
+  }
+
+  const reviewsFilter: Filter = {
+    kinds: [31555],
+    "#d": [...addresses],
+  };
+
+  // A failed relay fetch keeps the reviews already loaded from the DB.
+  let fetchedEvents: NostrEvent[] = [];
+  try {
+    fetchedEvents = await nostr.fetch([reviewsFilter], {}, relays);
+  } catch (error) {
+    console.error("Failed to fetch reviews from relays: ", error);
+  }
+
+  for (const event of fetchedEvents) addReviewEvent(event);
+
+  const { merchantScoresMap, productReviewsMap } = buildMaps();
+  editReviewsContext(merchantScoresMap, productReviewsMap, false);
+
+  // Cache reviews to database via API (only valid events)
+  const validReviews = fetchedEvents.filter(
+    (e) => e.id && e.sig && e.pubkey && e.kind === 31555
+  );
+  if (validReviews.length > 0) {
+    cacheEventsToDatabase(validReviews).catch((error) =>
+      console.error("Failed to cache reviews to database:", error)
+    );
+  }
+
+  return { merchantScoresMap, productReviewsMap };
 };
 
 export const fetchAllFollows = async (
@@ -1873,6 +1806,30 @@ export const fetchAllFollows = async (
   };
 };
 
+const uniqueTagValues = (tags: string[][]) => [
+  ...new Set(tags.flatMap((tag) => (tag[1] ? [tag[1]] : []))),
+];
+
+// Relay and Blossom server lists are replaceable events: the newest one is the
+// whole list. Merging in older copies would bring back entries the user removed.
+const parseLatestRelayList = (events: NostrEvent[]) => {
+  const tags = (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
+    (tag) => tag[0] === "r"
+  );
+  return {
+    relayList: uniqueTagValues(tags.filter((tag) => !tag[2])),
+    readRelayList: uniqueTagValues(tags.filter((tag) => tag[2] === "read")),
+    writeRelayList: uniqueTagValues(tags.filter((tag) => tag[2] === "write")),
+  };
+};
+
+const parseLatestBlossomServers = (events: NostrEvent[]) =>
+  uniqueTagValues(
+    (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
+      (tag) => tag[0] === "server"
+    )
+  );
+
 export const fetchAllRelays = async (
   nostr: NostrManager,
   signer: NostrSigner | undefined,
@@ -1890,13 +1847,6 @@ export const fetchAllRelays = async (
 }> => {
   return new Promise(async function (resolve, reject) {
     try {
-      const relayList: string[] = [];
-      const relaySet: Set<string> = new Set();
-      const readRelayList: string[] = [];
-      const readRelaySet: Set<string> = new Set();
-      const writeRelayList: string[] = [];
-      const writeRelaySet: Set<string> = new Set();
-
       const userPubkey = await signer?.getPubKey?.();
       if (!userPubkey) {
         resolve({
@@ -1908,49 +1858,21 @@ export const fetchAllRelays = async (
       }
 
       // Load from database first
+      let relayEventsFromDb: NostrEvent[] = [];
       try {
         const response = await fetch(
           `/api/db/fetch-relays?pubkey=${userPubkey}`
         );
         if (!response.ok) throw new Error("Failed to fetch relay config");
-        const relayEventsFromDb = await response.json();
+        relayEventsFromDb = await response.json();
 
-        for (const event of relayEventsFromDb) {
-          const validRelays = event.tags.filter(
-            (tag: string[]) => tag[0] === "r" && !tag[2]
-          );
-          const validReadRelays = event.tags.filter(
-            (tag: string[]) => tag[0] === "r" && tag[2] === "read"
-          );
-          const validWriteRelays = event.tags.filter(
-            (tag: string[]) => tag[0] === "r" && tag[2] === "write"
-          );
-
-          validRelays.forEach((tag: string[]) => relaySet.add(tag[1]!));
-          relayList.push(
-            ...validRelays
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-
-          validReadRelays.forEach((tag: string[]) => readRelaySet.add(tag[1]!));
-          readRelayList.push(
-            ...validReadRelays
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-
-          validWriteRelays.forEach((tag: string[]) =>
-            writeRelaySet.add(tag[1]!)
-          );
-          writeRelayList.push(
-            ...validWriteRelays
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-        }
-
-        if (relayList.length > 0) {
+        const { relayList, readRelayList, writeRelayList } =
+          parseLatestRelayList(relayEventsFromDb);
+        if (
+          relayList.length > 0 ||
+          readRelayList.length > 0 ||
+          writeRelayList.length > 0
+        ) {
           editRelaysContext(relayList, readRelayList, writeRelayList, false);
         }
       } catch (error) {
@@ -1977,46 +1899,17 @@ export const fetchAllRelays = async (
         );
       }
 
-      for (const event of fetchedEvents) {
-        const validRelays = event.tags.filter(
-          (tag) => tag[0] === "r" && !tag[2]
-        );
-
-        const validReadRelays = event.tags.filter(
-          (tag) => tag[0] === "r" && tag[2] === "read"
-        );
-
-        const validWriteRelays = event.tags.filter(
-          (tag) => tag[0] === "r" && tag[2] === "write"
-        );
-
-        validRelays.forEach((tag) => {
-          if (tag[1] && !relaySet.has(tag[1])) {
-            relaySet.add(tag[1]);
-            relayList.push(tag[1]);
-          }
-        });
-
-        validReadRelays.forEach((tag) => {
-          if (tag[1] && !readRelaySet.has(tag[1])) {
-            readRelaySet.add(tag[1]);
-            readRelayList.push(tag[1]);
-          }
-        });
-
-        validWriteRelays.forEach((tag) => {
-          if (tag[1] && !writeRelaySet.has(tag[1])) {
-            writeRelaySet.add(tag[1]);
-            writeRelayList.push(tag[1]);
-          }
-        });
-      }
-      editRelaysContext(relayList, readRelayList, writeRelayList, false);
-      resolve({
-        relayList: relayList,
-        readRelayList: readRelayList,
-        writeRelayList: writeRelayList,
-      });
+      const latest = parseLatestRelayList([
+        ...relayEventsFromDb,
+        ...fetchedEvents,
+      ]);
+      editRelaysContext(
+        latest.relayList,
+        latest.readRelayList,
+        latest.writeRelayList,
+        false
+      );
+      resolve(latest);
     } catch (error) {
       reject(error);
     }
@@ -2033,9 +1926,6 @@ export const fetchAllBlossomServers = async (
 }> => {
   return new Promise(async function (resolve, reject) {
     try {
-      const blossomServers: string[] = [];
-      const blossomSet: Set<string> = new Set();
-
       const userPubkey = await signer?.getPubKey?.();
       if (!userPubkey) {
         resolve({
@@ -2045,27 +1935,15 @@ export const fetchAllBlossomServers = async (
       }
 
       // Load from database first
+      let blossomEventsFromDb: NostrEvent[] = [];
       try {
         const response = await fetch(
           `/api/db/fetch-blossom?pubkey=${userPubkey}`
         );
         if (!response.ok) throw new Error("Failed to fetch blossom config");
-        const blossomEventsFromDb = await response.json();
+        blossomEventsFromDb = await response.json();
 
-        for (const event of blossomEventsFromDb) {
-          const validBlossomServers = event.tags.filter(
-            (tag: string[]) => tag[0] === "server"
-          );
-          validBlossomServers.forEach((tag: string[]) =>
-            blossomSet.add(tag[1]!)
-          );
-          blossomServers.push(
-            ...validBlossomServers
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-        }
-
+        const blossomServers = parseLatestBlossomServers(blossomEventsFromDb);
         if (blossomServers.length > 0) {
           editBlossomContext(blossomServers, false);
         }
@@ -2097,22 +1975,12 @@ export const fetchAllBlossomServers = async (
         );
       }
 
-      for (const event of fetchedEvents) {
-        const validBlossomServers = event.tags.filter(
-          (tag) => tag[0] === "server"
-        );
-
-        validBlossomServers.forEach((tag) => {
-          if (tag[1] && !blossomSet.has(tag[1])) {
-            blossomSet.add(tag[1]);
-            blossomServers.push(tag[1]);
-          }
-        });
-      }
+      const blossomServers = parseLatestBlossomServers([
+        ...blossomEventsFromDb,
+        ...fetchedEvents,
+      ]);
       editBlossomContext(blossomServers, false);
-      resolve({
-        blossomServers: blossomServers,
-      });
+      resolve({ blossomServers });
     } catch (error) {
       reject(error);
     }
@@ -2202,6 +2070,7 @@ export const fetchCashuWallet = async (
   proofEvents: any[];
   cashuMints: string[];
   cashuProofs: Proof[];
+  spentProofSecrets?: Set<string>;
   cashuPubkey?: string;
   cashuPrivkey?: string;
 }> => {
@@ -2223,9 +2092,12 @@ export const fetchCashuWallet = async (
       let mostRecentWalletEvent: NostrEvent | null = null;
       const proofEvents: any[] = [];
       const cashuRelays: string[] = [];
-      const cashuMints: string[] = [];
+      let cashuMints: string[] = [];
       const cashuMintSet: Set<string> = new Set();
-      let latestKeypair: LatestWalletKeypair | null = null;
+      let walletConfig: WalletConfigState = {
+        latestKeypair: null,
+        preferredMintConfig: null,
+      };
       let cashuProofs: Proof[] = [...tokens]; // Start with existing tokens
       const incomingSpendingHistory: [][] = [];
 
@@ -2244,12 +2116,12 @@ export const fetchCashuWallet = async (
                 userPubkey,
                 event.content
               );
-              latestKeypair = applyWalletConfigContent(
+              walletConfig = applyWalletConfigContent(
                 decrypted,
-                event.created_at,
+                event,
                 cashuMintSet,
                 cashuMints,
-                latestKeypair
+                walletConfig
               );
             } catch (error) {
               console.error(
@@ -2371,12 +2243,12 @@ export const fetchCashuWallet = async (
                 userPubkey,
                 event.content
               );
-              latestKeypair = applyWalletConfigContent(
+              walletConfig = applyWalletConfigContent(
                 decrypted,
-                event.created_at,
+                event,
                 cashuMintSet,
                 cashuMints,
-                latestKeypair
+                walletConfig
               );
             } catch (decryptError) {
               console.error(
@@ -2427,6 +2299,18 @@ export const fetchCashuWallet = async (
         }
       }
 
+      // Shopstr uses the first mint for wallet actions. Keep the config's
+      // order ahead of mints discovered from proofs or legacy events.
+      if (walletConfig.preferredMintConfig) {
+        cashuMints = [
+          ...new Set([
+            ...walletConfig.preferredMintConfig.mints,
+            ...cashuMints,
+          ]),
+        ];
+      }
+
+      let { latestKeypair } = walletConfig;
       // Generate a new wallet identity only when the relay fetch definitively
       // returned (even if empty). A failed relay fetch means we cannot confirm
       // that no identity exists — generating one would silently replace a real
@@ -2533,6 +2417,7 @@ export const fetchCashuWallet = async (
 
       // Remove spent proofs and handle spending history
       const eventsToDelete: string[] = [];
+      const spentProofSecrets = new Set<string>();
 
       for (const mint of cashuMints) {
         try {
@@ -2541,11 +2426,12 @@ export const fetchCashuWallet = async (
 
           // Filter proofs for this specific mint
           const mintProofs = cashuProofs.filter((proof) => {
-            // Check if this proof belongs to this mint by checking keyset compatibility
+            // Match by secret: another mint can copy a keyset ID, and must not
+            // be able to report proofs it did not issue as spent
             return proofEvents.some(
               (pe) =>
                 pe.mint === mint &&
-                pe.proofs.some((p: Proof) => p.id === proof.id)
+                pe.proofs.some((p: Proof) => p.secret === proof.secret)
             );
           });
 
@@ -2562,16 +2448,14 @@ export const fetchCashuWallet = async (
                 .map((state) => state.Y)
             );
 
-            // Remove spent proofs (compare by secret, not reference)
-            cashuProofs = cashuProofs.filter((proof) => {
-              const mintProofIndex = mintProofs.findIndex(
-                (mp) => mp.secret === proof.secret
-              );
-              if (mintProofIndex !== -1) {
-                return !spentYs.has(Ys[mintProofIndex]!);
-              }
-              return true;
+            mintProofs.forEach((proof, index) => {
+              if (spentYs.has(Ys[index]!)) spentProofSecrets.add(proof.secret);
             });
+
+            // Remove spent proofs (compare by secret, not reference)
+            cashuProofs = cashuProofs.filter(
+              (proof) => !spentProofSecrets.has(proof.secret)
+            );
 
             // Mark fully spent proof events for deletion
             for (const proofEvent of proofEvents) {
@@ -2631,14 +2515,16 @@ export const fetchCashuWallet = async (
             )
         );
 
-        // Add back proofs that were created but not spent
+        // Add back proofs that were created but not spent. History can miss a
+        // spend, so the mint's answer wins.
         const proofIdsToAddBack = inProofIds.filter(
           (id) => !outProofIds.includes(id)
         );
 
         const proofsToAddBack = proofEvents
           .filter((event) => proofIdsToAddBack.includes(event.id))
-          .flatMap((event) => event.proofs);
+          .flatMap((event) => event.proofs)
+          .filter((proof: Proof) => !spentProofSecrets.has(proof.secret));
 
         cashuProofs = getUniqueProofs([...cashuProofs, ...proofsToAddBack]);
 
@@ -2683,6 +2569,7 @@ export const fetchCashuWallet = async (
         proofEvents: proofEvents,
         cashuMints: cashuMints,
         cashuProofs: cashuProofs,
+        spentProofSecrets,
         ...(latestKeypair?.cashuPubkey !== undefined &&
         latestKeypair?.cashuPrivkey !== undefined
           ? {
@@ -2718,7 +2605,7 @@ export const fetchAllCommunities = async (
             for (const event of communitiesFromDb) {
               const community = parseCommunityEvent(event);
               if (community) {
-                dbCommunityMap.set(community.id, community);
+                addLatestCommunity(dbCommunityMap, community);
               }
             }
             if (dbCommunityMap.size > 0) {
@@ -2742,10 +2629,7 @@ export const fetchAllCommunities = async (
       for (const event of fetchedEvents) {
         const community = parseCommunityEvent(event);
         if (community) {
-          const existing = communityMap.get(community.id);
-          if (!existing || community.createdAt >= existing.createdAt) {
-            communityMap.set(community.id, community);
-          }
+          addLatestCommunity(communityMap, community);
         }
       }
 
@@ -2768,11 +2652,59 @@ export const fetchAllCommunities = async (
   });
 };
 
+async function fetchRetractedApprovalIds(
+  nostr: NostrManager,
+  approvals: NostrEvent[],
+  relays: string[],
+  localRetraction?: NostrEvent
+): Promise<Set<string>> {
+  const authorsById = new Map(
+    approvals.map((approval) => [approval.id, approval.pubkey])
+  );
+  const approvalIds = [...authorsById.keys()];
+  const batches: string[][] = [];
+  for (let i = 0; i < approvalIds.length; i += COMMUNITY_POST_BATCH_SIZE) {
+    batches.push(approvalIds.slice(i, i + COMMUNITY_POST_BATCH_SIZE));
+  }
+  const relayResults = await mapWithConcurrency(
+    batches,
+    COMMUNITY_POST_BATCH_CONCURRENCY,
+    async (ids) => {
+      try {
+        // Older Shopstr retractions don't have a k tag.
+        return await nostr.fetch(
+          [{ kinds: [5], "#e": ids }],
+          {},
+          relays,
+          COMMUNITY_RETRACTION_TIMEOUT_MS
+        );
+      } catch (error) {
+        console.warn("Failed to fetch community approval retractions:", error);
+        return [];
+      }
+    }
+  );
+
+  const retractions = relayResults.flat();
+  if (localRetraction) retractions.push(localRetraction);
+  const retractedIds = new Set<string>();
+  for (const event of retractions) {
+    if (event.kind !== 5) continue;
+    for (const [name, id] of event.tags) {
+      if (name === "e" && id && authorsById.get(id) === event.pubkey) {
+        retractedIds.add(id);
+      }
+    }
+  }
+  return retractedIds;
+}
+
 // returns CommunityPost[] (posts augmented with approval metadata)
 export const fetchCommunityPosts = async (
   nostr: NostrManager,
   community: Community,
-  limit: number = 20
+  limit: number = 20,
+  localRetraction?: NostrEvent
 ): Promise<NostrEvent[]> => {
   return new Promise(async (resolve, reject) => {
     if (!community) {
@@ -2815,14 +2747,21 @@ export const fetchCommunityPosts = async (
       const validApprovals = approvalEvents.filter((ap) =>
         community.moderators.includes(ap.pubkey)
       );
+      const retractedIds = await fetchRetractedApprovalIds(
+        nostr,
+        validApprovals,
+        [...new Set([...approvalRelays, ...combinedRelays])],
+        localRetraction
+      );
 
-      // map post id -> single approval (take latest per approver)
+      // Use the latest remaining approval for each post.
       const approvalByPostId: Map<
         string,
         { approvalId: string; approver: string; created_at: number }
       > = new Map();
 
       for (const ap of validApprovals) {
+        if (retractedIds.has(ap.id)) continue;
         const eTags = ap.tags
           .filter((t) => t[0] === "e")
           .map((t) => t[1])
@@ -2849,12 +2788,14 @@ export const fetchCommunityPosts = async (
       const requestRelays = community.relays.requests.length
         ? community.relays.requests
         : combinedRelays;
-      const batchSize = 50;
       const postEvents: NostrEvent[] = [];
       const batches: string[][] = [];
-      for (let i = 0; i < approvedEventIds.length; i += batchSize) {
-        const batchIds = approvedEventIds.slice(i, i + batchSize);
-        if (batchIds.length > 0) batches.push(batchIds);
+      for (
+        let i = 0;
+        i < approvedEventIds.length;
+        i += COMMUNITY_POST_BATCH_SIZE
+      ) {
+        batches.push(approvedEventIds.slice(i, i + COMMUNITY_POST_BATCH_SIZE));
       }
       const batchResults = await mapWithConcurrency(
         batches,
@@ -2898,7 +2839,8 @@ export const fetchCommunityPosts = async (
 export const fetchPendingPosts = async (
   nostr: NostrManager,
   community: Community,
-  limit: number = 20
+  limit: number = 20,
+  localRetraction?: NostrEvent
 ): Promise<NostrEvent[]> => {
   return new Promise(async (resolve, reject) => {
     try {
@@ -2907,7 +2849,8 @@ export const fetchPendingPosts = async (
       const approvedPostEvents = await fetchCommunityPosts(
         nostr,
         community,
-        limit * 2
+        limit * 2,
+        localRetraction
       );
       const approvedPostIds = new Set(approvedPostEvents.map((p) => p.id));
 

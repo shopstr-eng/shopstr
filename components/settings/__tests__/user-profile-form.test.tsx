@@ -18,74 +18,68 @@ jest.mock("next/router", () => ({
   useRouter: jest.fn(() => ({ push: mockRouterPush })),
 }));
 
-jest.mock(
-  "@heroui/react",
-  () => ({
-    Button: ({
-      children,
-      isDisabled,
-      isLoading,
-      onClick,
-      onKeyDown,
-      type,
-    }: any) => (
-      <button
-        type={type || "button"}
-        disabled={isDisabled || isLoading}
-        onClick={onClick}
-        onKeyDown={onKeyDown}
+jest.mock("@heroui/react", () => ({
+  Button: ({
+    children,
+    isDisabled,
+    isLoading,
+    onClick,
+    onKeyDown,
+    type,
+  }: any) => (
+    <button
+      type={type || "button"}
+      disabled={isDisabled || isLoading}
+      onClick={onClick}
+      onKeyDown={onKeyDown}
+    >
+      {children}
+    </button>
+  ),
+  Input: ({ label, value, onChange, onBlur, type = "text" }: any) => (
+    <label>
+      {label}
+      <input
+        aria-label={label}
+        type={type}
+        value={value}
+        onChange={onChange}
+        onBlur={onBlur}
+      />
+    </label>
+  ),
+  Image: ({ src, alt, className }: any) => (
+    <img src={src} alt={alt} className={className} />
+  ),
+  Select: ({ label, selectedKeys, onChange, onBlur, children }: any) => (
+    <label>
+      {label}
+      <select
+        aria-label={label}
+        value={selectedKeys?.[0] ?? ""}
+        onChange={onChange}
+        onBlur={onBlur}
       >
         {children}
-      </button>
-    ),
-    Input: ({ label, value, onChange, onBlur, type = "text" }: any) => (
-      <label>
-        {label}
-        <input
-          aria-label={label}
-          type={type}
-          value={value}
-          onChange={onChange}
-          onBlur={onBlur}
-        />
-      </label>
-    ),
-    Image: ({ src, alt, className }: any) => (
-      <img src={src} alt={alt} className={className} />
-    ),
-    Select: ({ label, selectedKeys, onChange, onBlur, children }: any) => (
-      <label>
-        {label}
-        <select
-          aria-label={label}
-          value={selectedKeys?.[0] ?? ""}
-          onChange={onChange}
-          onBlur={onBlur}
-        >
-          {children}
-        </select>
-      </label>
-    ),
-    SelectItem: ({ children, value, ...props }: any) => {
-      const optionLabel = Array.isArray(children)
-        ? children.join("")
-        : children;
-      const optionValue =
-        value ??
-        (typeof optionLabel === "string" && optionLabel.includes("Lightning")
-          ? "lightning"
-          : "ecash");
+      </select>
+    </label>
+  ),
+  SelectItem: ({ children, value, ...props }: any) => {
+    const optionLabel = Array.isArray(children) ? children.join("") : children;
+    const optionValue =
+      value ??
+      (typeof optionLabel === "string" && optionLabel.includes("Lightning")
+        ? "lightning"
+        : "ecash");
 
-      return (
-        <option value={optionValue} {...props}>
-          {children}
-        </option>
-      );
-    },
-    Tooltip: ({ children }: any) => <>{children}</>,
-  }),
-  { virtual: true }
-);
+    return (
+      <option value={optionValue} {...props}>
+        {children}
+      </option>
+    );
+  },
+  Tooltip: ({ children }: any) => <>{children}</>,
+}));
 
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   createNostrProfileEvent: jest.fn(),
@@ -96,74 +90,68 @@ jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
 }));
 const mockCreateNostrProfileEvent = createNostrProfileEvent as jest.Mock;
 
-jest.mock(
-  "@heroui/react",
-  () => ({
-    Button: ({
-      children,
-      isDisabled,
-      isLoading,
-      onClick,
-      onKeyDown,
-      type,
-    }: any) => (
-      <button
-        type={type || "button"}
-        disabled={isDisabled || isLoading}
-        onClick={onClick}
-        onKeyDown={onKeyDown}
+jest.mock("@heroui/react", () => ({
+  Button: ({
+    children,
+    isDisabled,
+    isLoading,
+    onClick,
+    onKeyDown,
+    type,
+  }: any) => (
+    <button
+      type={type || "button"}
+      disabled={isDisabled || isLoading}
+      onClick={onClick}
+      onKeyDown={onKeyDown}
+    >
+      {children}
+    </button>
+  ),
+  Input: ({ label, value, onChange, onBlur, type = "text" }: any) => (
+    <label>
+      {label}
+      <input
+        aria-label={label}
+        type={type}
+        value={value}
+        onChange={onChange}
+        onBlur={onBlur}
+      />
+    </label>
+  ),
+  Image: ({ src, alt, className }: any) => (
+    <img src={src} alt={alt} className={className} />
+  ),
+  Select: ({ label, selectedKeys, onChange, onBlur, children }: any) => (
+    <label>
+      {label}
+      <select
+        aria-label={label}
+        value={selectedKeys?.[0] ?? ""}
+        onChange={onChange}
+        onBlur={onBlur}
       >
         {children}
-      </button>
-    ),
-    Input: ({ label, value, onChange, onBlur, type = "text" }: any) => (
-      <label>
-        {label}
-        <input
-          aria-label={label}
-          type={type}
-          value={value}
-          onChange={onChange}
-          onBlur={onBlur}
-        />
-      </label>
-    ),
-    Image: ({ src, alt, className }: any) => (
-      <img src={src} alt={alt} className={className} />
-    ),
-    Select: ({ label, selectedKeys, onChange, onBlur, children }: any) => (
-      <label>
-        {label}
-        <select
-          aria-label={label}
-          value={selectedKeys?.[0] ?? ""}
-          onChange={onChange}
-          onBlur={onBlur}
-        >
-          {children}
-        </select>
-      </label>
-    ),
-    SelectItem: ({ children, value, ...props }: any) => {
-      const optionLabel = Array.isArray(children)
-        ? children.join("")
-        : children;
-      const optionValue =
-        value ??
-        (typeof optionLabel === "string" && optionLabel.includes("Lightning")
-          ? "lightning"
-          : "ecash");
+      </select>
+    </label>
+  ),
+  SelectItem: ({ children, value, ...props }: any) => {
+    const optionLabel = Array.isArray(children) ? children.join("") : children;
+    const optionValue =
+      value ??
+      (typeof optionLabel === "string" && optionLabel.includes("Lightning")
+        ? "lightning"
+        : "ecash");
 
-      return (
-        <option value={optionValue} {...props}>
-          {children}
-        </option>
-      );
-    },
-    Tooltip: ({ children }: any) => <>{children}</>,
-  }),
-  { virtual: true }
-);
+    return (
+      <option value={optionValue} {...props}>
+        {children}
+      </option>
+    );
+  },
+  Tooltip: ({ children }: any) => <>{children}</>,
+}));
 
 jest.mock("@/components/utility-components/file-uploader", () => ({
   FileUploaderButton: jest.fn(

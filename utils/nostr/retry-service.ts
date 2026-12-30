@@ -5,6 +5,7 @@ import {
   clearFailedRelayPublish,
 } from "@/utils/db/db-client";
 import { newPromiseWithTimeout } from "@/utils/timeout";
+import { countAcceptingRelays } from "./relay-results";
 
 export async function retryFailedRelayPublishes(
   nostr: NostrManager,
@@ -31,7 +32,10 @@ export async function retryFailedRelayPublishes(
         await newPromiseWithTimeout(
           async (resolve, reject) => {
             try {
-              await nostr.publish(event, relays);
+              const results = await nostr.publish(event, relays);
+              if (countAcceptingRelays(results) === 0) {
+                throw new Error("No relay accepted the event.");
+              }
               resolve(undefined);
             } catch (err) {
               reject(err as Error);

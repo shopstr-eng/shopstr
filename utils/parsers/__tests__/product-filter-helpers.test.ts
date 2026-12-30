@@ -4,6 +4,7 @@ import {
   productSatisfiesPriceFilter,
   productSatisfiesSearchFilter,
   productSatisfiesAllFilters,
+  sortProducts,
 } from "../product-filter-helpers";
 import { ProductData } from "../product-parser-functions";
 import { nip19 } from "nostr-tools";
@@ -57,6 +58,29 @@ describe("product-filter-helpers", () => {
       expect(
         productSatisfiesCategoryFilter(mockProduct, new Set(["Electronics"]))
       ).toBe(false);
+    });
+
+    it.each([
+      ["Art", "Smart Home"],
+      ["Art", "Party"],
+      ["Home", "Homemade"],
+      ["Pets", "Carpets"],
+    ])("should not match %s inside the category %s", (selected, category) => {
+      expect(
+        productSatisfiesCategoryFilter(
+          { ...mockProduct, categories: [category] },
+          new Set([selected])
+        )
+      ).toBe(false);
+    });
+
+    it("should ignore spaces around a category", () => {
+      expect(
+        productSatisfiesCategoryFilter(
+          { ...mockProduct, categories: [" Art "] },
+          new Set(["art"])
+        )
+      ).toBe(true);
     });
 
     it("should handle special regex characters in category names correctly", () => {
@@ -217,6 +241,39 @@ describe("product-filter-helpers", () => {
       expect(productSatisfiesSearchFilter(mockProduct, "25")).toBe(true);
     });
 
+    // parseFloat read "3d printer" as 3, matching every listing priced 3.
+    it.each(["3d printer", "3 pack", "3x", "3.5mm cable"])(
+      "does not treat the text query %s as a price",
+      (query) => {
+        const listing = {
+          ...mockProduct,
+          price: query.startsWith("3.5") ? 3.5 : 3,
+        };
+        expect(productSatisfiesSearchFilter(listing, query)).toBe(false);
+      }
+    );
+
+    it.each(["25", "25.00", " 25 ", "25 usd", "25 USD", "25USD"])(
+      "matches the price for %s",
+      (query) => {
+        expect(productSatisfiesSearchFilter(mockProduct, query)).toBe(true);
+      }
+    );
+
+    it.each([
+      ["25 sats", "SAT"],
+      ["25 sat", "sats"],
+      ["25 SATS", "sats"],
+    ])("matches %s against a listing priced in %s", (query, currency) => {
+      expect(
+        productSatisfiesSearchFilter({ ...mockProduct, currency }, query)
+      ).toBe(true);
+    });
+
+    it("does not match a price given in another currency", () => {
+      expect(productSatisfiesSearchFilter(mockProduct, "25 eur")).toBe(false);
+    });
+
     it("should return false if price is not an exact match", () => {
       expect(productSatisfiesSearchFilter(mockProduct, "25.0001")).toBe(false);
       expect(productSatisfiesSearchFilter(mockProduct, "24.9999")).toBe(false);
@@ -332,6 +389,144 @@ describe("product-filter-helpers", () => {
       expect(
         productSatisfiesAllFilters({ ...mockProduct, price: 0 }, filters)
       ).toBe(false);
+    });
+
+    it("should match seller profile and shop names while ignoring unverified nip05", () => {
+      const sellerContext = {
+        profileData: new Map([
+          [
+            "test-pubkey",
+            {
+              content: {
+                name: "alice_btc",
+                display_name: "Alice Merchant",
+                nip05: "alice@shopstr.market",
+              },
+              nip05Verified: true,
+            },
+          ],
+          [
+            "unverified-pubkey",
+            {
+              content: { name: "bob", nip05: "spoof@shopstr.market" },
+              nip05Verified: false,
+            },
+          ],
+        ]),
+        shopData: new Map([
+          ["test-pubkey", { content: { name: "Bitcoin Roasters" } }],
+        ]),
+      };
+
+      expect(
+        productSatisfiesSearchFilter(mockProduct, "ALICE_BTC", sellerContext)
+      ).toBe(true);
+      expect(
+        productSatisfiesSearchFilter(mockProduct, "merchant", sellerContext)
+      ).toBe(true);
+      expect(
+        productSatisfiesSearchFilter(
+          mockProduct,
+          "alice@shopstr.market",
+          sellerContext
+        )
+      ).toBe(true);
+      expect(
+        productSatisfiesSearchFilter(mockProduct, "roasters", sellerContext)
+      ).toBe(true);
+      expect(
+        productSatisfiesSearchFilter(
+          { ...mockProduct, pubkey: "unverified-pubkey" },
+          "spoof@shopstr.market",
+          sellerContext
+        )
+      ).toBe(false);
+      expect(
+        productSatisfiesAllFilters(mockProduct, {
+          selectedCategories: new Set(["Outdoors"]),
+          selectedLocation: "San Francisco",
+          selectedSearch: "roasters",
+          sellerContext,
+        })
+      ).toBe(true);
+    });
+  });
+
+  describe("sortProducts", () => {
+    const items: ProductData[] = [
+      {
+        ...mockProduct,
+        id: "a",
+        title: "Zebra Mug",
+        price: 50,
+        createdAt: 100,
+      },
+      {
+        ...mockProduct,
+        id: "b",
+        title: "Alpha Hat",
+        price: 10,
+        createdAt: 300,
+      },
+      {
+        ...mockProduct,
+        id: "c",
+        title: "Mango Tee",
+        price: 50,
+        createdAt: 200,
+      },
+    ];
+
+    it("sorts by newest and oldest without mutating the input array", () => {
+      const originalIds = items.map((i) => i.id);
+      expect(sortProducts(items, "newest").map((i) => i.id)).toEqual([
+        "b",
+        "c",
+        "a",
+      ]);
+      expect(sortProducts(items, "oldest").map((i) => i.id)).toEqual([
+        "a",
+        "c",
+        "b",
+      ]);
+      expect(items.map((i) => i.id)).toEqual(originalIds);
+    });
+
+    it("sorts by price-asc, price-desc (breaking ties by newest), and title-asc", () => {
+      expect(sortProducts(items, "price-asc").map((i) => i.id)).toEqual([
+        "b",
+        "c",
+        "a",
+      ]);
+      expect(sortProducts(items, "price-desc").map((i) => i.id)).toEqual([
+        "c",
+        "a",
+        "b",
+      ]);
+      expect(sortProducts(items, "title-asc").map((i) => i.id)).toEqual([
+        "b",
+        "c",
+        "a",
+      ]);
+    });
+
+    it("normalizes mixed currencies to satoshis before comparing prices", () => {
+      const mixedCurrencyItems: ProductData[] = [
+        { ...mockProduct, id: "usd", price: 50, currency: "USD" }, // 50,000 sats at 1000 sats/USD
+        { ...mockProduct, id: "sats", price: 1000, currency: "sats" }, // 1,000 sats
+        { ...mockProduct, id: "btc", price: 0.002, currency: "BTC" }, // 200,000 sats
+      ];
+
+      expect(
+        sortProducts(mixedCurrencyItems, "price-asc", { USD: 1000 }).map(
+          (i) => i.id
+        )
+      ).toEqual(["sats", "usd", "btc"]);
+      expect(
+        sortProducts(mixedCurrencyItems, "price-desc", { USD: 1000 }).map(
+          (i) => i.id
+        )
+      ).toEqual(["btc", "usd", "sats"]);
     });
   });
 });

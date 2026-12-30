@@ -1,11 +1,17 @@
 import { z } from "zod/v4";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getDbPool } from "@/utils/db/db-service";
+import {
+  fetchProductByDTagAndPubkey,
+  fetchProductByIdFromDb,
+  getDbPool,
+} from "@/utils/db/db-service";
+import { normalizeDiscountCode } from "@/utils/discount-code";
 import { buildPricingBlock } from "@/utils/parsers/product-tag-helpers";
 import {
   parseProductEvent,
   parseProfileEvent,
   parseReviewEvent,
+  type ProductResponse,
 } from "@/utils/parsers/canonical-product-parser";
 import { NostrEvent } from "@/utils/types/types";
 import { registerTool } from "./register-tool";
@@ -13,6 +19,12 @@ import { ToolContext } from "../audit-log";
 import { getTagValue } from "@/utils/nostr/tag-utils";
 
 const DB_TIMEOUT_MS = 15_000;
+const resultLimit = z
+  .number()
+  .int()
+  .positive()
+  .optional()
+  .describe("Maximum number of results to return");
 
 function withTimeout<T>(
   promise: Promise<T>,
@@ -89,8 +101,15 @@ function rowToNostrEvent(row: DbEventRow): NostrEvent {
   };
 }
 
+const PRODUCT_PAGE_SIZE = 500;
+// Most listings a filtered search reads in one query.
+const SEARCH_SCAN_LIMIT = 100_000;
+
+// With `sellerPubkey`, the limit applies to that seller's listings only, so
+// they are found however many newer listings other sellers have.
 async function fetchAllProductsFromDbStrict(
-  limit = 500,
+  sellerPubkey?: string,
+  limit = PRODUCT_PAGE_SIZE,
   offset = 0
 ): Promise<NostrEvent[]> {
   const dbPool = getDbPool();
@@ -107,25 +126,44 @@ async function fetchAllProductsFromDbStrict(
          FROM product_events p,
          LATERAL (
            SELECT COALESCE(
-             (SELECT elem->>'1'
+             (SELECT elem->>1
               FROM jsonb_array_elements(p.tags) elem
-              WHERE elem->>'0' = 'd'
+              WHERE elem->>0 = 'd'
               LIMIT 1),
              p.id
            ) AS d_tag
          ) d
          WHERE p.kind = 30402
+           ${sellerPubkey ? "AND p.pubkey = $3" : ""}
          ORDER BY p.pubkey, d.d_tag, p.created_at DESC
        ) pe
        ORDER BY pe.created_at DESC
        LIMIT $1 OFFSET $2`,
-      [limit, offset]
+      sellerPubkey ? [limit, offset, sellerPubkey] : [limit, offset]
     );
 
     return result.rows.map(rowToNostrEvent);
   } finally {
     if (client) client.release();
   }
+}
+
+// Looks one listing up by event id, whatever its age (the product list query
+// only covers the newest listings). As in that query, a superseded revision is
+// not returned.
+async function fetchCurrentProductByIdStrict(
+  productId: string
+): Promise<NostrEvent | null> {
+  const requested = await fetchProductByIdFromDb(productId, { rethrow: true });
+  if (!requested) return null;
+
+  const dTag = getTagValue(requested.tags, "d");
+  if (dTag === undefined) return requested;
+
+  const latest = await fetchProductByDTagAndPubkey(dTag, requested.pubkey, {
+    rethrow: true,
+  });
+  return latest && latest.id !== requested.id ? null : requested;
 }
 
 async function fetchAllProfilesFromDbStrict(): Promise<NostrEvent[]> {
@@ -180,8 +218,9 @@ async function validateDiscountCodeStrict(
     }>(
       `SELECT discount_percentage, expiration
        FROM discount_codes
-       WHERE code = $1 AND pubkey = $2`,
-      [code, pubkey]
+       WHERE UPPER(code) = $1 AND pubkey = $2
+       ORDER BY (code = $1) DESC LIMIT 1`,
+      [normalizeDiscountCode(code), pubkey]
     );
 
     if (result.rows.length === 0) return { valid: false };
@@ -195,6 +234,40 @@ async function validateDiscountCodeStrict(
   } finally {
     if (client) client.release();
   }
+}
+
+// Sellers still see the listings they hid, so they can manage them.
+function isVisibleTo(product: ProductResponse, viewerPubkey?: string): boolean {
+  return product.visibility !== "hidden" || product.pubkey === viewerPubkey;
+}
+
+// Prices in different currencies can't share one range, so `priceRange` is only
+// set when every priced listing uses the same currency. "USD" and "usd" count as
+// one currency, reported as the first listing spells it.
+function buildPriceRanges(products: ProductResponse[]) {
+  const byCurrency = new Map<string, { currency: string; prices: number[] }>();
+  for (const { price, currency } of products) {
+    if (price === undefined || price <= 0) continue;
+    const name = currency || "sats";
+    const key = name.toLowerCase();
+    const group = byCurrency.get(key) ?? { currency: name, prices: [] };
+    group.prices.push(price);
+    byCurrency.set(key, group);
+  }
+  const priceRanges = Array.from(byCurrency.values(), (group) => ({
+    currency: group.currency,
+    min: Math.min(...group.prices),
+    max: Math.max(...group.prices),
+    count: group.prices.length,
+  }));
+  const [first] = priceRanges;
+  return {
+    priceRanges,
+    priceRange:
+      first && priceRanges.length === 1
+        ? { min: first.min, max: first.max, currency: first.currency }
+        : null,
+  };
 }
 
 function determinePaymentMethods(
@@ -235,10 +308,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         .string()
         .optional()
         .describe("Filter by currency (e.g. 'USD', 'BTC')"),
-      limit: z
-        .number()
-        .optional()
-        .describe("Maximum number of results to return"),
+      limit: resultLimit,
     },
     async ({
       keyword,
@@ -251,12 +321,24 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
     }) => {
       const startTime = Date.now();
       try {
+        // A filter can match a listing older than the newest page, so a
+        // filtered search reads them all in one query. Paging would re-run
+        // the "latest revision of each listing" query for every page.
+        const hasFilter =
+          Boolean(keyword || category || location || currency) ||
+          minPrice !== undefined ||
+          maxPrice !== undefined;
         const events = await withTimeout(
-          fetchAllProductsFromDbStrict(),
+          fetchAllProductsFromDbStrict(
+            undefined,
+            hasFilter ? SEARCH_SCAN_LIMIT : PRODUCT_PAGE_SIZE
+          ),
           DB_TIMEOUT_MS,
           "fetchAllProductsFromDb"
         );
-        let products = events.map(parseProductEvent);
+        let products = events
+          .map(parseProductEvent)
+          .filter((p) => p.visibility !== "hidden");
 
         if (keyword) {
           const kw = keyword.toLowerCase();
@@ -348,14 +430,14 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
     async ({ productId }) => {
       const startTime = Date.now();
       try {
-        const events = await withTimeout(
-          fetchAllProductsFromDbStrict(),
+        const event = await withTimeout(
+          fetchCurrentProductByIdStrict(productId),
           DB_TIMEOUT_MS,
-          "fetchAllProductsFromDb"
+          "get_product_details DB fetch"
         );
-        const event = events.find((e) => e.id === productId);
 
-        if (!event) {
+        const product = event && parseProductEvent(event);
+        if (!product || !isVisibleTo(product, context?.pubkey)) {
           return {
             content: [
               {
@@ -372,8 +454,6 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
             isError: true,
           };
         }
-
-        const product = parseProductEvent(event);
 
         return {
           content: [
@@ -407,10 +487,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
     "list_companies",
     "List all seller/shop profiles",
     {
-      limit: z
-        .number()
-        .optional()
-        .describe("Maximum number of results to return"),
+      limit: resultLimit,
     },
     async ({ limit }) => {
       const startTime = Date.now();
@@ -478,7 +555,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         [profileEvents, productEvents, reviewEvents] = await withTimeout(
           Promise.all([
             fetchAllProfilesFromDbStrict(),
-            fetchAllProductsFromDbStrict(),
+            fetchAllProductsFromDbStrict(pubkey),
             fetchReviewsFromDbStrict(),
           ]),
           DB_TIMEOUT_MS,
@@ -498,7 +575,8 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
 
       const products = productEvents
         .filter((e) => e.pubkey === pubkey)
-        .map(parseProductEvent);
+        .map(parseProductEvent)
+        .filter((p) => isVisibleTo(p, context?.pubkey));
 
       const reviews = reviewEvents
         .filter((e) => {
@@ -543,9 +621,6 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         }),
       }));
 
-      const allPrices = products
-        .map((p) => p.price)
-        .filter((p): p is number => p !== undefined && p > 0);
       const freeShippingProducts = products.filter(
         (p) => p.shippingType === "Free" || p.shippingType === "Free/Pickup"
       );
@@ -574,14 +649,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
                   hasStripeConnect: false,
                   freeShippingAvailable: freeShippingProducts.length > 0,
                   freeShippingProductCount: freeShippingProducts.length,
-                  priceRange:
-                    allPrices.length > 0
-                      ? {
-                          min: Math.min(...allPrices),
-                          max: Math.max(...allPrices),
-                          currency: products[0]?.currency || "sats",
-                        }
-                      : null,
+                  ...buildPriceRanges(products),
                 },
                 _meta: {
                   responseTimeMs: Date.now() - startTime,
@@ -799,7 +867,7 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
         const [profileEvents, productEvents] = await withTimeout(
           Promise.all([
             fetchAllProfilesFromDbStrict(),
-            fetchAllProductsFromDbStrict(),
+            fetchAllProductsFromDbStrict(resolvedPubkey),
           ]),
           DB_TIMEOUT_MS,
           "get_storefront profiles+products fetch"
@@ -833,7 +901,8 @@ export function registerReadTools(server: McpServer, context?: ToolContext) {
 
         const products = productEvents
           .filter((e) => e.pubkey === resolvedPubkey)
-          .map(parseProductEvent);
+          .map(parseProductEvent)
+          .filter((p) => isVisibleTo(p, context?.pubkey));
 
         const productsWithPricing = products.map((p) => ({
           ...p,

@@ -20,7 +20,7 @@ describe("signAndPublishEvent cache durability", () => {
   };
   const signer = { sign: jest.fn(() => signedEvent) };
   const relayManager = {
-    publish: jest.fn(async () => undefined),
+    publish: jest.fn(async () => 1),
     getRelayUrls: jest.fn(() => ["wss://relay.example"]),
     close: jest.fn(),
   };

@@ -118,9 +118,16 @@ function registerPurchaseTools(
 
   reg(
     "create_order",
-    "Place an order for a product. Supports Bitcoin payment methods: lightning (Bitcoin Lightning invoice) or cashu (ecash tokens). Supports selecting product specifications (size, volume, weight, bulk bundle) and providing a shipping address. Requires read_write API key permission.",
+    "Place an order for a product. Supports Bitcoin payment methods: lightning (Bitcoin Lightning invoice) or cashu (ecash tokens). Supports selecting product specifications (size, volume, weight, bulk bundle) and providing a shipping address. Provide an idempotencyKey generated once per purchase and reuse it on retries to avoid duplicate orders; keys are retained for 24 hours. Requires read_write API key permission.",
     {
       productId: z.string().describe("The product event ID to purchase"),
+      idempotencyKey: z
+        .string()
+        .max(255)
+        .optional()
+        .describe(
+          "Optional key for safely retrying this logical order. Reuse the same value only when retrying the same request; use a new value for a new purchase."
+        ),
       quantity: z.number().optional().describe("Quantity to order (default 1)"),
       selectedSize: z
         .string()
@@ -172,6 +179,7 @@ function registerPurchaseTools(
     },
     async ({
       productId,
+      idempotencyKey,
       quantity,
       selectedSize,
       selectedVolume,
@@ -195,6 +203,7 @@ function registerPurchaseTools(
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
+            ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
           },
           body: JSON.stringify({
             productId,
@@ -213,6 +222,8 @@ function registerPurchaseTools(
         data._meta = {
           responseTimeMs: Date.now() - startTime,
           dataSource: "live",
+          idempotencyReplayed:
+            orderRes.headers?.get("Idempotency-Replayed") === "true",
         };
         return {
           content: [
@@ -425,13 +436,24 @@ function registerPurchaseTools(
       try {
         const { fetchAllProfilesFromDb } =
           await import("@/utils/db/db-service");
-        const profiles = await fetchAllProfilesFromDb();
-        const profile = profiles.find(
-          (p: any) =>
-            p.pubkey === sellerPubkey && (p.kind === 0 || p.kind === 30019)
-        );
+        // A seller's settings are split across two events: the user profile
+        // (kind 0) holds `lud16`, the shop profile (kind 30019) holds
+        // `paymentMethodDiscounts`.
+        const fetchProfile = async (kind: 0 | 30019) => {
+          const profiles = await fetchAllProfilesFromDb({
+            kind,
+            pubkeys: [sellerPubkey],
+          });
+          return profiles.find(
+            (p) => p.pubkey === sellerPubkey && p.kind === kind
+          );
+        };
+        const [userProfile, shopProfile] = await Promise.all([
+          fetchProfile(0),
+          fetchProfile(30019),
+        ]);
 
-        if (!profile) {
+        if (!userProfile && !shopProfile) {
           return {
             content: [
               {
@@ -449,10 +471,15 @@ function registerPurchaseTools(
           };
         }
 
-        let content: any = {};
-        try {
-          content = JSON.parse(profile.content);
-        } catch {}
+        const parseContent = (event?: { content: string }): any => {
+          try {
+            return (event && JSON.parse(event.content)) || {};
+          } catch {
+            return {};
+          }
+        };
+        const userContent = parseContent(userProfile);
+        const shopContent = parseContent(shopProfile);
 
         const methods: any[] = [];
 
@@ -460,7 +487,7 @@ function registerPurchaseTools(
           method: "lightning",
           available: true,
           description: "Pay with a Bitcoin Lightning invoice",
-          lud16: content.lud16 || null,
+          lud16: userContent.lud16 || null,
         });
 
         methods.push({
@@ -469,7 +496,7 @@ function registerPurchaseTools(
           description: "Pay with Cashu ecash tokens",
         });
 
-        const discounts = content.paymentMethodDiscounts || {};
+        const discounts = shopContent.paymentMethodDiscounts || {};
         const bitcoinDiscount = discounts.bitcoin
           ? { bitcoin: discounts.bitcoin }
           : null;
@@ -481,7 +508,11 @@ function registerPurchaseTools(
               text: JSON.stringify(
                 {
                   sellerPubkey,
-                  sellerName: content.name || content.display_name || null,
+                  sellerName:
+                    userContent.name ||
+                    userContent.display_name ||
+                    shopContent.name ||
+                    null,
                   paymentMethods: methods,
                   discounts: bitcoinDiscount,
                   _meta: {
@@ -748,13 +779,45 @@ export default async function handler(
 
   res.setHeader("X-Response-Time-Start", requestStart.toString());
 
-  const originalEnd = res.end.bind(res);
-  (res as any).end = function (...args: any[]) {
-    const durationMs = Date.now() - requestStart;
-    res.setHeader("X-Response-Time", `${durationMs}ms`);
-    recordRequest(durationMs, res.statusCode < 400, req.body?.method);
-    return originalEnd(...args);
+  let responseTimeSet = false;
+  let metricsRecorded = false;
+  const setResponseTimeHeader = (durationMs: number) => {
+    if (!responseTimeSet && !res.headersSent) {
+      responseTimeSet = true;
+      res.setHeader("X-Response-Time", `${durationMs}ms`);
+    }
   };
+  const recordMetricsOnce = (durationMs: number, statusCode: number) => {
+    if (!metricsRecorded) {
+      metricsRecorded = true;
+      recordRequest(durationMs, statusCode < 400, req.body?.method);
+    }
+  };
+
+  if (typeof res.writeHead === "function") {
+    const originalWriteHead = res.writeHead;
+    res.writeHead = function (
+      ...args: Parameters<NextApiResponse["writeHead"]>
+    ) {
+      const durationMs = Date.now() - requestStart;
+      setResponseTimeHeader(durationMs);
+      const result = Reflect.apply(originalWriteHead, res, args);
+      if (req.method === "GET") {
+        const statusCode =
+          typeof args[0] === "number" ? args[0] : res.statusCode;
+        recordMetricsOnce(durationMs, statusCode);
+      }
+      return result;
+    } as NextApiResponse["writeHead"];
+  }
+
+  const originalEnd = res.end;
+  res.end = function (...args: Parameters<NextApiResponse["end"]>) {
+    const durationMs = Date.now() - requestStart;
+    setResponseTimeHeader(durationMs);
+    recordMetricsOnce(durationMs, res.statusCode);
+    return Reflect.apply(originalEnd, res, args);
+  } as NextApiResponse["end"];
 
   if (req.method === "POST") {
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
@@ -854,8 +917,11 @@ export default async function handler(
         });
       }
       if (apiKey.id !== session.apiKey.id) return rejectSessionMismatch(res);
-      await session.transport.handleRequest(req as any, res as any);
-      sessions.delete(sessionId);
+      try {
+        await session.transport.handleRequest(req as any, res as any);
+      } finally {
+        sessions.delete(sessionId);
+      }
       return;
     }
     return res.status(404).json({

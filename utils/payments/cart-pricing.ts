@@ -1,5 +1,3 @@
-import { getSatoshiValue } from "@getalby/lightning-tools";
-import currencySelection from "@/public/currencySelection.json";
 import {
   buildShippingAdjustedProductTotals,
   cartHasMixedShippingWithPickup,
@@ -7,6 +5,8 @@ import {
   computeProductPricing,
   computeSellerFreeShippingStatus,
   getCartShippingPredicate,
+  getCartUnitShippingCost,
+  getFreeShippingThresholdsToConvert,
   ProductQuantities,
   ProductShippingTypes,
   ProductTotalsInSats,
@@ -17,19 +17,32 @@ import {
 } from "@/utils/cart-totals";
 import {
   computeListingUnitPricing,
+  getAllowedFormTypes,
+  getAvailableStock,
+  getStockUnits,
   parseSelectedBulkOption,
   PricingValidationError,
 } from "@/utils/payments/listing-pricing";
 import { resolveLatestListing } from "@/utils/payments/listing-resolution";
+import { validateDiscountCode } from "@/utils/db/db-service";
 import {
-  fetchShopProfileByPubkeyFromDb,
-  validateDiscountCode,
-} from "@/utils/db/db-service";
+  convertCartAmountToSats,
+  fetchShopFreeShippingContent,
+  convertFreeShippingThresholdsToSats,
+} from "@/utils/payments/server-shipping";
 import { toCashuMintAmountSats } from "@/utils/cashu/payment-amount";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
+import type { CartListingUpdate } from "@/utils/payments/cart-listing-updates";
 
 const MAX_CART_ITEMS = 50;
 const MAX_ITEM_QUANTITY = 10000;
+
+export class CartListingsChangedError extends Error {
+  constructor(public readonly updates: CartListingUpdate[]) {
+    super("A listing in your cart changed. Review your cart before paying.");
+    this.name = "CartListingsChangedError";
+  }
+}
 
 export type CartQuoteItemRequest = {
   productId?: string;
@@ -55,41 +68,6 @@ export type CartPricingResult = {
   /** Validated per-seller discount percentages, keyed by seller pubkey. */
   appliedDiscounts: Record<string, number>;
 };
-
-/**
- * Mirrors the client cart's price conversion exactly (`convertPriceToSats` /
- * `convertShippingToSats` in pages/cart): sats pass through, supported fiat
- * converts via getSatoshiValue with Math.round, BTC multiplies by 1e8.
- * Unlike the client (which falls back to 0 and hides the product), a failed
- * conversion here is a hard error — a payment amount must never be silently
- * wrong.
- */
-async function convertCartAmountToSats(
-  amount: number,
-  currency: string
-): Promise<number> {
-  const lower = currency.toLowerCase();
-  if (lower === "sats" || lower === "sat") {
-    return amount;
-  }
-
-  if (
-    !Object.prototype.hasOwnProperty.call(
-      currencySelection,
-      currency.toUpperCase()
-    )
-  ) {
-    throw new PricingValidationError(
-      `${currency} is not a supported currency.`
-    );
-  }
-
-  const sats = await getSatoshiValue({ amount, currency });
-  if (!Number.isFinite(sats)) {
-    throw new Error(`Currency conversion failed for ${currency}`);
-  }
-  return Math.round(sats);
-}
 
 type NormalizedCartItem = {
   productId: string;
@@ -159,19 +137,33 @@ function normalizeCartItems(items: unknown): NormalizedCartItem[] {
   });
 }
 
-function parseShopProfileContent(
-  content: string
-): ShopProfileFreeShippingContent | undefined {
-  try {
-    const parsed = JSON.parse(content);
-    if (parsed && typeof parsed === "object") {
-      return parsed as ShopProfileFreeShippingContent;
-    }
-  } catch {
-    // A malformed shop profile simply means no free-shipping threshold,
-    // matching the client (which would not have the profile in its map).
+/**
+ * Validates `formType` after stale-listing checks (`409` precedes `400`).
+ * "contact" suppresses shipping cart-wide so every item must allow it;
+ * "shipping" only needs one shippable item (untagged/pickup companions ship free);
+ * "combined" always charges shippable items via `getCartShippingPredicate`.
+ */
+function validateCartOrderType(
+  formType: CartOrderFormType,
+  listings: ReadonlyArray<{ product: Pick<ProductData, "shippingType"> }>
+): void {
+  if (
+    formType === "contact" &&
+    listings.some(
+      ({ product }) => !getAllowedFormTypes(product).includes("contact")
+    )
+  ) {
+    throw new PricingValidationError("Invalid order type for cart");
   }
-  return undefined;
+
+  if (
+    formType === "shipping" &&
+    !listings.some(({ product }) =>
+      getAllowedFormTypes(product).includes("shipping")
+    )
+  ) {
+    throw new PricingValidationError("Invalid order type for cart");
+  }
 }
 
 /**
@@ -183,7 +175,8 @@ function parseShopProfileContent(
  * server total matches what the buyer saw by construction.
  */
 export async function computeCartPricing(
-  request: CartPricingRequest
+  request: CartPricingRequest,
+  { requireCurrentListings = false } = {}
 ): Promise<CartPricingResult> {
   if (
     request.formType !== "shipping" &&
@@ -200,22 +193,18 @@ export async function computeCartPricing(
     throw new PricingValidationError("Invalid shipping/pickup preference");
   }
 
-  const items = normalizeCartItems(request.items);
-
-  const resolved: Array<{
-    product: ProductData;
-    quantity: number;
-    unitPrice: number;
-    currency: string;
-  }> = [];
-
-  for (const item of items) {
+  const listings: { item: NormalizedCartItem; product: ProductData }[] = [];
+  for (const item of normalizeCartItems(request.items)) {
     const product = await resolveLatestListing(item.productId);
-    const unitPricing = computeListingUnitPricing(product, {
-      selectedSize: item.selectedSize,
-      selectedVolume: item.selectedVolume,
-      selectedWeight: item.selectedWeight,
-      selectedBulkOption: item.selectedBulkOption,
+    listings.push({ item, product });
+  }
+
+  if (requireCurrentListings) {
+    const updates = listings.flatMap(({ item, product }) => {
+      if (item.productId === product.id) return [];
+      if (!product.rawEvent)
+        throw new Error("Updated listing event is missing");
+      return [{ productId: item.productId, event: product.rawEvent }];
     });
     validateAvailableQuantity(product, item);
     resolved.push({
@@ -223,8 +212,8 @@ export async function computeCartPricing(
       quantity: item.quantity,
       unitPrice: unitPricing.unitPrice,
       currency: unitPricing.currency,
-    });
-  }
+    };
+  });
 
   const sellerPubkeys = Array.from(
     new Set(resolved.map((entry) => entry.product.pubkey))
@@ -247,13 +236,7 @@ export async function computeCartPricing(
     ShopProfileFreeShippingContent | undefined
   >();
   for (const pubkey of sellerPubkeys) {
-    const profileEvent = await fetchShopProfileByPubkeyFromDb(pubkey, {
-      rethrow: true,
-    });
-    shopProfileContents.set(
-      pubkey,
-      profileEvent ? parseShopProfileContent(profileEvent.content) : undefined
-    );
+    shopProfileContents.set(pubkey, await fetchShopFreeShippingContent(pubkey));
   }
 
   const quantities: ProductQuantities = {};
@@ -270,7 +253,7 @@ export async function computeCartPricing(
 
     const priceSats = await convertCartAmountToSats(unitPrice, currency);
     const shippingSats = await convertCartAmountToSats(
-      product.shippingCost ?? 0,
+      getCartUnitShippingCost(product),
       currency
     );
     shippingCostsInSats[product.id] = shippingSats;
@@ -288,15 +271,30 @@ export async function computeCartPricing(
     baseProductTotalsInSats[product.id] = pricing.price;
   }
 
+  const freeShippingProducts = resolved.map((entry) => ({
+    id: entry.product.id,
+    pubkey: entry.product.pubkey,
+    price: entry.unitPrice,
+    currency: entry.currency,
+  }));
+  const getShopProfileContent = (pubkey: string) =>
+    shopProfileContents.get(pubkey);
+
+  const freeShippingThresholdsInSats =
+    await convertFreeShippingThresholdsToSats(
+      getFreeShippingThresholdsToConvert({
+        products: freeShippingProducts,
+        getShopProfileContent,
+      })
+    );
+
   const sellerFreeShippingStatus = computeSellerFreeShippingStatus({
-    products: resolved.map((entry) => ({
-      id: entry.product.id,
-      pubkey: entry.product.pubkey,
-      price: entry.unitPrice,
-    })),
+    products: freeShippingProducts,
     quantities,
     appliedDiscounts,
-    getShopProfileContent: (pubkey) => shopProfileContents.get(pubkey),
+    getShopProfileContent,
+    productTotalsInSats: baseProductTotalsInSats,
+    freeShippingThresholdsInSats,
   });
 
   const breakdown = buildShippingAdjustedProductTotals({

@@ -15,11 +15,13 @@ export default function useReportEventFlow({
   targetLabel,
   reportedPubkey,
   reportedEventId,
+  reportedAddress,
   onRequireLogin,
 }: {
   targetLabel: string;
   reportedPubkey?: string;
   reportedEventId?: string;
+  reportedAddress?: string;
   onRequireLogin: () => void;
 }) {
   const reportsContext = useContext(ReportsContext);
@@ -49,6 +51,7 @@ export default function useReportEventFlow({
       reportType,
       reportedPubkey,
       reportedEventId,
+      reportedAddress,
     });
 
     if (signedEvent) {

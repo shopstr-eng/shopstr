@@ -1,19 +1,18 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { nip19 } from "nostr-tools";
+import {
+  getShopstrBaseDomain,
+  isLocalOrReplitHost,
+} from "@/utils/storefront-domains";
 
-const SHOPSTR_DOMAINS = ["shopstr.market", "shopstr.store"];
-
-function getShopstrBaseDomain(hostname: string): string | null {
-  for (const domain of SHOPSTR_DOMAINS) {
-    if (hostname.includes(domain)) return domain;
-  }
-  return null;
-}
+const SUBDOMAIN_STATIC_ASSET_RE =
+  /\.(?:ico|png|jpe?g|gif|webp|svg|css|js|map|json|txt|xml|woff2?|webmanifest)$/i;
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const hostname = request.headers.get("host") || "";
+  const normalizedHost = hostname.trim().toLowerCase().replace(/:\d+$/, "");
 
   if (pathname === "/.well-known/agent.json") {
     return NextResponse.rewrite(
@@ -24,35 +23,42 @@ export function proxy(request: NextRequest) {
   const baseDomain = getShopstrBaseDomain(hostname);
 
   if (baseDomain) {
-    if (hostname === `www.${baseDomain}`) {
+    if (normalizedHost === `www.${baseDomain}`) {
       const url = new URL(request.url);
       url.hostname = baseDomain;
       return NextResponse.redirect(url, 301);
     }
 
-    if (hostname !== baseDomain && hostname.endsWith(`.${baseDomain}`)) {
-      const subdomain = hostname.replace(`.${baseDomain}`, "");
-      if (subdomain !== "www" && subdomain !== "api") {
-        const url = new URL(
-          `/shop/${subdomain}${pathname === "/" ? "" : pathname}`,
-          request.url
-        );
-        url.hostname = baseDomain;
+    if (
+      normalizedHost !== baseDomain &&
+      normalizedHost.endsWith(`.${baseDomain}`)
+    ) {
+      const subdomain = normalizedHost.slice(0, -(baseDomain.length + 1));
+      if (subdomain && subdomain !== "www" && subdomain !== "api") {
+        if (
+          pathname.startsWith("/_next/") ||
+          pathname.startsWith("/api/") ||
+          SUBDOMAIN_STATIC_ASSET_RE.test(pathname)
+        ) {
+          return NextResponse.next();
+        }
+
+        const shopPrefix = `/shop/${subdomain}`;
+        const targetPathname =
+          pathname === "/"
+            ? shopPrefix
+            : pathname === shopPrefix || pathname.startsWith(`${shopPrefix}/`)
+              ? pathname
+              : `${shopPrefix}${pathname}`;
+
+        const url = new URL(request.url);
+        url.pathname = targetPathname;
         return NextResponse.rewrite(url);
       }
     }
   }
 
-  if (
-    hostname &&
-    !baseDomain &&
-    !hostname.includes("localhost") &&
-    !hostname.includes("replit") &&
-    !hostname.includes("127.0.0.1") &&
-    !hostname.includes(".repl.co") &&
-    !hostname.includes(".replit.dev") &&
-    !hostname.includes(".replit.app")
-  ) {
+  if (hostname && !baseDomain && !isLocalOrReplitHost(hostname)) {
     if (pathname.startsWith("/_next/")) {
       return NextResponse.next();
     }
@@ -60,6 +66,7 @@ export function proxy(request: NextRequest) {
     if (pathname.startsWith("/api/")) {
       const allowedApiPrefixes = [
         "/api/storefront/",
+        "/api/health",
         "/api/db/fetch-products",
         "/api/db/fetch-profiles",
         "/api/db/fetch-reviews",
@@ -67,7 +74,6 @@ export function proxy(request: NextRequest) {
         "/api/nostr/",
         "/api/lightning/",
         "/api/cashu/",
-        "/api/stripe/checkout",
       ];
       const isAllowed = allowedApiPrefixes.some((prefix) =>
         pathname.startsWith(prefix)

@@ -108,32 +108,64 @@ describe("MCP auth helpers", () => {
   });
 
   describe("hashApiKey and verifyApiKey", () => {
-    it("verifies the original key against its generated hash", () => {
+    it("verifies the original key against its generated hash", async () => {
       const { key } = generateApiKey();
       const keyHash = hashApiKey(key);
 
       expect(keyHash.startsWith("pbkdf2_sha256$100000$")).toBe(true);
-      expect(verifyApiKey(key, keyHash)).toBe(true);
+      await expect(verifyApiKey(key, keyHash)).resolves.toBe(true);
     });
 
-    it("rejects a different key", () => {
+    it("rejects a different key", async () => {
       const { key } = generateApiKey();
       const otherKey = generateApiKey().key;
 
-      expect(verifyApiKey(otherKey, hashApiKey(key))).toBe(false);
+      await expect(verifyApiKey(otherKey, hashApiKey(key))).resolves.toBe(
+        false
+      );
     });
 
-    it("rejects malformed stored hashes", () => {
+    it("rejects malformed stored hashes", async () => {
       const { key } = generateApiKey();
 
-      expect(verifyApiKey(key, "bad-hash")).toBe(false);
+      await expect(verifyApiKey(key, "bad-hash")).resolves.toBe(false);
     });
 
-    it("rejects a hash with 4 parts but the wrong algorithm tag", () => {
+    it.each([
+      [
+        "no hash value",
+        "pbkdf2_sha256$100000$00112233445566778899aabbccddeeff$",
+      ],
+      [
+        "a non-numeric round count",
+        "pbkdf2_sha256$many$00112233$" + "ab".repeat(32),
+      ],
+      ["zero rounds", "pbkdf2_sha256$0$00112233$" + "ab".repeat(32)],
+    ])("rejects a stored hash with %s", async (_, storedHash) => {
+      const { key } = generateApiKey();
+
+      await expect(verifyApiKey(key, storedHash)).resolves.toBe(false);
+    });
+
+    // Each check runs 100,000 rounds; other requests must not wait for it.
+    it("lets other work run while a key is being checked", async () => {
+      const { key } = generateApiKey();
+      const keyHash = hashApiKey(key);
+      const order: string[] = [];
+
+      setTimeout(() => order.push("other work"), 0);
+      await Promise.resolve(verifyApiKey(key, keyHash)).then((ok) =>
+        order.push(`checked: ${ok}`)
+      );
+
+      expect(order).toEqual(["other work", "checked: true"]);
+    });
+
+    it("rejects a hash with 4 parts but the wrong algorithm tag", async () => {
       const { key } = generateApiKey();
       const wrongAlgoHash = hashApiKey(key).replace("pbkdf2_sha256", "bcrypt");
 
-      expect(verifyApiKey(key, wrongAlgoHash)).toBe(false);
+      await expect(verifyApiKey(key, wrongAlgoHash)).resolves.toBe(false);
     });
   });
 
@@ -262,46 +294,51 @@ describe("MCP auth helpers", () => {
   });
 
   describe("initializeApiKeysTable", () => {
-    it("creates the schema (4 statements) and releases the client", async () => {
+    it("creates the schema and releases the client", async () => {
       mockQuery.mockResolvedValue({});
 
       await initializeApiKeysTable();
 
       expect(mockConnect).toHaveBeenCalledTimes(1);
-      expect(mockQuery).toHaveBeenCalledTimes(4);
+      expect(mockQuery).toHaveBeenCalledTimes(5);
       expect(mockQuery.mock.calls[0]?.[0]).toContain(
         "CREATE TABLE IF NOT EXISTS mcp_api_keys"
       );
       expect(mockQuery.mock.calls[1]?.[0]).toContain(
+        "ADD COLUMN IF NOT EXISTS order_id"
+      );
+      expect(mockQuery.mock.calls[2]?.[0]).toContain(
         "ADD COLUMN IF NOT EXISTS encrypted_nsec"
       );
-      expect(mockQuery.mock.calls[2]?.[0]).toContain("DROP CONSTRAINT");
-      expect(mockQuery.mock.calls[3]?.[0]).toContain("ADD CONSTRAINT");
+      expect(mockQuery.mock.calls[3]?.[0]).toContain("DROP CONSTRAINT");
+      expect(mockQuery.mock.calls[4]?.[0]).toContain("ADD CONSTRAINT");
       expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 
     it("swallows a failure from the encrypted_nsec column migration and still runs the permissions-constraint migration", async () => {
       mockQuery
         .mockResolvedValueOnce({}) // main CREATE TABLE block
-        .mockRejectedValueOnce(new Error("column exists")) // ADD COLUMN
+        .mockResolvedValueOnce({}) // order_id migration
+        .mockRejectedValueOnce(new Error("column exists")) // encrypted_nsec migration
         .mockResolvedValueOnce({}) // DROP CONSTRAINT
         .mockResolvedValueOnce({}); // ADD CONSTRAINT
 
       await expect(initializeApiKeysTable()).resolves.toBeUndefined();
 
-      expect(mockQuery).toHaveBeenCalledTimes(4);
+      expect(mockQuery).toHaveBeenCalledTimes(5);
       expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 
     it("swallows a failure from the permissions-constraint migration", async () => {
       mockQuery
         .mockResolvedValueOnce({}) // main CREATE TABLE block
+        .mockResolvedValueOnce({}) // order_id migration
         .mockResolvedValueOnce({}) // ADD COLUMN
         .mockRejectedValueOnce(new Error("constraint missing")); // DROP CONSTRAINT throws, ADD CONSTRAINT never runs
 
       await expect(initializeApiKeysTable()).resolves.toBeUndefined();
 
-      expect(mockQuery).toHaveBeenCalledTimes(3);
+      expect(mockQuery).toHaveBeenCalledTimes(4);
       expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 

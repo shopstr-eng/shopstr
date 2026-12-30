@@ -31,6 +31,7 @@ import { getListingSlug } from "@/utils/url-slugs";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 import { NostrEvent } from "@/utils/types/types";
 import { formatTimestampParts } from "@/utils/date-display";
+import { getListingStock } from "@/utils/payments/listing-pricing";
 
 interface ProductModalProps {
   productData: ProductData;
@@ -100,6 +101,8 @@ export default function DisplayProductModal({
     setDeleteLoading(false);
   };
 
+  const listingStock = getListingStock(productData);
+
   if (!showModal) return null; // needed to prevent TreeWalker error upon redirect while modal open
 
   return (
@@ -158,6 +161,7 @@ export default function DisplayProductModal({
                 productTitle={productData.title}
                 showThumbs={productData.images.length > 1}
                 classname="max-h-[80vh]"
+                priority
               />
             ) : null}
             <Divider />
@@ -272,11 +276,13 @@ export default function DisplayProductModal({
                 </div>
               </>
             )}
-            {productData.quantity && (
+            {/* stock/quantity can be 0 (out of stock), so check for undefined
+                rather than truthiness, which would render a stray "0" */}
+            {listingStock !== undefined && (
               <>
                 <div className="text-light-text dark:text-dark-text text-left text-xs">
                   <span className="text-xl font-semibold">Quantity: </span>
-                  <span className="text-xl">{productData.quantity}</span>
+                  <span className="text-xl">{listingStock}</span>
                 </div>
               </>
             )}

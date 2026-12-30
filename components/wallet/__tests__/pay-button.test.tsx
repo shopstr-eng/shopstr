@@ -1,4 +1,5 @@
 import {
+  act,
   render,
   screen,
   fireEvent,
@@ -76,7 +77,11 @@ Object.defineProperty(window, "localStorage", {
   value: localStorageMock,
 });
 
-const mockSigner = {} as any;
+const mockSigner = {
+  getPubKey: jest.fn().mockResolvedValue("owner-pubkey"),
+} as any;
+
+const cashuAmount = (n: number) => ({ toNumber: () => n });
 const mockNostr = {} as any;
 const mockWalletContext = {
   proofEvents: [
@@ -194,7 +199,11 @@ describe("PayButton Component", () => {
 
   test("calculates and displays fee reserve correctly", async () => {
     const mockInvoice = "lnbc100n...";
-    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 5 });
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(100),
+      fee_reserve: cashuAmount(5),
+      quote: "fee-quote",
+    });
 
     renderComponent();
     fireEvent.click(screen.getByRole("button", { name: /pay/i }));
@@ -204,6 +213,144 @@ describe("PayButton Component", () => {
 
     expect(await screen.findByText("Fee Reserve: 5 sats")).toBeVisible();
     expect(mockCreateMeltQuote).toHaveBeenCalledWith(mockInvoice);
+  });
+
+  test("clears the fee reserve when the modal is closed and reopened", async () => {
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(100),
+      fee_reserve: cashuAmount(5),
+      quote: "fee-quote",
+    });
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+    fireEvent.change(await screen.findByLabelText("Lightning invoice"), {
+      target: { value: "lnbc100n1firstinvoice" },
+    });
+    expect(await screen.findByText("Fee Reserve: 5 sats")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Pay Lightning Invoice")
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+    expect(await screen.findByLabelText("Lightning invoice")).toHaveValue("");
+    expect(screen.queryByText(/Fee Reserve/)).not.toBeInTheDocument();
+  });
+
+  test("ignores a fee quote that arrives after the invoice changed", async () => {
+    let resolveFirstQuote: (quote: unknown) => void = () => {};
+    mockCreateMeltQuote
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstQuote = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        amount: cashuAmount(200),
+        fee_reserve: cashuAmount(3),
+        quote: "second-quote",
+      });
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+
+    fireEvent.change(invoiceInput, {
+      target: { value: "lnbc100n1firstinvoice" },
+    });
+    await waitFor(() => expect(mockCreateMeltQuote).toHaveBeenCalledTimes(1));
+    fireEvent.change(invoiceInput, {
+      target: { value: "lnbc200n1secondinvoice" },
+    });
+    expect(await screen.findByText("Fee Reserve: 3 sats")).toBeVisible();
+
+    // The quote for the first invoice comes back last.
+    await act(async () => {
+      resolveFirstQuote({
+        amount: cashuAmount(100),
+        fee_reserve: cashuAmount(9),
+        quote: "first-quote",
+      });
+    });
+
+    expect(screen.getByText("Fee Reserve: 3 sats")).toBeVisible();
+    expect(screen.queryByText("Fee Reserve: 9 sats")).not.toBeInTheDocument();
+  });
+
+  test("hides the fee reserve when the invoice is cleared before its quote returns", async () => {
+    let resolveQuote: (quote: unknown) => void = () => {};
+    mockCreateMeltQuote.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveQuote = resolve;
+        })
+    );
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+
+    fireEvent.change(invoiceInput, {
+      target: { value: "lnbc100n1firstinvoice" },
+    });
+    await waitFor(() => expect(mockCreateMeltQuote).toHaveBeenCalledTimes(1));
+    fireEvent.change(invoiceInput, { target: { value: "" } });
+
+    await act(async () => {
+      resolveQuote({
+        amount: cashuAmount(100),
+        fee_reserve: cashuAmount(9),
+        quote: "first-quote",
+      });
+    });
+
+    expect(screen.queryByText(/Fee Reserve/)).not.toBeInTheDocument();
+  });
+
+  test("accepts an uppercase invoice and quotes it in lowercase", async () => {
+    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 5 });
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, {
+      target: { value: "LNBC100N1MOCKINVOICE" },
+    });
+
+    expect(await screen.findByText("Fee Reserve: 5 sats")).toBeVisible();
+    expect(mockCreateMeltQuote).toHaveBeenCalledWith("lnbc100n1mockinvoice");
+  });
+
+  test("pays an invoice pasted with a lightning: prefix", async () => {
+    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 2 });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, {
+      target: { value: " lightning:LNBC100N1MOCKINVOICE " },
+    });
+
+    const modal = screen.getByRole("dialog");
+    fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+    await waitFor(() => {
+      expect(mockGetKeySets).toHaveBeenCalled();
+    });
+    expect(mockCreateMeltQuote).toHaveBeenLastCalledWith(
+      "lnbc100n1mockinvoice"
+    );
+    expect(
+      screen.queryByText("The lightning invoice must start with 'lnbc'.")
+    ).not.toBeInTheDocument();
   });
 
   test("handles fee calculation error gracefully", async () => {
@@ -268,13 +415,20 @@ describe("PayButton Component", () => {
       { id: "00d0a1b24d1c1a53", amount: 20, secret: "change_secret" },
     ];
 
-    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 2 });
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(100),
+      fee_reserve: cashuAmount(2),
+      quote: "paid-quote",
+    });
     mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
     mockSend.mockResolvedValue({
       keep: [{ id: "00d0a1b24d1c1a53", amount: 10, secret: "keep_secret" }],
       send: [{ id: "00d0a1b24d1c1a53", amount: 102, secret: "send_secret" }],
     });
-    mockMeltProofs.mockResolvedValue({ paid: true, change: changeProofs });
+    mockMeltProofs.mockResolvedValue({
+      quote: { state: "PAID" },
+      change: changeProofs,
+    });
     (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
 
     renderComponent();
@@ -303,13 +457,17 @@ describe("PayButton Component", () => {
   test("handles payment without change proofs", async () => {
     const mockInvoice = "lnbc100n...";
 
-    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 2 });
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(100),
+      fee_reserve: cashuAmount(2),
+      quote: "paid-quote-2",
+    });
     mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
     mockSend.mockResolvedValue({
       keep: [],
       send: [{ id: "00d0a1b24d1c1a53", amount: 102, secret: "send_secret" }],
     });
-    mockMeltProofs.mockResolvedValue({ paid: true, change: [] });
+    mockMeltProofs.mockResolvedValue({ quote: { state: "PAID" }, change: [] });
     (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
 
     renderComponent();
@@ -331,15 +489,28 @@ describe("PayButton Component", () => {
     ]);
   });
 
-  test("handles a failed payment flow", async () => {
+  test("persists swap outputs when melt is unpaid", async () => {
     const mockInvoice = "lnbc100n...";
-    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 2 });
-    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
-    mockSend.mockResolvedValue({
-      keep: [],
-      send: [{ id: "00d0a1b24d1c1a53", amount: 102, secret: "mock_secret" }],
+    const keepProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 12,
+      secret: "NEW_keep_12",
+    };
+    const sendProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 52,
+      secret: "NEW_send_52",
+    };
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "unpaid-quote",
     });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({ keep: [keepProof], send: [sendProof] });
     mockMeltProofs.mockRejectedValue(new Error("Payment failed"));
+    mockCheckMeltQuote.mockResolvedValue({ state: "UNPAID", change: [] });
+    (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
 
     renderComponent();
 
@@ -357,21 +528,245 @@ describe("PayButton Component", () => {
     });
 
     expect(screen.getByText(/No routes could be found/)).toBeVisible();
-    expect(publishProofEvent).not.toHaveBeenCalled();
-    expect(localStorageMock.getItem("tokens")).toBe(
-      JSON.stringify(initialTokens)
+    expect(publishProofEvent).toHaveBeenCalled();
+    const tokens = JSON.parse(localStorageMock.getItem("tokens") || "[]");
+    expect(tokens).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "other_secret" }),
+        expect.objectContaining({ secret: "NEW_keep_12" }),
+        expect.objectContaining({ secret: "NEW_send_52" }),
+      ])
     );
+    expect(tokens).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "mock_secret" }),
+      ])
+    );
+  });
+
+  test("quarantines send proofs when melt is pending", async () => {
+    const mockInvoice = "lnbc100n...";
+    const keepProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 12,
+      secret: "NEW_keep_12",
+    };
+    const sendProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 52,
+      secret: "NEW_send_52",
+    };
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "pending-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({ keep: [keepProof], send: [sendProof] });
+    mockMeltProofs.mockRejectedValue(new Error("timeout"));
+    mockCheckMeltQuote.mockResolvedValue({
+      state: "PENDING",
+      quote: "pending-quote",
+      change: [],
+    });
+    (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
+
+    renderComponent();
+
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: mockInvoice } });
+
+    const modal = screen.getByRole("dialog");
+    const submitButton = within(modal).getByRole("button", { name: "Pay" });
+    fireEvent.click(submitButton);
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment failed!")).toBeVisible();
+    });
+
+    const tokens = JSON.parse(localStorageMock.getItem("tokens") || "[]");
+    expect(tokens).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "other_secret" }),
+        expect.objectContaining({ secret: "NEW_keep_12" }),
+      ])
+    );
+    expect(tokens).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "NEW_send_52" }),
+        expect.objectContaining({ secret: "mock_secret" }),
+      ])
+    );
+    const pending = JSON.parse(
+      localStorageMock.getItem("shopstr.pendingWalletMelts") || "[]"
+    );
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      meltQuoteId: "pending-quote",
+      ownerPubkey: "owner-pubkey",
+      status: "pending",
+    });
+    expect(pending[0].quarantinedProofs).toEqual([
+      expect.objectContaining({ secret: "NEW_send_52" }),
+    ]);
+  });
+
+  test("retains send proofs when recording a pending melt fails", async () => {
+    const mockInvoice = "lnbc100n...";
+    const keepProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 12,
+      secret: "NEW_keep_12",
+    };
+    const sendProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 52,
+      secret: "NEW_send_52",
+    };
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "pending-storage-error-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({ keep: [keepProof], send: [sendProof] });
+    mockMeltProofs.mockRejectedValue(new Error("timeout"));
+    mockCheckMeltQuote.mockResolvedValue({
+      state: "PENDING",
+      quote: "pending-storage-error-quote",
+      change: [],
+    });
+    (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
+
+    const originalSetItem = localStorageMock.setItem;
+    localStorageMock.setItem = (key: string, value: string) => {
+      if (key === "shopstr.pendingWalletMelts") {
+        throw new Error("quota exceeded");
+      }
+      originalSetItem(key, value);
+    };
+
+    try {
+      renderComponent();
+      fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+      const invoiceInput = await screen.findByLabelText("Lightning invoice");
+      fireEvent.change(invoiceInput, { target: { value: mockInvoice } });
+
+      const modal = screen.getByRole("dialog");
+      fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+      await waitFor(() => {
+        expect(screen.getByText("Payment failed!")).toBeVisible();
+      });
+
+      const tokens = JSON.parse(localStorageMock.getItem("tokens") || "[]");
+      expect(tokens).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ secret: "NEW_keep_12" }),
+          expect.objectContaining({ secret: "NEW_send_52" }),
+        ])
+      );
+      expect(tokens).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ secret: "other_secret" }),
+        ])
+      );
+      expect(tokens).not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ secret: "mock_secret" }),
+        ])
+      );
+    } finally {
+      localStorageMock.setItem = originalSetItem;
+    }
+  });
+
+  test("does not swap when signer rejects before swap", async () => {
+    const mockInvoice = "lnbc100n...";
+    const rejectingSigner = {
+      getPubKey: jest.fn().mockRejectedValue(new Error("Signer rejected")),
+    };
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "rejected-signer-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+
+    renderComponent(rejectingSigner);
+
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: mockInvoice } });
+
+    const modal = screen.getByRole("dialog");
+    const submitButton = within(modal).getByRole("button", { name: "Pay" });
+    fireEvent.click(submitButton);
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment failed!")).toBeVisible();
+    });
+
+    expect(rejectingSigner.getPubKey).toHaveBeenCalledTimes(1);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorageMock.getItem("tokens") || "[]")).toEqual(
+      initialTokens
+    );
+  });
+
+  test("does not swap when signer returns no pubkey", async () => {
+    const mockInvoice = "lnbc100n...";
+    const emptySigner = {
+      getPubKey: jest.fn().mockResolvedValue(""),
+    };
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "empty-pubkey-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+
+    renderComponent(emptySigner);
+
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: mockInvoice } });
+
+    const modal = screen.getByRole("dialog");
+    const submitButton = within(modal).getByRole("button", { name: "Pay" });
+    fireEvent.click(submitButton);
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment failed!")).toBeVisible();
+    });
+
+    expect(emptySigner.getPubKey).toHaveBeenCalledTimes(1);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorageMock.getItem("tokens") || "[]")).toEqual(
+      initialTokens
+    );
+    expect(localStorageMock.getItem("shopstr.pendingWalletMelts")).toBeNull();
   });
 
   test("closes payment failed modal", async () => {
     const mockInvoice = "lnbc100n...";
-    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 2 });
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(100),
+      fee_reserve: cashuAmount(2),
+      quote: "close-quote",
+    });
     mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
     mockSend.mockResolvedValue({
       keep: [],
       send: [{ id: "00d0a1b24d1c1a53", amount: 102, secret: "mock_secret" }],
     });
     mockMeltProofs.mockRejectedValue(new Error("Payment failed"));
+    mockCheckMeltQuote.mockResolvedValue({ state: "UNPAID", change: [] });
 
     renderComponent();
 
@@ -399,7 +794,11 @@ describe("PayButton Component", () => {
 
   test("shows loading spinner during payment processing", async () => {
     const mockInvoice = "lnbc100n...";
-    mockCreateMeltQuote.mockResolvedValue({ amount: 100, fee_reserve: 2 });
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(100),
+      fee_reserve: cashuAmount(2),
+      quote: "spinner-quote",
+    });
     mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
     mockSend.mockResolvedValue({
       keep: [],
@@ -409,7 +808,10 @@ describe("PayButton Component", () => {
     mockMeltProofs.mockImplementation(
       () =>
         new Promise((resolve) =>
-          setTimeout(() => resolve({ paid: true, change: [] }), 100)
+          setTimeout(
+            () => resolve({ quote: { state: "PAID" }, change: [] }),
+            100
+          )
         )
     );
 
@@ -428,5 +830,171 @@ describe("PayButton Component", () => {
       const loadingElement = screen.getByLabelText("Loading");
       expect(loadingElement).toBeInTheDocument();
     });
+  });
+
+  test("preserves concurrent same-mint proofs and history added while melt is in flight", async () => {
+    const concurrentSameMintProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 25,
+      secret: "concurrent_mint_recovery_secret",
+    };
+    const concurrentHistoryEntry = {
+      type: 3,
+      amount: 25,
+      date: 1700000000,
+    };
+
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(98),
+      fee_reserve: cashuAmount(2),
+      quote: "concurrent-paid-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({
+      keep: [],
+      send: [{ id: "00d0a1b24d1c1a53", amount: 100, secret: "mock_secret" }],
+    });
+    mockMeltProofs.mockImplementation(async () => {
+      // Simulate MintRecoveryBoot or another tab persisting a newly minted
+      // proof on the SAME mint keyset and a history entry mid-melt.
+      const currentTokens = JSON.parse(
+        localStorageMock.getItem("tokens") || "[]"
+      );
+      localStorageMock.setItem(
+        "tokens",
+        JSON.stringify([...currentTokens, concurrentSameMintProof])
+      );
+      localStorageMock.setItem(
+        "history",
+        JSON.stringify([concurrentHistoryEntry])
+      );
+      return {
+        quote: { state: "PAID" },
+        change: [{ id: "00d0a1b24d1c1a53", amount: 2, secret: "change_2" }],
+      };
+    });
+    (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: "lnbc100n..." } });
+
+    const modal = screen.getByRole("dialog");
+    fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+    await waitFor(() => {
+      expect(mockMeltProofs).toHaveBeenCalled();
+    });
+    await waitFor(() => {
+      expect(publishProofEvent).toHaveBeenCalled();
+    });
+
+    const savedTokens = JSON.parse(localStorageMock.getItem("tokens") || "[]");
+    expect(savedTokens).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "other_secret" }),
+        expect.objectContaining({ secret: "concurrent_mint_recovery_secret" }),
+        expect.objectContaining({ secret: "change_2" }),
+      ])
+    );
+    expect(savedTokens).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "mock_secret" }),
+      ])
+    );
+
+    const savedHistory = JSON.parse(
+      localStorageMock.getItem("history") || "[]"
+    );
+    expect(savedHistory).toHaveLength(2);
+    expect(savedHistory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(concurrentHistoryEntry),
+        expect.objectContaining({ amount: 98 }),
+      ])
+    );
+  });
+
+  test("preserves concurrent same-mint proofs when melt resolves unpaid or pending", async () => {
+    const concurrentSameMintProof = {
+      id: "00d0a1b24d1c1a53",
+      amount: 25,
+      secret: "concurrent_unpaid_secret",
+    };
+
+    mockCreateMeltQuote.mockResolvedValue({
+      amount: cashuAmount(50),
+      fee_reserve: cashuAmount(2),
+      quote: "concurrent-unpaid-quote",
+    });
+    mockGetKeySets.mockResolvedValue([{ id: "00d0a1b24d1c1a53" }]);
+    mockSend.mockResolvedValue({
+      keep: [{ id: "00d0a1b24d1c1a53", amount: 48, secret: "keep_48" }],
+      send: [{ id: "00d0a1b24d1c1a53", amount: 52, secret: "send_52" }],
+    });
+    mockMeltProofs.mockImplementation(async () => {
+      const currentTokens = JSON.parse(
+        localStorageMock.getItem("tokens") || "[]"
+      );
+      localStorageMock.setItem(
+        "tokens",
+        JSON.stringify([...currentTokens, concurrentSameMintProof])
+      );
+      throw new Error("Payment failed");
+    });
+    mockCheckMeltQuote.mockResolvedValue({ state: "UNPAID", change: [] });
+    (publishProofEvent as jest.Mock).mockResolvedValue(undefined);
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: "lnbc50n..." } });
+
+    const modal = screen.getByRole("dialog");
+    fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment failed!")).toBeVisible();
+    });
+
+    const savedTokens = JSON.parse(localStorageMock.getItem("tokens") || "[]");
+    expect(savedTokens).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "other_secret" }),
+        expect.objectContaining({ secret: "concurrent_unpaid_secret" }),
+        expect.objectContaining({ secret: "keep_48" }),
+        expect.objectContaining({ secret: "send_52" }),
+      ])
+    );
+    expect(savedTokens).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ secret: "mock_secret" }),
+      ])
+    );
+  });
+
+  test("handles missing active mint without throwing in fee lookup or pay", async () => {
+    (getLocalStorageData as jest.Mock).mockImplementation(() => ({
+      mints: [],
+      tokens: initialTokens,
+      history: [],
+    }));
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /pay/i }));
+
+    const invoiceInput = await screen.findByLabelText("Lightning invoice");
+    fireEvent.change(invoiceInput, { target: { value: "lnbc100n..." } });
+
+    const modal = screen.getByRole("dialog");
+    fireEvent.click(within(modal).getByRole("button", { name: "Pay" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment failed!")).toBeVisible();
+    });
+    expect(mockCreateMeltQuote).not.toHaveBeenCalled();
   });
 });

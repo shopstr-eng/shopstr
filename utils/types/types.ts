@@ -36,6 +36,7 @@ export interface Community {
   moderators: string[];
   relays: CommunityRelays;
   relaysList?: string[];
+  tags?: string[][]; // as published, so an edit can carry them over
 }
 
 export interface CommunityPost extends NostrEvent {
@@ -224,6 +225,7 @@ export interface ProfileData {
   pubkey: string;
   content: {
     name?: string;
+    display_name?: string;
     picture?: string;
     about?: string;
     banner?: string;
@@ -239,13 +241,26 @@ export interface ProfileData {
       refundDelayDays?: number; // days; locktime unix set at checkout
       reclaimKeys?: string[]; // buyer reclaim after lock (optional)
     };
+    [key: string]: unknown;
   };
   created_at: number;
   badges?: Nip58ProfileBadge[];
+  nip05Verified?: boolean;
 }
 
+export const TRANSACTION_TYPES = {
+  RECEIVE: 1,
+  SEND: 2,
+  MINT: 3,
+  LIGHTNING_PAY: 4,
+  PURCHASE: 5,
+} as const;
+
+export type TransactionType =
+  (typeof TRANSACTION_TYPES)[keyof typeof TRANSACTION_TYPES];
+
 export interface Transaction {
-  type: number;
+  type: TransactionType;
   amount: number;
   date: number;
 }

@@ -7,6 +7,8 @@ interface BulkSelectorProps {
   selectedBulkOption: string;
   onBulkChange: (bulk: string) => void;
   isRequired?: boolean;
+  // Units in stock; bundles with more units than this can't be picked.
+  availableStock?: number;
 }
 
 export default function BulkSelector({
@@ -16,12 +18,15 @@ export default function BulkSelector({
   selectedBulkOption,
   onBulkChange,
   isRequired = false,
+  availableStock,
 }: BulkSelectorProps) {
   if (!bulkPrices || bulkPrices.size === 0) return null;
 
   const sortedEntries = Array.from(bulkPrices.entries()).sort(
     (a, b) => a[0] - b[0]
   );
+  const isOverStock = (units: number) =>
+    availableStock !== undefined && units > availableStock;
 
   const getSavingsPercent = (units: number, totalPrice: number): number => {
     if (basePrice <= 0 || units <= 0) return 0;
@@ -44,6 +49,9 @@ export default function BulkSelector({
           onBulkChange(selectedKey);
         }
       }}
+      disabledKeys={sortedEntries
+        .filter(([units]) => isOverStock(units))
+        .map(([units]) => units.toString())}
       isRequired={isRequired}
       className="text-light-text dark:text-dark-text mb-4 w-full md:w-1/2"
     >
@@ -79,6 +87,11 @@ export default function BulkSelector({
                       </span>
                     )}
                   </span>
+                  {isOverStock(units) && (
+                    <span className="text-tiny text-red-500">
+                      Not enough stock
+                    </span>
+                  )}
                 </div>
               </SelectItem>
             );

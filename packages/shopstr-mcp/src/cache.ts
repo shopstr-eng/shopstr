@@ -54,7 +54,10 @@ export class MemoryCache {
     if (this.ttlMs <= 0 || this.maxEntries <= 0) return;
 
     const cacheKey = toCacheKey(key);
-    if (!this.entries.has(cacheKey) && this.entries.size >= this.maxEntries) {
+    // Map keeps the first insertion position on overwrite, so remove the key
+    // first: a refreshed entry must count as the newest when evicting.
+    this.entries.delete(cacheKey);
+    if (this.entries.size >= this.maxEntries) {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey !== undefined) this.entries.delete(oldestKey);
     }

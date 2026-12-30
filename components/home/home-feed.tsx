@@ -1,12 +1,8 @@
-/* eslint-disable @next/next/no-img-element */
-
 "use client";
 
 import { useContext, useEffect, useState } from "react";
 import { ShopMapContext } from "@/utils/context/context";
-import { ShopProfile } from "../../utils/types/types";
 import { sanitizeUrl } from "@braintree/sanitize-url";
-import { useRouter } from "next/router";
 
 import MarketplacePage from "./marketplace";
 
@@ -21,37 +17,33 @@ const HomeFeed = ({
   selectedSection: string;
   setSelectedSection: (value: string) => void;
 }) => {
-  const router = useRouter();
-
-  const [shopBannerURL, setShopBannerURL] = useState("");
-  const [isFetchingShop, setIsFetchingShop] = useState(false);
+  const [bannerError, setBannerError] = useState(false);
 
   const shopMapContext = useContext(ShopMapContext);
+  const shopBannerURL =
+    shopMapContext.shopData.get(focusedPubkey)?.content.ui?.banner ?? "";
 
   useEffect(() => {
-    setIsFetchingShop(true);
-    if (
-      focusedPubkey &&
-      shopMapContext.shopData.has(focusedPubkey) &&
-      typeof shopMapContext.shopData.get(focusedPubkey) != "undefined"
-    ) {
-      const shopProfile: ShopProfile | undefined =
-        shopMapContext.shopData.get(focusedPubkey);
-      if (shopProfile) {
-        setShopBannerURL(shopProfile.content.ui.banner);
-      }
-    }
-    setIsFetchingShop(false);
-  }, [focusedPubkey, shopMapContext, router.pathname]);
+    setBannerError(false);
+  }, [focusedPubkey, shopBannerURL]);
+
+  const safeBannerUrl = shopBannerURL ? sanitizeUrl(shopBannerURL) : "";
+  const showBanner = Boolean(
+    focusedPubkey &&
+    safeBannerUrl &&
+    safeBannerUrl !== "about:blank" &&
+    !bannerError
+  );
 
   return (
     <>
-      {focusedPubkey && shopBannerURL && !isFetchingShop && (
+      {showBanner && (
         <div className="bg-light-bg dark:bg-dark-bg flex h-auto w-full items-center justify-center bg-cover bg-center">
           <img
-            src={sanitizeUrl(shopBannerURL)}
+            src={safeBannerUrl}
             alt="Shop Banner"
             className="max-h-[210px] w-full items-center justify-center object-cover"
+            onError={() => setBannerError(true)}
           />
         </div>
       )}

@@ -1,7 +1,8 @@
-import { render, screen, act, waitFor } from "@testing-library/react";
+import { render, screen, act, fireEvent } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import Transactions from "../transactions";
-import { Transaction } from "@/utils/types/types";
+import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
+import { storage, STORAGE_KEYS } from "@/utils/storage";
 
 jest.mock("@heroicons/react/24/outline", () => ({
   ArrowDownTrayIcon: () => <div data-testid="icon-deposit" />,
@@ -34,8 +35,8 @@ describe("Transactions", () => {
 
   it("should render transactions from localStorage on initial load", () => {
     const mockHistory: Transaction[] = [
-      { type: 1, amount: 1000, date: 1721915400 }, // Deposit
-      { type: 2, amount: 500, date: 1721915500 }, // Withdraw
+      { type: TRANSACTION_TYPES.RECEIVE, amount: 1000, date: 1721915400 },
+      { type: TRANSACTION_TYPES.SEND, amount: 500, date: 1721915500 },
     ];
     window.localStorage.setItem("history", JSON.stringify(mockHistory));
 
@@ -49,11 +50,11 @@ describe("Transactions", () => {
 
   it("should correctly render an icon for each transaction type", () => {
     const mockHistory: Transaction[] = [
-      { type: 1, amount: 100, date: 1721915400 }, // Deposit
-      { type: 2, amount: 100, date: 1721915400 }, // Withdraw
-      { type: 3, amount: 100, date: 1721915400 }, // Nutsack
-      { type: 4, amount: 100, date: 1721915400 }, // Lightning
-      { type: 5, amount: 100, date: 1721915400 }, // Purchase
+      { type: TRANSACTION_TYPES.RECEIVE, amount: 100, date: 1721915400 },
+      { type: TRANSACTION_TYPES.SEND, amount: 100, date: 1721915400 },
+      { type: TRANSACTION_TYPES.MINT, amount: 100, date: 1721915400 },
+      { type: TRANSACTION_TYPES.LIGHTNING_PAY, amount: 100, date: 1721915400 },
+      { type: TRANSACTION_TYPES.PURCHASE, amount: 100, date: 1721915400 },
     ];
     window.localStorage.setItem("history", JSON.stringify(mockHistory));
 
@@ -66,11 +67,11 @@ describe("Transactions", () => {
     expect(screen.getByTestId("icon-purchase")).toBeInTheDocument();
   });
 
-  it("should poll for new transactions and update the view", async () => {
+  it("should update the view when new transactions are written to storage", () => {
     const initialHistory: Transaction[] = [
-      { type: 1, amount: 100, date: 1721915400 },
+      { type: TRANSACTION_TYPES.RECEIVE, amount: 100, date: 1721915400 },
     ];
-    window.localStorage.setItem("history", JSON.stringify(initialHistory));
+    storage.setJson(STORAGE_KEYS.HISTORY, initialHistory);
     render(<Transactions />);
 
     expect(screen.getByText("100 sats")).toBeInTheDocument();
@@ -78,26 +79,86 @@ describe("Transactions", () => {
 
     const updatedHistory: Transaction[] = [
       ...initialHistory,
-      { type: 2, amount: 200, date: 1721915500 },
+      { type: TRANSACTION_TYPES.SEND, amount: 200, date: 1721915500 },
     ];
-    window.localStorage.setItem("history", JSON.stringify(updatedHistory));
 
     act(() => {
-      jest.advanceTimersByTime(2100);
+      storage.setJson(STORAGE_KEYS.HISTORY, updatedHistory);
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("200 sats")).toBeInTheDocument();
-    });
+    expect(screen.getByText("200 sats")).toBeInTheDocument();
   });
 
-  it("should clean up the interval on component unmount", () => {
-    const clearIntervalSpy = jest.spyOn(global, "clearInterval");
+  it("should clean up storage listeners on component unmount", () => {
+    const removeEventListenerSpy = jest.spyOn(window, "removeEventListener");
 
     const { unmount } = render(<Transactions />);
 
     unmount();
 
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(removeEventListenerSpy).toHaveBeenCalledWith(
+      "storage",
+      expect.any(Function)
+    );
+  });
+
+  it("shows distinct empty states for empty history vs no matching filters", () => {
+    render(<Transactions />);
+    expect(screen.getByText("No transactions yet.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
+
+    const mockHistory: Transaction[] = [
+      { type: TRANSACTION_TYPES.RECEIVE, amount: 1000, date: 1721915400 },
+    ];
+    act(() => {
+      storage.setJson(STORAGE_KEYS.HISTORY, mockHistory);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Purchase" }));
+    expect(
+      screen.getByText("No transactions match your filter.")
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear Filters" }));
+    expect(screen.getByText("1000 sats")).toBeInTheDocument();
+  });
+
+  it("filters transactions, updates summary totals, and exports CSV", () => {
+    const mockHistory: Transaction[] = [
+      { type: TRANSACTION_TYPES.RECEIVE, amount: 1000, date: 1721915400 },
+      { type: TRANSACTION_TYPES.SEND, amount: 400, date: 1721915500 },
+    ];
+    storage.setJson(STORAGE_KEYS.HISTORY, mockHistory);
+
+    const createObjectURLMock = jest.fn(() => "blob:mock-csv");
+    const revokeObjectURLMock = jest.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURLMock,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURLMock,
+      writable: true,
+    });
+    const clickSpy = jest
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    render(<Transactions />);
+    expect(screen.getByText("Showing 2 transactions")).toBeInTheDocument();
+    expect(screen.getByText("Net: +600 sats")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.queryByText("1000 sats")).not.toBeInTheDocument();
+    expect(screen.getByText("400 sats")).toBeInTheDocument();
+    expect(screen.getByText("Showing 1 transaction of 2")).toBeInTheDocument();
+    expect(screen.getByText("Net: -400 sats")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    expect(createObjectURLMock).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURLMock).toHaveBeenCalledWith("blob:mock-csv");
+
+    clickSpy.mockRestore();
   });
 });

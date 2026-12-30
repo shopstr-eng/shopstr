@@ -1,5 +1,11 @@
+import { getProductEventKey } from "./product-events";
+import { selectPreferredReplaceableEvent } from "./replaceable-events";
 import { Filter } from "nostr-tools";
 import { cacheEventsToDatabase } from "@/utils/db/db-client";
+import {
+  buildProductTombstones,
+  isProductTombstoned,
+} from "@/utils/db/product-deletions";
 import { NostrEvent } from "@/utils/types/types";
 import {
   NostrFilter,
@@ -19,14 +25,6 @@ function isAbortError(error: unknown): boolean {
     "name" in error &&
     (error as { name?: unknown }).name === "AbortError"
   );
-}
-
-function getEventKey(event: NostrEvent): string {
-  if (event.kind === 30402) {
-    const dTag = event.tags?.find((tag: string[]) => tag[0] === "d")?.[1];
-    if (dTag) return `${event.pubkey}:${dTag}`;
-  }
-  return event.id;
 }
 
 function isValidProductRelayEvent(
@@ -164,11 +162,14 @@ export const fetchAllPostsAbortable = async (
           for (const event of batch) {
             if (resolveIfAborted()) return;
             if (event && event.id) {
-              const key = getEventKey(event);
+              const key = getProductEventKey(event);
               const existing = dbProductsMap.get(key);
-              if (!existing || event.created_at > existing.created_at) {
-                dbProductsMap.set(key, event);
-              }
+              dbProductsMap.set(
+                key,
+                existing
+                  ? selectPreferredReplaceableEvent(event, existing)
+                  : event
+              );
               if (event.pubkey) profileSetFromProducts.add(event.pubkey);
             }
           }
@@ -202,34 +203,76 @@ export const fetchAllPostsAbortable = async (
         "#t": ["shopstr-zapsnag", "zapsnag"],
       };
 
-      const fetchedEvents = await fetchRelayEvents(
+      const deletionFilter: Filter = {
+        kinds: [5],
+        "#k": ["30402"],
+      };
+
+      const allFetchedEvents = await fetchRelayEvents(
         nostr,
-        [filter, zapsnagFilter],
+        [filter, zapsnagFilter, deletionFilter],
         relays,
         signal
       );
       if (resolveIfAborted()) return;
 
+      const fetchedDeletions = allFetchedEvents.filter(
+        (event) => event?.kind === 5
+      );
+      const fetchedEvents = allFetchedEvents.filter(
+        (event) => event?.kind !== 5
+      );
+
       if (!fetchedEvents.length) {
         console.error("No products found with filter: ", filter);
-      }
-
-      const validProductEvents = fetchedEvents.filter(isValidProductRelayEvent);
-      if (validProductEvents.length > 0) {
-        cacheEventsToDatabase(validProductEvents).catch((error) =>
-          console.error("Failed to cache products to database:", error)
-        );
       }
 
       for (const event of fetchedEvents) {
         if (resolveIfAborted()) return;
         if (!isValidProductRelayEvent(event)) continue;
-        const key = getEventKey(event);
+        const key = getProductEventKey(event);
         const existing = dbProductsMap.get(key);
-        if (!existing || event.created_at >= existing.created_at) {
-          dbProductsMap.set(key, event);
-        }
+        dbProductsMap.set(
+          key,
+          existing ? selectPreferredReplaceableEvent(event, existing) : event
+        );
         profileSetFromProducts.add(event.pubkey);
+      }
+
+      // Listings the author deleted must not come back from relays that still
+      // hold them. Checking the newest version also retires the older ones.
+      const tombstones = buildProductTombstones(fetchedDeletions);
+      const deletedListings = Array.from(dbProductsMap.values()).filter(
+        (event) =>
+          event.kind === 30402 && isProductTombstoned(event, tombstones)
+      );
+      for (const event of deletedListings) {
+        dbProductsMap.delete(getProductEventKey(event));
+      }
+
+      // Relays return every listing deletion they know, so only report the
+      // ones that removed something.
+      const appliedDeletions = fetchedDeletions.filter((deletion) => {
+        const ownTombstones = buildProductTombstones([deletion]);
+        return deletedListings.some((event) =>
+          isProductTombstoned(event, ownTombstones)
+        );
+      });
+      if (appliedDeletions.length > 0) {
+        cacheEventsToDatabase(appliedDeletions).catch((error) =>
+          console.error("Failed to cache deletions to database:", error)
+        );
+      }
+
+      const validProductEvents = fetchedEvents.filter(
+        (event) =>
+          isValidProductRelayEvent(event) &&
+          dbProductsMap.has(getProductEventKey(event))
+      );
+      if (validProductEvents.length > 0) {
+        cacheEventsToDatabase(validProductEvents).catch((error) =>
+          console.error("Failed to cache products to database:", error)
+        );
       }
 
       const mergedProductArray = Array.from(dbProductsMap.values());

@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 
-import withPWAInit from "@ducanh2912/next-pwa";
+import withPWAInit, {
+  runtimeCaching as defaultRuntimeCaching,
+} from "@ducanh2912/next-pwa";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,56 +11,37 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const withPWA = withPWAInit({
   dest: "public",
   register: true,
-  skipWaiting: true,
   sw: "service-worker.js",
   disable: process.env.NODE_ENV === "development",
-  runtimeCaching: [
-    {
-      urlPattern: /^https:\/\/.*\.(png|jpg|jpeg|svg|gif|ico|css|js)$/,
-      handler: "CacheFirst",
-      options: {
-        cacheName: "static-assets",
-        expiration: {
-          maxEntries: 200,
-          maxAgeSeconds: 7 * 24 * 60 * 60,
-        },
+  workboxOptions: {
+    skipWaiting: true,
+    runtimeCaching: [
+      {
+        // Authenticated escrow responses contain private fulfillment details.
+        // Workbox can cache responses regardless of HTTP Cache-Control.
+        urlPattern:
+          /^https?:\/\/[^/]+\/api\/lightning\/hodl-(?:orders|order-status|order|payout-reconcile)(?:\?|$)/,
+        handler: "NetworkOnly",
       },
-    },
-    {
-      urlPattern: /^https:\/\/.*\/api\/.*/,
-      handler: "NetworkFirst",
-      options: {
-        cacheName: "api-cache",
-        networkTimeoutSeconds: 10,
-        expiration: {
-          maxEntries: 50,
-          maxAgeSeconds: 24 * 60 * 60,
-        },
-      },
-    },
-    {
-      urlPattern: /^https?.*/,
-      handler: "NetworkFirst",
-      options: {
-        cacheName: "general-cache",
-        networkTimeoutSeconds: 15,
-        expiration: {
-          maxEntries: 100,
-          maxAgeSeconds: 7 * 24 * 60 * 60,
-        },
-      },
-    },
-  ],
+      ...defaultRuntimeCaching,
+    ],
+  },
 });
 
 const nextConfig = {
   bundlePagesRouterDependencies: true,
   output: "standalone",
+  outputFileTracingIncludes: {
+    "/*": ["./utils/lightning/lnd-proto/*.proto"],
+  },
   // Pin the file tracer to this project root so Next.js bundles only what's
   // needed into .next/standalone (silences multi-lockfile warnings and keeps
   // the deployment image lean).
   outputFileTracingRoot: path.join(__dirname, "."),
   reactStrictMode: true,
+  experimental: {
+    agentUpgrade: "security",
+  },
   allowedDevOrigins: process.env.REPLIT_DEV_DOMAIN
     ? [process.env.REPLIT_DEV_DOMAIN]
     : [],
@@ -84,6 +67,29 @@ const nextConfig = {
           {
             key: "Referrer-Policy",
             value: "no-referrer",
+          },
+          {
+            key: "X-Content-Type-Options",
+            value: "nosniff",
+          },
+          // Shopstr pages carry wallet and checkout actions, so other sites may
+          // not frame them (clickjacking). X-Frame-Options covers older
+          // browsers that ignore frame-ancestors.
+          {
+            key: "Content-Security-Policy",
+            value: "frame-ancestors 'self'",
+          },
+          {
+            key: "X-Frame-Options",
+            value: "SAMEORIGIN",
+          },
+          // The app uses none of these, so no page or embedded frame may ask
+          // for them. Features the community embed asks for (accelerometer,
+          // gyroscope, autoplay) are left alone.
+          {
+            key: "Permissions-Policy",
+            value:
+              "camera=(), microphone=(), geolocation=(), usb=(), bluetooth=(), serial=(), hid=()",
           },
         ],
       },

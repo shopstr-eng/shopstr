@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext, useMemo } from "react";
+import { useState, useEffect, useContext, useMemo, useRef } from "react";
 import { useRouter } from "next/router";
 import {
   Modal,
@@ -19,6 +19,8 @@ import parseTags, {
 import { parseZapsnagNote } from "@/utils/parsers/zapsnag-parser";
 import CheckoutCard from "../../components/utility-components/checkout-card";
 import ZapsnagButton from "../../components/ZapsnagButton";
+import RelatedProducts from "@/components/related-products";
+import ProductReviews from "@/components/product-reviews";
 import { ProductContext, ProfileMapContext } from "../../utils/context/context";
 import { nip19 } from "nostr-tools";
 import {
@@ -42,6 +44,7 @@ import { NostrEvent } from "@/utils/types/types";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import SignInModal from "@/components/sign-in/SignInModal";
 import useReportEventFlow from "@/components/utility-components/use-report-event-flow";
+import { getListingReportAddress } from "@/utils/nostr/report-moderation";
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
@@ -203,6 +206,7 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
   const [showEventIdModal, setShowEventIdModal] = useState(false);
   const [sfSellerPubkey, setSfSellerPubkey] = useState("");
   const [isListingNotFound, setIsListingNotFound] = useState(false);
+  const shownListingKeyRef = useRef<string | null>(null);
 
   const [invoiceIsPaid, setInvoiceIsPaid] = useState(false);
   const [invoiceGenerationFailed, setInvoiceGenerationFailed] = useState(false);
@@ -228,6 +232,7 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
     targetLabel: "listing",
     reportedPubkey: productData?.pubkey,
     reportedEventId: productData?.id,
+    reportedAddress: getListingReportAddress(productData),
     onRequireLogin: onOpen,
   });
   const profileMap = useContext(ProfileMapContext).profileData;
@@ -305,9 +310,16 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
         .map((e: NostrEvent) => parseTags(e))
         .filter((p: ProductData | undefined): p is ProductData => !!p);
 
-      let matchingEvent: NostrEvent | undefined;
+      // An event id names exactly one listing, so check it before titles and
+      // d-tags, which another listing could happen to share with that id.
+      let matchingEvent: NostrEvent | undefined =
+        productContext.productEvents.find(
+          (e: NostrEvent) => e.id === productIdString
+        );
 
-      const slugMatch = findProductBySlug(productIdString, allParsed);
+      const slugMatch = matchingEvent
+        ? undefined
+        : findProductBySlug(productIdString, allParsed);
       if (slugMatch) {
         matchingEvent = productContext.productEvents.find(
           (e: NostrEvent) => e.id === slugMatch.id
@@ -387,6 +399,24 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
       }
     }
 
+    // On client-side navigation between listings this page stays mounted, so
+    // for one render the route already names the new listing while
+    // productData is still the previous one. Canonicalizing then would
+    // redirect back to the previous listing and bounce between the two.
+    const productMatchesRoute =
+      (rawEvent?.id === productData.id &&
+        eventMatchesListingIdentifier(rawEvent, productIdString)) ||
+      findProductBySlug(productIdString, allParsed)?.id === productData.id;
+    if (!productMatchesRoute) {
+      return;
+    }
+
+    // Keep explicit id links as they are: the title slug may be shared with
+    // a duplicate listing that is not loaded yet, and would then open it.
+    if (productIdString === productData.id) {
+      return;
+    }
+
     const canonicalSlug = getListingSlug(productData, allParsed);
     if (canonicalSlug && productIdString !== canonicalSlug) {
       router.replace(`/listing/${canonicalSlug}`, undefined, {
@@ -403,6 +433,23 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
     router.isReady,
     isZapsnag,
   ]);
+
+  // The app scrolls <body> rather than the window, so the router's scroll
+  // reset never applies: arriving from a scrolled page (e.g. the marketplace
+  // feed) would keep that page's scroll position, and opening another listing
+  // from this page (e.g. a recommendation) keeps the page mounted. Start every
+  // listing at the top, including the first one shown.
+  useEffect(() => {
+    if (!productData) return;
+    const listingKey = productData.d
+      ? `${productData.pubkey}:${productData.d}`
+      : productData.id;
+    if (shownListingKeyRef.current !== listingKey) {
+      document.body.scrollTop = 0;
+      document.documentElement.scrollTop = 0;
+    }
+    shownListingKeyRef.current = listingKey;
+  }, [productData]);
 
   return (
     <StorefrontThemeWrapper sellerPubkey={sfSellerPubkey}>
@@ -496,16 +543,24 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
               <SignInModal isOpen={isOpen} onClose={onClose} />
             </div>
           ) : (
-            <CheckoutCard
-              key={productData.id}
-              productData={productData}
-              setInvoiceIsPaid={setInvoiceIsPaid}
-              setInvoiceGenerationFailed={setInvoiceGenerationFailed}
-              setCashuPaymentSent={setCashuPaymentSent}
-              setCashuPaymentFailed={setCashuPaymentFailed}
-              rawEvent={rawEvent}
-              p2pk={p2pk}
-            />
+            <>
+              <CheckoutCard
+                key={productData.id}
+                productData={productData}
+                setInvoiceIsPaid={setInvoiceIsPaid}
+                setInvoiceGenerationFailed={setInvoiceGenerationFailed}
+                setCashuPaymentSent={setCashuPaymentSent}
+                setCashuPaymentFailed={setCashuPaymentFailed}
+                rawEvent={rawEvent}
+                p2pk={p2pk}
+              />
+              <RelatedProducts currentProduct={productData} />
+              <ProductReviews
+                key={`reviews-${productData.id}`}
+                merchantPubkey={productData.pubkey}
+                productDTag={productData.d}
+              />
+            </>
           )
         ) : isListingNotFound ? (
           <div className="flex min-h-[60vh] flex-col items-center justify-center px-6 text-center">

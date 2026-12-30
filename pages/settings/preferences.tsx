@@ -45,6 +45,14 @@ import ProtectedRoute from "@/components/utility-components/protected-route";
 import EditAddressForm from "@/components/utility-components/edit-address-form";
 import SavedAddressesList from "@/components/utility-components/saved-addresses-list";
 import { CashuWalletContext } from "@/utils/context/context";
+import { promoteToPrimary } from "@/utils/preferences/preferences-helpers";
+
+const RELAY_LIST_LABELS = {
+  all: "Read/Write",
+  read: "Read Only",
+  write: "Write Only",
+  "": "",
+} as const;
 
 const PreferencesPage = () => {
   const { nostr } = useContext(NostrContext);
@@ -182,14 +190,8 @@ const PreferencesPage = () => {
       if (response.ok) {
         const result = (await response.json()) as { mintUrl?: string };
         const validatedMint = result.mintUrl ?? newMint;
-        const updatedMints = !mints.includes(validatedMint)
-          ? [validatedMint, ...mints]
-          : [validatedMint, ...mints.filter((mint) => mint !== validatedMint)];
-        if (!mints.includes(validatedMint)) {
-          setMints(updatedMints);
-        } else {
-          setMints(updatedMints);
-        }
+        const updatedMints = promoteToPrimary(mints, validatedMint);
+        setMints(updatedMints);
         await publishUpdatedWalletMints(updatedMints);
         handleToggleMintModal();
       } else {
@@ -207,6 +209,12 @@ const PreferencesPage = () => {
       setFailureText(`Failed to add mint! Could not validate ${newMint}.`);
       setShowFailureModal(true);
     }
+  };
+
+  const setActiveMint = async (targetMint: string) => {
+    const updatedMints = promoteToPrimary(mints, targetMint);
+    setMints(updatedMints);
+    await publishUpdatedWalletMints(updatedMints);
   };
 
   const deleteMint = async (mintToDelete: string) => {
@@ -231,6 +239,7 @@ const PreferencesPage = () => {
     handleSubmit: handleRelaySubmit,
     control: relayControl,
     reset: relayReset,
+    setError: setRelayError,
   } = useForm();
 
   const {
@@ -240,8 +249,8 @@ const PreferencesPage = () => {
   } = useForm();
 
   const onRelaySubmit = async (data: { [x: string]: string }) => {
-    const relay = data["relay"];
-    await addRelay(relay!, currentRelayType);
+    const relay = data["relay"]!.trim();
+    await addRelay(relay, currentRelayType);
   };
 
   const handleToggleRelayModal = (type: "all" | "read" | "write" | "") => {
@@ -250,20 +259,33 @@ const PreferencesPage = () => {
     setShowRelayModal(!showRelayModal);
   };
 
+  const getRelayList = (type: "all" | "read" | "write" | "") => {
+    if (type === "read") return readRelays;
+    if (type === "write") return writeRelays;
+    return relays;
+  };
+
   const addRelay = async (
     newRelay: string,
     type: "all" | "read" | "write" | ""
   ) => {
+    // Each relay list is managed independently, so only check the list the
+    // relay is being added to.
+    if (getRelayList(type).includes(newRelay)) {
+      setRelayError("relay", {
+        type: "duplicate",
+        message: `This relay is already in your ${RELAY_LIST_LABELS[type]} relays.`,
+      });
+      return;
+    }
     try {
       const relayTest = await Relay.connect(newRelay);
-      if (!relays.includes(newRelay)) {
-        if (type === "read") {
-          setReadRelays([...readRelays, newRelay]);
-        } else if (type === "write") {
-          setWriteRelays([...writeRelays, newRelay]);
-        } else if (type === "all") {
-          setRelays([...relays, newRelay]);
-        }
+      if (type === "read") {
+        setReadRelays([...readRelays, newRelay]);
+      } else if (type === "write") {
+        setWriteRelays([...writeRelays, newRelay]);
+      } else if (type === "all") {
+        setRelays([...relays, newRelay]);
       }
       relayTest.close();
       handleToggleRelayModal(type);
@@ -313,14 +335,7 @@ const PreferencesPage = () => {
         );
       }
 
-      if (!blossomServers.includes(newServer)) {
-        setBlossomServers([newServer, ...blossomServers]);
-      } else {
-        setBlossomServers([
-          newServer,
-          ...blossomServers.filter((server) => server !== newServer),
-        ]);
-      }
+      setBlossomServers(promoteToPrimary(blossomServers, newServer));
       handleToggleBlossomServerModal();
       setBlossomServersAreChanged(true);
     } catch (error) {
@@ -329,6 +344,11 @@ const PreferencesPage = () => {
       setFailureText(errorMessage);
       setShowFailureModal(true);
     }
+  };
+
+  const setPrimaryBlossomServer = (targetServer: string) => {
+    setBlossomServers(promoteToPrimary(blossomServers, targetServer));
+    setBlossomServersAreChanged(true);
   };
 
   const deleteBlossomServer = (serverToDelete: string) => {
@@ -355,7 +375,7 @@ const PreferencesPage = () => {
           <div>
             {mints.length === 0 && (
               <div className="mt-8 flex items-center justify-center">
-                <p className="text-liht-text dark:text-dark-text text-center text-xl break-words">
+                <p className="text-light-text dark:text-dark-text text-center text-xl break-words">
                   No mint added . . .
                 </p>
               </div>
@@ -364,7 +384,7 @@ const PreferencesPage = () => {
               {mints.map((mint, index) => (
                 <div
                   key={mint}
-                  className={`mb-2 flex items-center justify-between rounded-md border-2 ${
+                  className={`mb-2 flex items-center justify-between gap-2 rounded-md border-2 ${
                     index === 0
                       ? "relative border-purple-500 dark:border-yellow-500"
                       : "border-light-fg dark:border-dark-fg"
@@ -378,12 +398,30 @@ const PreferencesPage = () => {
                       </span>
                     )}
                   </div>
-                  {mints.length > 1 && (
-                    <MinusCircleIcon
-                      onClick={() => deleteMint(mint)}
-                      className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                    />
-                  )}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {index !== 0 && (
+                      <Button
+                        size="sm"
+                        variant="flat"
+                        aria-label={`Set ${mint} as active mint`}
+                        onClick={() => setActiveMint(mint)}
+                      >
+                        Set Active
+                      </Button>
+                    )}
+                    {mints.length > 1 && (
+                      <Button
+                        isIconOnly
+                        size="sm"
+                        variant="light"
+                        color="danger"
+                        aria-label={`Delete mint ${mint}`}
+                        onClick={() => deleteMint(mint)}
+                      >
+                        <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                      </Button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -520,10 +558,16 @@ const PreferencesPage = () => {
                   {relay}
                 </div>
                 {relays.length > 1 && (
-                  <MinusCircleIcon
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="light"
+                    color="danger"
+                    aria-label={`Delete relay ${relay}`}
                     onClick={() => deleteRelay(relay, "all")}
-                    className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                  />
+                  >
+                    <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                  </Button>
                 )}
               </div>
             ))}
@@ -547,7 +591,7 @@ const PreferencesPage = () => {
           <Modal
             backdrop="blur"
             isOpen={showRelayModal}
-            onClose={() => handleToggleRelayModal("all")}
+            onClose={() => handleToggleRelayModal(currentRelayType)}
             classNames={{
               body: "py-6",
               backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
@@ -561,7 +605,9 @@ const PreferencesPage = () => {
           >
             <ModalContent>
               <ModalHeader className="text-light-text dark:text-dark-text flex flex-col gap-1">
-                Add Relay
+                {currentRelayType
+                  ? `Add ${RELAY_LIST_LABELS[currentRelayType]} Relay`
+                  : "Add Relay"}
               </ModalHeader>
               <form onSubmit={handleRelaySubmit(onRelaySubmit)}>
                 <ModalBody>
@@ -614,7 +660,7 @@ const PreferencesPage = () => {
                   <Button
                     color="danger"
                     variant="light"
-                    onClick={() => handleToggleRelayModal("")}
+                    onClick={() => handleToggleRelayModal(currentRelayType)}
                   >
                     Cancel
                   </Button>
@@ -648,10 +694,16 @@ const PreferencesPage = () => {
                   {relay}
                 </div>
                 {readRelays.length > 1 && (
-                  <MinusCircleIcon
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="light"
+                    color="danger"
+                    aria-label={`Delete read relay ${relay}`}
                     onClick={() => deleteRelay(relay, "read")}
-                    className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                  />
+                  >
+                    <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                  </Button>
                 )}
               </div>
             ))}
@@ -674,88 +726,6 @@ const PreferencesPage = () => {
               </div>
             )}
           </div>
-          <Modal
-            backdrop="blur"
-            isOpen={showRelayModal}
-            onClose={() => handleToggleRelayModal("read")}
-            classNames={{
-              body: "py-6",
-              backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
-              // base: "border-[#292f46] bg-[#19172c] dark:bg-[#19172c] text-[#a8b0d3]",
-              header: "border-b-[1px] border-[#292f46]",
-              footer: "border-t-[1px] border-[#292f46]",
-              closeButton: "hover:bg-black/5 active:bg-white/10",
-            }}
-            scrollBehavior={"outside"}
-            size="2xl"
-          >
-            <ModalContent>
-              <ModalHeader className="text-light-text dark:text-dark-text flex flex-col gap-1">
-                Add Relay
-              </ModalHeader>
-              <form onSubmit={handleRelaySubmit(onRelaySubmit)}>
-                <ModalBody>
-                  <Controller
-                    name="relay"
-                    control={relayControl}
-                    rules={{
-                      required: "A relay URL is required.",
-                      maxLength: {
-                        value: 500,
-                        message: "This input exceed maxLength of 500.",
-                      },
-                      validate: (value) =>
-                        /^(wss:\/\/|ws:\/\/)/.test(value) ||
-                        "Invalid relay URL, must start with wss:// or ws://.",
-                    }}
-                    render={({
-                      field: { onChange, onBlur, value },
-                      fieldState: { error },
-                    }) => {
-                      const isErrored = error !== undefined;
-                      const errorMessage: string = error?.message
-                        ? error.message
-                        : "";
-                      return (
-                        <Textarea
-                          className="text-light-text dark:text-dark-text"
-                          variant="bordered"
-                          fullWidth={true}
-                          placeholder="wss://..."
-                          isInvalid={isErrored}
-                          errorMessage={errorMessage}
-                          // controller props
-                          onChange={onChange} // send value to hook form
-                          onBlur={onBlur} // notify when input is touched/blur
-                          value={value}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              handleRelaySubmit(onRelaySubmit)();
-                            }
-                          }}
-                        />
-                      );
-                    }}
-                  />
-                </ModalBody>
-
-                <ModalFooter>
-                  <Button
-                    color="danger"
-                    variant="light"
-                    onClick={() => handleToggleRelayModal("")}
-                  >
-                    Cancel
-                  </Button>
-
-                  <Button className={SHOPSTRBUTTONCLASSNAMES} type="submit">
-                    Add Relay
-                  </Button>
-                </ModalFooter>
-              </form>
-            </ModalContent>
-          </Modal>
 
           <span className="text-light-text dark:text-dark-text mt-4 flex text-2xl font-bold">
             Write Only Relays
@@ -778,10 +748,16 @@ const PreferencesPage = () => {
                   {relay}
                 </div>
                 {writeRelays.length > 1 && (
-                  <MinusCircleIcon
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="light"
+                    color="danger"
+                    aria-label={`Delete write relay ${relay}`}
                     onClick={() => deleteRelay(relay, "write")}
-                    className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                  />
+                  >
+                    <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                  </Button>
                 )}
               </div>
             ))}
@@ -804,88 +780,6 @@ const PreferencesPage = () => {
               </div>
             )}
           </div>
-          <Modal
-            backdrop="blur"
-            isOpen={showRelayModal}
-            onClose={() => handleToggleRelayModal("write")}
-            classNames={{
-              body: "py-6",
-              backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
-              // base: "border-[#292f46] bg-[#19172c] dark:bg-[#19172c] text-[#a8b0d3]",
-              header: "border-b-[1px] border-[#292f46]",
-              footer: "border-t-[1px] border-[#292f46]",
-              closeButton: "hover:bg-black/5 active:bg-white/10",
-            }}
-            scrollBehavior={"outside"}
-            size="2xl"
-          >
-            <ModalContent>
-              <ModalHeader className="text-light-text dark:text-dark-text flex flex-col gap-1">
-                Add Relay
-              </ModalHeader>
-              <form onSubmit={handleRelaySubmit(onRelaySubmit)}>
-                <ModalBody>
-                  <Controller
-                    name="relay"
-                    control={relayControl}
-                    rules={{
-                      required: "A relay URL is required.",
-                      maxLength: {
-                        value: 500,
-                        message: "This input exceed maxLength of 500.",
-                      },
-                      validate: (value) =>
-                        /^(wss:\/\/|ws:\/\/)/.test(value) ||
-                        "Invalid relay URL, must start with wss:// or ws://.",
-                    }}
-                    render={({
-                      field: { onChange, onBlur, value },
-                      fieldState: { error },
-                    }) => {
-                      const isErrored = error !== undefined;
-                      const errorMessage: string = error?.message
-                        ? error.message
-                        : "";
-                      return (
-                        <Textarea
-                          className="text-light-text dark:text-dark-text"
-                          variant="bordered"
-                          fullWidth={true}
-                          placeholder="wss://..."
-                          isInvalid={isErrored}
-                          errorMessage={errorMessage}
-                          // controller props
-                          onChange={onChange} // send value to hook form
-                          onBlur={onBlur} // notify when input is touched/blur
-                          value={value}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              handleRelaySubmit(onRelaySubmit)();
-                            }
-                          }}
-                        />
-                      );
-                    }}
-                  />
-                </ModalBody>
-
-                <ModalFooter>
-                  <Button
-                    color="danger"
-                    variant="light"
-                    onClick={() => handleToggleRelayModal("")}
-                  >
-                    Cancel
-                  </Button>
-
-                  <Button className={SHOPSTRBUTTONCLASSNAMES} type="submit">
-                    Add Relay
-                  </Button>
-                </ModalFooter>
-              </form>
-            </ModalContent>
-          </Modal>
 
           <span className="text-light-text dark:text-dark-text mt-4 flex text-2xl font-bold">
             Blossom Media Servers
@@ -902,7 +796,7 @@ const PreferencesPage = () => {
             {blossomServers.map((server, index) => (
               <div
                 key={server}
-                className={`mb-2 flex items-center justify-between rounded-md border-2 ${
+                className={`mb-2 flex items-center justify-between gap-2 rounded-md border-2 ${
                   index === 0
                     ? "relative border-purple-500 dark:border-yellow-500"
                     : "border-light-fg dark:border-dark-fg"
@@ -916,12 +810,30 @@ const PreferencesPage = () => {
                     </span>
                   )}
                 </div>
-                {blossomServers.length > 1 && (
-                  <MinusCircleIcon
-                    onClick={() => deleteBlossomServer(server)}
-                    className="h-5 w-5 cursor-pointer text-red-500 hover:text-yellow-700"
-                  />
-                )}
+                <div className="flex shrink-0 items-center gap-2">
+                  {index !== 0 && (
+                    <Button
+                      size="sm"
+                      variant="flat"
+                      aria-label={`Set ${server} as primary server`}
+                      onClick={() => setPrimaryBlossomServer(server)}
+                    >
+                      Set Primary
+                    </Button>
+                  )}
+                  {blossomServers.length > 1 && (
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="light"
+                      color="danger"
+                      aria-label={`Delete server ${server}`}
+                      onClick={() => deleteBlossomServer(server)}
+                    >
+                      <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
+                    </Button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

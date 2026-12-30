@@ -15,6 +15,7 @@ import {
   SIGNED_EVENT_HEADER,
 } from "@/utils/nostr/request-auth";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { TRANSACTION_TYPES } from "@/utils/types/types";
 
 export type EscrowPaymentRequestPayload = {
   type: "escrow-payment-request";
@@ -149,7 +150,7 @@ export async function combineAndRedeem(params: {
     }
     storage.setJson(STORAGE_KEYS.HISTORY, [
       {
-        type: 1,
+        type: TRANSACTION_TYPES.RECEIVE,
         amount: tokenAmount,
         date: Math.floor(Date.now() / 1000),
       },

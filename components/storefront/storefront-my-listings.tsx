@@ -4,9 +4,13 @@ import { ProductContext } from "@/utils/context/context";
 import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
+import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
-import { productSatisfiesPriceFilter } from "@/utils/parsers/product-filter-helpers";
+import {
+  isProductDiscoverable,
+  productSatisfiesPriceFilter,
+} from "@/utils/parsers/product-filter-helpers";
 
 interface StorefrontMyListingsProps {
   shopPubkey: string;
@@ -18,15 +22,32 @@ export default function StorefrontMyListings({
   colors,
 }: StorefrontMyListingsProps) {
   const productContext = useContext(ProductContext);
+  const { pubkey: viewerPubkey, isLoggedIn } = useContext(SignerContext);
+
+  // Listing links need every seller's listings, not only this shop's, to
+  // tell apart two listings with the same title.
+  const allListings = useMemo(
+    () =>
+      productContext.productEvents
+        .filter((event) => event.kind !== 1)
+        .map(parseTags)
+        .filter(
+          (p: ProductData | undefined): p is ProductData => p !== undefined
+        ),
+    [productContext.productEvents]
+  );
 
   const sellerProducts = useMemo(() => {
-    if (!shopPubkey || !productContext.productEvents.length) return [];
-    return productContext.productEvents
-      .filter((event: any) => event.pubkey === shopPubkey)
-      .map((event: any) => parseTags(event))
-      .filter((p: ProductData | undefined): p is ProductData => p !== undefined)
+    if (!shopPubkey) return [];
+    return allListings
+      .filter((product) => product.pubkey === shopPubkey)
       .filter(productSatisfiesPriceFilter);
-  }, [shopPubkey, productContext.productEvents]);
+  }, [shopPubkey, allListings]);
+
+  const isOwner = isLoggedIn && viewerPubkey === shopPubkey;
+  const visibleProducts = isOwner
+    ? sellerProducts
+    : sellerProducts.filter(isProductDiscoverable);
 
   return (
     <div
@@ -40,17 +61,18 @@ export default function StorefrontMyListings({
         >
           My Listings
         </h1>
-        {sellerProducts.length === 0 ? (
+        {visibleProducts.length === 0 ? (
           <p className="text-lg opacity-50">No listings yet.</p>
         ) : (
           <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {sellerProducts.map((product) => {
-              const slug = getListingSlug(product, sellerProducts);
+            {visibleProducts.map((product) => {
+              const slug = getListingSlug(product, allListings);
               return (
                 <ProductCard
                   key={product.id || product.d}
                   productData={product}
                   href={`/listing/${slug}`}
+                  showListingVisibility={isOwner}
                 />
               );
             })}

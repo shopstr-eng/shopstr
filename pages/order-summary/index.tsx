@@ -13,6 +13,8 @@ import { ProductContext } from "@/utils/context/context";
 import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
+import { productSatisfiesPriceFilter } from "@/utils/parsers/product-filter-helpers";
+import { isRecommendableProduct } from "@/utils/parsers/related-products";
 import ProductCard from "@/components/utility-components/product-card";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import ProtectedRoute from "@/components/utility-components/protected-route";
@@ -107,7 +109,11 @@ export default function OrderSummary() {
       for (const event of productContext.productEvents) {
         try {
           const parsed = parseTags(event);
-          if (parsed && parsed.title && parsed.images.length > 0) {
+          if (
+            parsed &&
+            isRecommendableProduct(parsed) &&
+            productSatisfiesPriceFilter(parsed)
+          ) {
             products.push(parsed);
           }
         } catch {}
@@ -128,6 +134,7 @@ export default function OrderSummary() {
   const formatPaymentMethod = (method: string) => {
     const methods: Record<string, string> = {
       lightning: "Lightning Network",
+      hodl: "Lightning Escrow",
       cashu: "Cashu eCash",
       ecash: "Cashu eCash",
       nwc: "Nostr Wallet Connect",
@@ -175,11 +182,14 @@ export default function OrderSummary() {
                   <CheckCircleIcon className="h-10 w-10 text-green-600 dark:text-green-400" />
                 </div>
                 <h1 className="text-light-text dark:text-dark-text text-2xl font-bold sm:text-3xl">
-                  Order Confirmed!
+                  {orderData.paymentMethod === "hodl"
+                    ? "Payment Held in Escrow"
+                    : "Order Confirmed!"}
                 </h1>
                 <p className="mt-2 text-center text-gray-600 dark:text-gray-400">
-                  The seller has been notified and will receive your order
-                  details.
+                  {orderData.paymentMethod === "hodl"
+                    ? "Your order is saved. Check Orders for the hold deadline, confirm receipt after delivery, or raise a dispute before the hold expires."
+                    : "The seller has been notified and will receive your order details."}
                 </p>
                 {orderData.orderId && (
                   <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">

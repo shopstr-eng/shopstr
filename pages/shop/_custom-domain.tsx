@@ -6,7 +6,7 @@ import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 
 export default function CustomDomainPage() {
   const router = useRouter();
-  const { domain } = router.query;
+  const { domain, path } = router.query;
   const [shopPubkey, setShopPubkey] = useState<string>("");
   const [initialShopConfig, setInitialShopConfig] = useState<Record<
     string,
@@ -70,6 +70,7 @@ export default function CustomDomainPage() {
   return (
     <StorefrontLayout
       shopPubkey={shopPubkey}
+      customDomainPath={typeof path === "string" ? path : "/"}
       initialShopConfig={initialShopConfig}
       initialCreatedAt={initialCreatedAt}
     />

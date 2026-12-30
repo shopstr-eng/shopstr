@@ -1,4 +1,5 @@
 import { ProductData } from "@/utils/parsers/product-parser-functions";
+import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 
 export type ListingOrderFormType = "shipping" | "contact" | null;
 
@@ -57,28 +58,35 @@ function requireFiniteAmount(
   }
 }
 
-function getAllowedFormTypes(product: ProductData): ListingOrderFormType[] {
+export function requiresShippingAddress(
+  product: Pick<ProductData, "shippingType">
+): boolean {
+  return (
+    product.shippingType === "Free" || product.shippingType === "Added Cost"
+  );
+}
+
+export function getAllowedFormTypes(
+  product: Pick<ProductData, "shippingType">
+): ListingOrderFormType[] {
   if (product.shippingType === "Free/Pickup") {
     return ["shipping", "contact"];
   }
 
-  if (
-    product.shippingType === "Free" ||
-    product.shippingType === "Added Cost"
-  ) {
+  if (requiresShippingAddress(product)) {
     return ["shipping"];
   }
 
   return ["contact"];
 }
 
-function hasPurchasableSizes(product: ProductData): boolean {
-  return Boolean(
-    product.sizes?.some((size) => (product.sizeQuantities?.get(size) ?? 0) > 0)
+function getInStockSizes(product: ProductData): string[] {
+  return (product.sizes ?? []).filter(
+    (size) => (product.sizeQuantities?.get(size) ?? 0) > 0
   );
 }
 
-function requireAvailableListing(product: ProductData) {
+export function requireAvailableListing(product: ProductData) {
   if (product.status?.toLowerCase() === "sold") {
     throw new PricingValidationError("Listing is sold out");
   }
@@ -87,17 +95,85 @@ function requireAvailableListing(product: ProductData) {
     throw new PricingValidationError("Listing has expired");
   }
 
-  if (product.quantity !== undefined && product.quantity < 1) {
+  const listingStock = getListingStock(product);
+  if (listingStock !== undefined && listingStock < 1) {
     throw new PricingValidationError("Listing is sold out");
   }
 
-  if (
-    product.sizes &&
-    product.sizes.length > 0 &&
-    !hasPurchasableSizes(product)
-  ) {
+  if (product.sizes?.length && getInStockSizes(product).length === 0) {
     throw new PricingValidationError("Listing is sold out");
   }
+}
+
+type MissingListingSelection = {
+  field: "selectedSize" | "selectedVolume" | "selectedWeight";
+  message: string;
+  availableOptions: string[];
+};
+
+export function getMissingListingSelection(
+  product: ProductData,
+  input: ListingSelectionInput
+): MissingListingSelection | undefined {
+  const inStockSizes = getInStockSizes(product);
+  if (inStockSizes.length && !input.selectedSize) {
+    return {
+      field: "selectedSize",
+      message: "Size selection is required",
+      availableOptions: inStockSizes,
+    };
+  }
+  if (product.volumes?.length && !input.selectedVolume) {
+    return {
+      field: "selectedVolume",
+      message: "Volume selection is required",
+      availableOptions: product.volumes,
+    };
+  }
+  if (product.weights?.length && !input.selectedWeight) {
+    return {
+      field: "selectedWeight",
+      message: "Weight selection is required",
+      availableOptions: product.weights,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Effective listing-level stock: Gamma/NIP-99 `stock` takes precedence over
+ * legacy `quantity`. Undefined means unlimited.
+ */
+export function getListingStock(
+  product: Pick<ProductData, "stock" | "quantity">
+): number | undefined {
+  return product.stock ?? product.quantity;
+}
+
+/**
+ * Stock left for an order: the selected size's stock when a size is chosen,
+ * otherwise the listing stock. Undefined means unlimited.
+ */
+export function getAvailableStock(
+  product: Pick<ProductData, "stock" | "quantity" | "sizeQuantities">,
+  selectedSize?: string
+): number | undefined {
+  return selectedSize
+    ? product.sizeQuantities?.get(selectedSize)
+    : getListingStock(product);
+}
+
+/**
+ * Units of stock an order line takes. With a bulk tier the quantity counts
+ * bundles, and each bundle holds that tier's number of units.
+ */
+export function getStockUnits(
+  quantity: number,
+  selectedBulkOption?: number
+): number {
+  return selectedBulkOption && selectedBulkOption > 1
+    ? quantity * selectedBulkOption
+    : quantity;
 }
 
 /**
@@ -131,20 +207,9 @@ export function computeListingUnitPricing(
 ): ListingUnitPricingResult {
   requireAvailableListing(product);
 
-  const requiresSize = hasPurchasableSizes(product);
-  const requiresVolume = Boolean(product.volumes?.length);
-  const requiresWeight = Boolean(product.weights?.length);
-
-  if (requiresSize && !input.selectedSize) {
-    throw new PricingValidationError("Size selection is required");
-  }
-
-  if (requiresVolume && !input.selectedVolume) {
-    throw new PricingValidationError("Volume selection is required");
-  }
-
-  if (requiresWeight && !input.selectedWeight) {
-    throw new PricingValidationError("Weight selection is required");
+  const missingSelection = getMissingListingSelection(product, input);
+  if (missingSelection) {
+    throw new PricingValidationError(missingSelection.message);
   }
 
   if (input.selectedSize) {
@@ -225,6 +290,15 @@ export function computeListingPricing(
 
   const { unitPrice, currency } = unitPricing;
 
+  // A Buy Now order is one bundle, which needs its units in stock.
+  const availableStock = getAvailableStock(product, unitPricing.selectedSize);
+  if (
+    availableStock !== undefined &&
+    getStockUnits(1, unitPricing.selectedBulkOption) > availableStock
+  ) {
+    throw new PricingValidationError("Insufficient stock for this bundle");
+  }
+
   const discountPercentage = input.discountPercentage ?? 0;
   if (
     !Number.isFinite(discountPercentage) ||
@@ -234,10 +308,7 @@ export function computeListingPricing(
     throw new PricingValidationError("Discount percentage is invalid");
   }
 
-  const discountAmount =
-    discountPercentage > 0
-      ? Math.ceil(((unitPrice * discountPercentage) / 100) * 100) / 100
-      : 0;
+  const discountAmount = computeDiscountAmount(unitPrice, discountPercentage);
   const subtotal = unitPrice - discountAmount;
   requireFiniteAmount(subtotal, "Listing subtotal");
 

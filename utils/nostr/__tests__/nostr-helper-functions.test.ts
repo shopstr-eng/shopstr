@@ -113,6 +113,7 @@ import {
 } from "@/utils/nostr/request-auth";
 import type { NostrEventTemplate } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
+import type { NostrManager } from "@/utils/nostr/nostr-manager";
 import { newPromiseWithTimeout } from "@/utils/timeout";
 
 const originalCrypto = globalThis.crypto;
@@ -609,6 +610,7 @@ describe("publishReportEvent", () => {
       reportType: "illegal",
       reportedPubkey: "seller-pubkey",
       reportedEventId: "listing-event-id",
+      reportedAddress: "30402:seller-pubkey:coffee",
     });
 
     expect(signer.sign).toHaveBeenCalledTimes(1);
@@ -618,6 +620,7 @@ describe("publishReportEvent", () => {
       kind: 1984,
       tags: [
         ["e", "listing-event-id", "illegal"],
+        ["a", "30402:seller-pubkey:coffee"],
         ["p", "seller-pubkey"],
       ],
     });
@@ -627,6 +630,7 @@ describe("publishReportEvent", () => {
         kind: 1984,
         tags: [
           ["e", "listing-event-id", "illegal"],
+          ["a", "30402:seller-pubkey:coffee"],
           ["p", "seller-pubkey"],
         ],
       }),
@@ -690,17 +694,19 @@ describe("publishReviewEvent", () => {
     };
   }
 
-  it("creates a kind-31555 event, sends it, and caches it when signedEvent is truthy", async () => {
+  it("creates a kind-31555 event, sends it, caches it once and returns it", async () => {
     const signedEvent = makeSignedReviewEvent();
     const signer = { sign: jest.fn().mockResolvedValue(signedEvent) };
     const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
 
-    await publishReviewEvent(
-      nostr as any,
-      signer as any,
-      "Great seller!",
-      eventTags
-    );
+    await expect(
+      publishReviewEvent(
+        nostr as any,
+        signer as any,
+        "Great seller!",
+        eventTags
+      )
+    ).resolves.toBe(signedEvent);
 
     expect(signer.sign).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -713,34 +719,32 @@ describe("publishReviewEvent", () => {
       signedEvent,
       expect.arrayContaining(["wss://relay.example"])
     );
+    // finalizeAndSendNostrEvent caches it; publishReviewEvent doesn't again.
+    expect(cacheEventToDatabase).toHaveBeenCalledTimes(1);
     expect(cacheEventToDatabase).toHaveBeenCalledWith(signedEvent);
   });
 
-  it("logs console.error (fire-and-forget) when caching rejects", async () => {
+  it("still returns the signed event when the relay publish fails", async () => {
     const signedEvent = makeSignedReviewEvent();
-    const signer = { sign: jest.fn().mockResolvedValue(signedEvent) };
-    const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
-    const consoleErrorSpy = jest
-      .spyOn(console, "error")
+    const signer = {
+      sign: jest.fn().mockResolvedValue(signedEvent),
+      getPubKey: jest.fn().mockResolvedValue("reviewer-pubkey"),
+    };
+    const nostr = { publish: jest.fn().mockRejectedValue(new Error("down")) };
+    const consoleWarnSpy = jest
+      .spyOn(console, "warn")
       .mockImplementation(() => {});
-    // First call happens inside finalizeAndSendNostrEvent (succeeds); second
-    // is the explicit cache call in publishReviewEvent (rejects).
-    (cacheEventToDatabase as jest.Mock)
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error("Cache write failed"));
 
-    await publishReviewEvent(
-      nostr as any,
-      signer as any,
-      "Great seller!",
-      eventTags
-    );
-
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
-      "Failed to cache review event to database:",
-      expect.any(Error)
-    );
-    consoleErrorSpy.mockRestore();
+    await expect(
+      publishReviewEvent(
+        nostr as any,
+        signer as any,
+        "Great seller!",
+        eventTags
+      )
+    ).resolves.toBe(signedEvent);
+    expect(cacheEventToDatabase).toHaveBeenCalledTimes(1);
+    consoleWarnSpy.mockRestore();
   });
 
   it("catches outer errors, calls console.error, and re-throws them", async () => {
@@ -970,20 +974,8 @@ describe("verifyNip05Identifier", () => {
     expect(calledUrl).toContain("pubkey=");
   });
 
-  it("returns false in an SSR context when no baseUrl is supplied", async () => {
-    const originalWindow = global.window;
-    (global as any).window = undefined;
-    try {
-      const result = await verifyNip05Identifier(
-        "user@example.com",
-        "some-pubkey"
-      );
-      expect(result).toBe(false);
-    } finally {
-      global.window = originalWindow;
-    }
-  });
-
+  // The server-side case lives in verify-nip05-identifier-ssr.test.ts: jsdom
+  // does not let a test unset `window`.
   it("returns false when fetch throws", async () => {
     (global.fetch as jest.Mock).mockRejectedValue(new Error("Network error"));
     const result = await verifyNip05Identifier(
@@ -1989,6 +1981,32 @@ describe("PostListing", () => {
       expect.objectContaining({ kind: 30402, id: "signed-30402" })
     );
   });
+
+  it("gives an edit a newer timestamp when the previous revision is from the same second", async () => {
+    const signer = makeSigner();
+    const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
+    const previousCreatedAt = 1700000000;
+    const now = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(previousCreatedAt * 1000);
+
+    try {
+      const result = await PostListing(
+        values,
+        signer as unknown as NostrSigner,
+        true,
+        nostr as unknown as NostrManager,
+        previousCreatedAt
+      );
+      expect(result.created_at).toBe(previousCreatedAt + 1);
+      expect(result.tags).toContainEqual([
+        "published_at",
+        String(previousCreatedAt + 1),
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
 });
 
 describe("createNostrShopEvent", () => {
@@ -2425,7 +2443,11 @@ describe("finalizeAndSendNostrEvent", () => {
   it("calls nostr.publish via newPromiseWithTimeout and returns cleanly on success", async () => {
     const signedEvent = makeSignedEvent();
     const signer = { sign: jest.fn().mockResolvedValue(signedEvent) };
-    const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
+    const nostr = {
+      publish: jest
+        .fn()
+        .mockResolvedValue([{ status: "fulfilled", value: "" }]),
+    };
     const consoleWarnSpy = jest
       .spyOn(console, "warn")
       .mockImplementation(() => {});
@@ -3425,18 +3447,31 @@ describe("retractApproval", () => {
 
   it("creates a kind-5 event with the provided reason as content", async () => {
     const signer = makeSigner();
-    const nostr = { publish: jest.fn().mockResolvedValue(undefined) };
+    const nostr = {
+      publish: jest
+        .fn()
+        .mockResolvedValue([{ status: "fulfilled", value: "" }]),
+    };
 
     const result = await retractApproval(
       signer as any,
       nostr as any,
       "approval-event-id",
-      "Violated community rules"
+      "Violated community rules",
+      ["wss://approvals.example", "wss://relay.example"]
     );
 
     expect(result.kind).toBe(5);
     expect(result.content).toBe("Violated community rules");
-    expect(result.tags).toContainEqual(["e", "approval-event-id"]);
+    expect(result.tags).toEqual([
+      ["e", "approval-event-id"],
+      ["k", "4550"],
+    ]);
+    expect(nostr.publish).toHaveBeenCalledWith(result, [
+      "wss://relay.example",
+      "wss://approvals.example",
+      "wss://sendit.nosflare.com",
+    ]);
   });
 
   it("uses a default reason string when reason is absent", async () => {

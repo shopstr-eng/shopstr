@@ -1,3 +1,7 @@
+import HodlCartCheckout, {
+  type HodlCartItem,
+} from "@/components/hodl/hodl-cart-checkout";
+import { isHodlEscrowFeatureEnabled } from "@/utils/lightning/hodl-order-client";
 import {
   useCallback,
   useContext,
@@ -7,6 +11,10 @@ import {
   useRef,
 } from "react";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
+import {
+  hasValidShippingPostcode,
+  isShippingPostcodeRequired,
+} from "@/utils/payments/shipping-postcode";
 import {
   CashuWalletContext,
   ChatsContext,
@@ -103,6 +111,10 @@ import { nip19 } from "nostr-tools";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import { NostrWebLNProvider } from "@getalby/sdk";
 import { formatWithCommas } from "./utility-components/display-monetary-info";
+import {
+  getCartLineDisplayAmounts,
+  toDisplayAmount,
+} from "@/utils/payments/display-amounts";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import SignInModal from "./sign-in/SignInModal";
 import FailureModal from "@/components/utility-components/failure-modal";
@@ -119,20 +131,68 @@ import {
   CombinedFormData,
   SavedAddress,
   ShopProfile,
+  TRANSACTION_TYPES,
 } from "@/utils/types/types";
 import { Controller } from "react-hook-form";
 import {
   buildShippingAdjustedProductTotals,
   cartHasMixedShippingWithPickup,
   computeSellerFreeShippingStatus,
+  computeWaivedShippingInSats,
   getCartShippingPredicate,
+  getCartUnitShippingCost,
   ProductTotalsInSats,
   sumProductTotalsInSats,
 } from "@/utils/cart-totals";
 import { mapWithConcurrency } from "@/utils/concurrency";
-import { storage, STORAGE_KEYS } from "@/utils/storage";
+import {
+  createStorageKey,
+  storage,
+  STORAGE_KEYS,
+  STORAGE_KEY_PREFIXES,
+} from "@/utils/storage";
+import {
+  CART_LISTINGS_CHANGED,
+  type CartListingUpdate,
+} from "@/utils/payments/cart-listing-updates";
 
 const CART_SHIPPING_CONVERSION_CONCURRENCY = 6;
+const REVIEW_REMAINING_CART =
+  "Some items were already paid. Go back to your cart to review the remaining items.";
+const CHECK_CART_PAYMENT =
+  "Shopstr is checking the current seller payment. Wait for it to finish before trying again.";
+
+class CartHandoffError extends Error {
+  constructor(
+    readonly recoverableProofs: Proof[],
+    readonly inputsChanged: boolean,
+    readonly needsMintCheck: boolean,
+    cause: unknown
+  ) {
+    super("Cart payment hand-off failed.", { cause });
+  }
+}
+
+function getCartHandoffMessage(error: unknown, hasPaidItems: boolean) {
+  if (isUnresolvedSellerLightningPayoutError(error)) return error.message;
+  if (error instanceof CartHandoffError && error.needsMintCheck) {
+    return "A seller payment could not be confirmed. Check Orders and Wallet before trying again.";
+  }
+  return hasPaidItems
+    ? REVIEW_REMAINING_CART
+    : "Checkout stopped. Check your wallet for any returned funds before trying again.";
+}
+
+function removeCartItems(productIds: string[]) {
+  const idsToRemove = new Set(productIds);
+  const cart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, [], {
+    validate: Array.isArray,
+  });
+  const remainingItems = cart.filter((item) => !idsToRemove.has(item?.id));
+  if (remainingItems.length !== cart.length) {
+    storage.setJson(STORAGE_KEYS.CART, remainingItems);
+  }
+}
 
 export default function CartInvoiceCard({
   products,
@@ -143,7 +203,9 @@ export default function CartInvoiceCard({
   appliedDiscounts = {},
   discountCodes = {},
   shopProfiles,
+  freeShippingThresholdsInSats,
   onBackToCart,
+  onListingsChanged,
   setInvoiceIsPaid,
   setInvoiceGenerationFailed,
   setCashuPaymentSent,
@@ -157,7 +219,9 @@ export default function CartInvoiceCard({
   appliedDiscounts?: { [key: string]: number };
   discountCodes?: { [key: string]: string };
   shopProfiles?: Map<string, ShopProfile>;
+  freeShippingThresholdsInSats?: Record<string, number>;
   onBackToCart?: () => void;
+  onListingsChanged?: (updates: CartListingUpdate[]) => void;
   setInvoiceIsPaid: (invoiceIsPaid: boolean) => void;
   setInvoiceGenerationFailed: (invoiceGenerationFailed: boolean) => void;
   setCashuPaymentSent: (cashuPaymentSent: boolean) => void;
@@ -201,12 +265,14 @@ export default function CartInvoiceCard({
     cancelled: boolean;
     activeQuoteId: string | null;
   }>({ cancelled: false, activeQuoteId: null });
+  const sellerHandoffRef = useRef<AbortController | null>(null);
 
   // Cancels any in-flight invoice polling. If the quote is still awaiting
   // payment we drop the durable record (no money has moved). If the mint
   // has already moved to PAID, the durable record stays so MintRecoveryBoot
   // can claim the proofs back to the buyer's wallet on next boot.
   const cancelInvoicePolling = useCallback(() => {
+    sellerHandoffRef.current?.abort();
     const state = invoicePollRef.current;
     state.cancelled = true;
     const quoteId = state.activeQuoteId;
@@ -226,7 +292,24 @@ export default function CartInvoiceCard({
     };
   }, [cancelInvoicePolling]);
 
+  const backToCart = () => {
+    if (sellerHandoffRef.current) {
+      setShowInvoiceCard(false);
+      setFailureText(CHECK_CART_PAYMENT);
+      setShowFailureModal(true);
+      return;
+    }
+    cancelInvoicePolling();
+    onBackToCart?.();
+  };
+
   const [orderConfirmed, setOrderConfirmed] = useState(false);
+  const paidCartItemIds = useRef(new Set<string>());
+
+  const completeCartItem = (productId: string) => {
+    paidCartItemIds.current.add(productId);
+    removeCartItems([productId]);
+  };
 
   const pendingOrderRef = useRef<{
     orderId: string;
@@ -236,7 +319,7 @@ export default function CartInvoiceCard({
     paymentMethod: string;
     sellerPubkey: string;
     shippingAddress?: string;
-    pickupLocation?: string;
+    pickupLocations: Record<string, string>;
     selectedSize?: string;
     selectedVolume?: string;
     selectedWeight?: string;
@@ -244,7 +327,8 @@ export default function CartInvoiceCard({
   } | null>(null);
 
   useEffect(() => {
-    if (paymentConfirmed && pendingOrderRef.current) {
+    const pendingOrder = pendingOrderRef.current;
+    if (paymentConfirmed && pendingOrder) {
       try {
         const cartItems = products.map((p: any) => ({
           title: p.title || p.productName,
@@ -253,7 +337,7 @@ export default function CartInvoiceCard({
           currency: "sats",
           quantity: quantities[p.id] || 1,
           shipping: shippingTypes[p.id] || "",
-          pickupLocation: selectedPickupLocations[p.id] || undefined,
+          pickupLocation: pendingOrder.pickupLocations[p.id],
           selectedSize: p.selectedSize || undefined,
           selectedVolume: p.selectedVolume || undefined,
           selectedWeight: p.selectedWeight || undefined,
@@ -261,38 +345,22 @@ export default function CartInvoiceCard({
             ? String(p.selectedBulkOption)
             : undefined,
         }));
-        const anyFreeShipping = Object.values(sellerFreeShippingStatus).some(
-          (s) => s.qualifies
-        );
-        let originalShipping = 0;
-        if (anyFreeShipping) {
-          const sellersSeen = new Set<string>();
-          products.forEach((p) => {
-            if (sellersSeen.has(p.pubkey)) return;
-            sellersSeen.add(p.pubkey);
-            if (sellerFreeShippingStatus[p.pubkey]?.qualifies) {
-              const { highestShippingCost } = getConsolidatedShippingForSeller(
-                p.pubkey
-              );
-              originalShipping += highestShippingCost;
-            }
-          });
-        }
+        const freeShippingApplied = waivedShippingInSats > 0;
         storage.setSessionJson(STORAGE_KEYS.ORDER_SUMMARY, {
-          productTitle: pendingOrderRef.current.productTitle,
+          productTitle: pendingOrder.productTitle,
           productImage: products[0]?.images?.[0] || "",
           amount: String(totalCost),
           subtotal: String(subtotalCost),
-          currency: pendingOrderRef.current.currency,
-          paymentMethod: pendingOrderRef.current.paymentMethod,
-          orderId: pendingOrderRef.current.orderId,
-          shippingAddress: pendingOrderRef.current.shippingAddress,
-          sellerPubkey: pendingOrderRef.current.sellerPubkey,
+          currency: pendingOrder.currency,
+          paymentMethod: pendingOrder.paymentMethod,
+          orderId: pendingOrder.orderId,
+          shippingAddress: pendingOrder.shippingAddress,
+          sellerPubkey: pendingOrder.sellerPubkey,
           isCart: true,
           cartItems,
-          freeShippingApplied: anyFreeShipping,
-          originalShippingCost: anyFreeShipping
-            ? String(originalShipping)
+          freeShippingApplied,
+          originalShippingCost: freeShippingApplied
+            ? String(waivedShippingInSats)
             : undefined,
         });
       } catch {}
@@ -306,6 +374,7 @@ export default function CartInvoiceCard({
 
   const { isOpen, onOpen, onClose } = useDisclosure();
 
+  const [hodlItems, setHodlItems] = useState<HodlCartItem[] | null>(null);
   const [formType, setFormType] = useState<
     "shipping" | "contact" | "combined" | null
   >(null);
@@ -321,28 +390,18 @@ export default function CartInvoiceCard({
         quantities,
         appliedDiscounts,
         getShopProfileContent: (pubkey) => shopProfiles?.get(pubkey)?.content,
+        productTotalsInSats,
+        freeShippingThresholdsInSats,
       }),
-    [products, quantities, appliedDiscounts, shopProfiles]
+    [
+      products,
+      quantities,
+      appliedDiscounts,
+      shopProfiles,
+      productTotalsInSats,
+      freeShippingThresholdsInSats,
+    ]
   );
-
-  const getConsolidatedShippingForSeller = (
-    sellerPubkey: string
-  ): {
-    highestShippingProduct: ProductData | null;
-    highestShippingCost: number;
-  } => {
-    const sellerProducts = products.filter((p) => p.pubkey === sellerPubkey);
-    let highestShippingCost = 0;
-    let highestShippingProduct: ProductData | null = null;
-    sellerProducts.forEach((product) => {
-      const cost = product.shippingCost || 0;
-      if (cost > highestShippingCost) {
-        highestShippingCost = cost;
-        highestShippingProduct = product;
-      }
-    });
-    return { highestShippingProduct, highestShippingCost };
-  };
 
   // Shared with product-invoice-card via sendListingInquiry so the two
   // checkout inquiry flows (message text, retry policy, chat filing) can't
@@ -373,18 +432,15 @@ export default function CartInvoiceCard({
   const [isNwcLoading, setIsNwcLoading] = useState(false);
   const [failureText, setFailureText] = useState("");
 
-  const [isFormValid, setIsFormValid] = useState(false);
   const [shippingPickupPreference, setShippingPickupPreference] = useState<
     "shipping" | "contact"
   >("shipping");
   const [showFreePickupSelection, setShowFreePickupSelection] = useState(false);
-  const [selectedPickupLocations, setSelectedPickupLocations] = useState<{
-    [productId: string]: string;
-  }>({});
 
   const [currentProductTotalsInSats, setCurrentProductTotalsInSats] =
     useState<ProductTotalsInSats>(productTotalsInSats);
   const [totalCost, setTotalCost] = useState<number>(subtotalCost);
+  const [waivedShippingInSats, setWaivedShippingInSats] = useState(0);
 
   const {
     handleSubmit: handleFormSubmit,
@@ -395,16 +451,14 @@ export default function CartInvoiceCard({
 
   // Watch form values to validate completion
   const watchedValues = watch();
+  const postcodeRequired = isShippingPostcodeRequired(watchedValues.Country);
 
   const uniqueShippingTypes = useMemo(() => {
     return Array.from(new Set(Object.values(shippingTypes)));
   }, [shippingTypes]);
 
   const hasShippingPickupProducts = useMemo(() => {
-    return (
-      Object.values(shippingTypes).includes("Free/Pickup") ||
-      Object.values(shippingTypes).includes("Added Cost/Pickup")
-    );
+    return Object.values(shippingTypes).includes("Free/Pickup");
   }, [shippingTypes]);
 
   const hasMixedShippingWithPickup = useMemo(
@@ -412,7 +466,9 @@ export default function CartInvoiceCard({
     [shippingTypes]
   );
 
-  const [requiredInfo, setRequiredInfo] = useState("");
+  const productsRequiringInfo = products.filter((product) =>
+    product.required?.trim()
+  );
   const defaultSavedAddress = useMemo(
     () =>
       savedAddresses.find((address) => address.isDefault) ||
@@ -427,16 +483,6 @@ export default function CartInvoiceCard({
   }, [productTotalsInSats, subtotalCost]);
 
   useEffect(() => {
-    if (products && products.length > 0) {
-      const requiredFields = products
-        .map((product) => product.required)
-        .filter((field) => field)
-        .join(", ");
-      setRequiredInfo(requiredFields);
-    }
-  }, [products]);
-
-  useEffect(() => {
     const loadSavedAddresses = () => {
       setSavedAddresses(getSavedAddresses());
     };
@@ -449,76 +495,66 @@ export default function CartInvoiceCard({
     };
   }, []);
 
-  // Check if any products have pickup locations
-  const productsWithPickupLocations = useMemo(() => {
-    return products.filter(
-      (product) =>
-        (product.shippingType === "Free/Pickup" ||
-          product.shippingType === "Pickup") &&
-        product.pickupLocations &&
-        product.pickupLocations.length > 0
-    );
-  }, [products]);
-
-  // Validate form completion
-  useEffect(() => {
-    if (!formType || !watchedValues) {
-      setIsFormValid(false);
-      return;
-    }
-
-    let isValid = false;
-
-    // Check pickup location requirements
-    const pickupLocationValid = productsWithPickupLocations.every((product) => {
-      const shouldCheckPickup =
-        formType === "contact" ||
-        (formType === "combined" && shippingPickupPreference === "contact");
-
-      if (shouldCheckPickup) {
-        return watchedValues[`pickupLocation_${product.id}`]?.trim();
-      }
-      return true;
+  const pickupProducts = useMemo(() => {
+    if (!formType) return [];
+    const ships = getCartShippingPredicate({
+      formType,
+      hasMixedShippingWithPickup,
+      shippingPickupPreference,
     });
-
-    if (formType === "shipping") {
-      isValid = !!(
-        watchedValues.Name?.trim() &&
-        watchedValues.Address?.trim() &&
-        watchedValues.City?.trim() &&
-        watchedValues["Postal Code"]?.trim() &&
-        watchedValues["State/Province"]?.trim() &&
-        watchedValues.Country?.trim() &&
-        (!saveDetails || saveAddressLabel.trim()) &&
-        (!requiredInfo || watchedValues.Required?.trim()) &&
-        pickupLocationValid
+    return products.filter((product) => {
+      const shippingType = shippingTypes[product.id];
+      return (
+        (shippingType === "Pickup" || shippingType === "Free/Pickup") &&
+        !ships(shippingType)
       );
-    } else if (formType === "contact") {
-      isValid = true;
-    } else if (formType === "combined") {
-      isValid = !!(
-        watchedValues.Name?.trim() &&
-        watchedValues.Address?.trim() &&
-        watchedValues.City?.trim() &&
-        watchedValues["Postal Code"]?.trim() &&
-        watchedValues["State/Province"]?.trim() &&
-        watchedValues.Country?.trim() &&
-        (!saveDetails || saveAddressLabel.trim()) &&
-        (!requiredInfo || watchedValues.Required?.trim()) &&
-        pickupLocationValid
-      );
-    }
-
-    setIsFormValid(isValid);
+    });
   }, [
-    watchedValues,
     formType,
-    requiredInfo,
-    productsWithPickupLocations,
+    hasMixedShippingWithPickup,
+    products,
     shippingPickupPreference,
-    saveDetails,
-    saveAddressLabel,
+    shippingTypes,
   ]);
+
+  const productsWithPickupLocations = pickupProducts.filter(
+    (product) => product.pickupLocations?.length
+  );
+  const productsWithoutPickupLocations = pickupProducts.filter(
+    (product) => !product.pickupLocations?.length
+  );
+  const selectedPickupLocations: Record<string, string> = {};
+  for (const product of productsWithPickupLocations) {
+    const locations = product.pickupLocations;
+    const location =
+      locations?.length === 1
+        ? locations[0]
+        : watchedValues[`pickupLocation_${product.id}`];
+    if (locations?.includes(location)) {
+      selectedPickupLocations[product.id] = location;
+    }
+  }
+
+  const isFormValid =
+    productsRequiringInfo.every((product) =>
+      watchedValues[`required_${product.id}`]?.trim()
+    ) &&
+    Object.keys(selectedPickupLocations).length ===
+      productsWithPickupLocations.length &&
+    (formType === "contact" ||
+      ((formType === "shipping" || formType === "combined") &&
+        !!(
+          watchedValues.Name?.trim() &&
+          watchedValues.Address?.trim() &&
+          watchedValues.City?.trim() &&
+          hasValidShippingPostcode(
+            watchedValues.Country,
+            watchedValues["Postal Code"]
+          ) &&
+          watchedValues["State/Province"]?.trim() &&
+          watchedValues.Country?.trim() &&
+          (!saveDetails || saveAddressLabel.trim())
+        )));
 
   const generateNewKeys = async () => {
     try {
@@ -572,6 +608,7 @@ export default function CartInvoiceCard({
       buyerPubkey = senderPubkey;
     }
 
+    const quantity = productQuantity || quantities[product.id] || 1;
     let messageSubject = "";
     let messageOptions: any = {};
     if (isPayment) {
@@ -580,7 +617,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
-        quantity: productQuantity ? productQuantity : 1,
+        quantity,
         paymentType,
         paymentReference,
         paymentProof,
@@ -603,6 +640,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
+        quantity,
         status: "confirmed",
         paymentType,
         paymentReference,
@@ -627,7 +665,7 @@ export default function CartInvoiceCard({
         orderAmount: messageAmount ? messageAmount : totalCost,
         orderId,
         productData: product,
-        quantity: productQuantity ? productQuantity : 1,
+        quantity,
         contact,
         address,
         buyerPubkey,
@@ -674,6 +712,8 @@ export default function CartInvoiceCard({
     donationAmountValue?: number;
     donationPercentageValue?: number;
     retryCount?: number;
+    strictDelivery?: boolean;
+    onBeforeDelivery?: () => void;
   };
 
   const sendPaymentAndContactMessage = async (
@@ -699,6 +739,8 @@ export default function CartInvoiceCard({
       donationAmountValue,
       donationPercentageValue,
       retryCount = 3,
+      strictDelivery = false,
+      onBeforeDelivery,
     } = options;
     let rawKeys = keys;
     if (!rawKeys) {
@@ -740,9 +782,10 @@ export default function CartInvoiceCard({
       subject: messageSubject,
       messageOptions,
       keys: ephemeralKeys,
-      strictDelivery: false,
+      strictDelivery,
       maxAttempts: retryCount,
       failureLabel: "Order message",
+      onBeforeDelivery,
       onSuccess: (rumor) => {
         if (isReceipt) {
           chatsContext.addNewlyCreatedMessageEvent(
@@ -773,7 +816,10 @@ export default function CartInvoiceCard({
           !combinedData.Name?.trim() ||
           !combinedData.Address?.trim() ||
           !combinedData.City?.trim() ||
-          !combinedData["Postal Code"]?.trim() ||
+          !hasValidShippingPostcode(
+            combinedData.Country,
+            combinedData["Postal Code"]
+          ) ||
           !combinedData["State/Province"]?.trim() ||
           !combinedData.Country?.trim() ||
           !combinedData.Contact?.trim() ||
@@ -788,7 +834,10 @@ export default function CartInvoiceCard({
           !shippingData.Name?.trim() ||
           !shippingData.Address?.trim() ||
           !shippingData.City?.trim() ||
-          !shippingData["Postal Code"]?.trim() ||
+          !hasValidShippingPostcode(
+            shippingData.Country,
+            shippingData["Postal Code"]
+          ) ||
           !shippingData["State/Province"]?.trim() ||
           !shippingData.Country?.trim()
         ) {
@@ -802,11 +851,6 @@ export default function CartInvoiceCard({
           !contactData.Instructions?.trim()
         ) {
           throw new Error("Required contact fields are missing");
-        }
-      }
-      if ("Required" in data && data["Required"] !== "") {
-        if (!data["Required"]?.trim()) {
-          throw new Error("Required fields are missing");
         }
       }
     }
@@ -829,7 +873,7 @@ export default function CartInvoiceCard({
    */
   const requestCartQuote = async (
     priceOnly: boolean
-  ): Promise<CartMintQuoteResponse> => {
+  ): Promise<CartMintQuoteResponse | null> => {
     const response = await fetch("/api/cart/mint-quote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -854,6 +898,16 @@ export default function CartInvoiceCard({
 
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
+      if (
+        onListingsChanged &&
+        response.status === 409 &&
+        payload.code === CART_LISTINGS_CHANGED &&
+        Array.isArray(payload.updates) &&
+        payload.updates.length > 0
+      ) {
+        onListingsChanged(payload.updates);
+        return null;
+      }
       throw new Error(
         typeof payload.error === "string"
           ? payload.error
@@ -915,10 +969,43 @@ export default function CartInvoiceCard({
     }
   };
 
+  const getItemFulfillment = (
+    product: ProductData,
+    address?: string,
+    pickup?: string
+  ) => {
+    const shippingType = shippingTypes[product.id] ?? product.shippingType;
+    const ships =
+      formType !== null &&
+      (shippingType === "Added Cost" ||
+        shippingType === "Free" ||
+        shippingType === "Free/Pickup") &&
+      getCartShippingPredicate({
+        formType,
+        hasMixedShippingWithPickup,
+        shippingPickupPreference,
+      })(shippingType);
+    return {
+      shippingType,
+      ships,
+      address: ships ? address : undefined,
+      pickupLocation:
+        !ships && (shippingType === "Pickup" || shippingType === "Free/Pickup")
+          ? selectedPickupLocations[product.id] || pickup || undefined
+          : undefined,
+    };
+  };
+
   const onFormSubmit = async (
     data: { [x: string]: string },
-    paymentType?: "lightning" | "cashu" | "nwc"
+    paymentType?: "lightning" | "cashu" | "nwc" | "hodl"
   ) => {
+    if (sellerHandoffRef.current) return;
+    if (products.some((product) => paidCartItemIds.current.has(product.id))) {
+      setFailureText(REVIEW_REMAINING_CART);
+      setShowFailureModal(true);
+      return;
+    }
     try {
       // totalCost is already in sats with discounts applied
       const price = totalCost;
@@ -926,24 +1013,15 @@ export default function CartInvoiceCard({
       if (price < 1) {
         throw new Error("Total price is less than 1 sat.");
       }
-      const commonData = {
-        additionalInfo: data["Required"],
-      };
+      const answers = new Map(
+        productsRequiringInfo.map((product) => [
+          product.id,
+          data[`required_${product.id}`]?.trim(),
+        ])
+      );
+      let paymentData: any = { answers };
 
-      let paymentData: any = commonData;
-
-      if (formType === "shipping") {
-        paymentData = {
-          ...paymentData,
-          shippingName: data["Name"],
-          shippingAddress: data["Address"],
-          shippingUnitNo: data["Unit"],
-          shippingCity: data["City"],
-          shippingPostalCode: data["Postal Code"],
-          shippingState: data["State/Province"],
-          shippingCountry: data["Country"],
-        };
-      } else if (formType === "combined") {
+      if (formType === "shipping" || formType === "combined") {
         paymentData = {
           ...paymentData,
           shippingName: data["Name"],
@@ -969,7 +1047,7 @@ export default function CartInvoiceCard({
           unit: paymentData.shippingUnitNo || "",
           city: paymentData.shippingCity,
           state: paymentData.shippingState,
-          zip: paymentData.shippingPostalCode,
+          zip: paymentData.shippingPostalCode || "",
           country: paymentData.shippingCountry,
           label: saveAddressLabel.trim(),
           isDefault: false,
@@ -978,11 +1056,14 @@ export default function CartInvoiceCard({
 
       const addressTag =
         paymentData.shippingName && paymentData.shippingAddress
-          ? `${paymentData.shippingName}, ${paymentData.shippingAddress}, ${
-              paymentData.shippingCity || ""
-            }, ${paymentData.shippingState || ""}, ${
-              paymentData.shippingPostalCode || ""
-            }, ${paymentData.shippingCountry || ""}`
+          ? buildShippingAddressTag({
+              name: paymentData.shippingName,
+              address: paymentData.shippingAddress,
+              city: paymentData.shippingCity,
+              state: paymentData.shippingState,
+              postalCode: paymentData.shippingPostalCode,
+              country: paymentData.shippingCountry,
+            })
           : undefined;
       const productTitles = products
         .map((p: any) => {
@@ -997,11 +1078,6 @@ export default function CartInvoiceCard({
           return parts.join(" - ");
         })
         .join("; ");
-      const pickupSummary = products
-        .map((p: any) => selectedPickupLocations[p.id])
-        .filter(Boolean)
-        .join(", ");
-
       pendingOrderRef.current = {
         orderId: "",
         productTitle: productTitles,
@@ -1010,10 +1086,44 @@ export default function CartInvoiceCard({
         paymentMethod: paymentType || "lightning",
         sellerPubkey: products[0]?.pubkey || "",
         shippingAddress: addressTag,
-        pickupLocation: pickupSummary || undefined,
+        pickupLocations: selectedPickupLocations,
       };
 
-      if (paymentType === "cashu") {
+      if (paymentType === "hodl") {
+        setHodlItems(
+          products.map((product) => {
+            const { ships, address, pickupLocation } = getItemFulfillment(
+              product,
+              addressTag
+            );
+            return {
+              title: product.title,
+              params: {
+                productId: product.id,
+                quantity: quantities[product.id] ?? 1,
+                formType: ships ? "shipping" : "contact",
+                selectedSize: product.selectedSize,
+                selectedVolume: product.selectedVolume,
+                selectedWeight: product.selectedWeight,
+                selectedBulkOption: product.selectedBulkOption,
+                discountCode: discountCodes[product.pubkey],
+                fulfillment: {
+                  address,
+                  pickupLocation,
+                  contact: [
+                    data["Contact Type"],
+                    data.Contact,
+                    data.Instructions,
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
+                  additionalInfo: answers.get(product.id),
+                },
+              },
+            };
+          })
+        );
+      } else if (paymentType === "cashu") {
         await handleCashuPayment(price, paymentData);
       } else if (paymentType === "nwc") {
         await handleNWCPayment(price, paymentData);
@@ -1029,6 +1139,7 @@ export default function CartInvoiceCard({
   const resetCurrentProductTotals = () => {
     setCurrentProductTotalsInSats(productTotalsInSats);
     setTotalCost(subtotalCost);
+    setWaivedShippingInSats(0);
   };
 
   const buildShippingCostsInSats = async () => {
@@ -1046,18 +1157,22 @@ export default function CartInvoiceCard({
   ) => {
     try {
       const shippingCostsInSats = await buildShippingCostsInSats();
-      const updatedProductTotalsInSats = buildShippingAdjustedProductTotals({
+      const shippingParams = {
         products,
-        baseProductTotalsInSats: productTotalsInSats,
         quantities,
         shippingTypes,
         shippingCostsInSats,
         sellerFreeShippingStatus,
         shouldAddShipping,
+      };
+      const updatedProductTotalsInSats = buildShippingAdjustedProductTotals({
+        ...shippingParams,
+        baseProductTotalsInSats: productTotalsInSats,
       });
 
       setCurrentProductTotalsInSats(updatedProductTotalsInSats);
       setTotalCost(sumProductTotalsInSats(updatedProductTotalsInSats));
+      setWaivedShippingInSats(computeWaivedShippingInSats(shippingParams));
 
       return true;
     } catch (err) {
@@ -1082,7 +1197,7 @@ export default function CartInvoiceCard({
         return;
     } else if (selectedOrderType === "contact") {
       setFormType("contact");
-      setIsFormValid(true);
+      setShippingPickupPreference("contact");
       resetCurrentProductTotals();
     } else if (selectedOrderType === "combined") {
       setFormType("combined");
@@ -1143,6 +1258,7 @@ export default function CartInvoiceCard({
       validatePaymentData(invoiceAmount, data);
 
       const cartQuote = await requestCartQuote(false);
+      if (!cartQuote) return;
       const serverAmount = toCashuMintAmountSats(cartQuote.amount);
       // NWC pays automatically without showing the buyer an invoice, so a
       // silent server-side repricing above the displayed total must abort
@@ -1192,6 +1308,10 @@ export default function CartInvoiceCard({
 
       setShowInvoiceCard(true);
       const cartQuote = await requestCartQuote(false);
+      if (!cartQuote) {
+        setShowInvoiceCard(false);
+        return;
+      }
       const serverAmount = toCashuMintAmountSats(cartQuote.amount);
       applyServerPricing(cartQuote);
 
@@ -1262,6 +1382,7 @@ export default function CartInvoiceCard({
     serverBreakdown: { [productId: string]: number },
     paymentMintUrl: string
   ) {
+    const checkoutProductIds = Object.keys(serverBreakdown);
     let retryCount = 0;
     const maxRetries = 30; // Maximum 30 retries (about 1 minute)
 
@@ -1343,25 +1464,37 @@ export default function CartInvoiceCard({
                 setShowFailureModal(true);
                 return;
               }
-              // Bound the seller hand-off so a hung relay / signing step
-              // can't strand the buyer indefinitely. On failure or timeout,
-              // the freshly-minted proofs are credited to the buyer's local
-              // wallet so they keep their sats and can retry.
+              const controller = new AbortController();
+              sellerHandoffRef.current = controller;
               try {
-                await withDeadline(
-                  () =>
-                    sendTokens(
-                      wallet,
-                      proofs,
-                      data,
-                      serverBreakdown,
-                      paymentMintUrl
-                    ),
-                  45000,
-                  "seller payment hand-off"
+                const handoff = sendTokens(
+                  wallet,
+                  proofs,
+                  data,
+                  serverBreakdown,
+                  paymentMintUrl,
+                  controller.signal
                 );
+                try {
+                  await withDeadline(
+                    () => handoff,
+                    45000,
+                    "seller payment hand-off"
+                  );
+                } catch (error) {
+                  if (!isTimeoutError(error)) throw error;
+                  controller.abort();
+                  setShowInvoiceCard(false);
+                  setInvoice("");
+                  setQrCodeUrl(null);
+                  setFailureText(CHECK_CART_PAYMENT);
+                  setShowFailureModal(true);
+                  // A mint request already in flight may still settle. Wait for
+                  // its result before deciding which proofs can be returned.
+                  await handoff;
+                }
                 markMintQuoteClaimed(hash);
-                storage.setJson(STORAGE_KEYS.CART, []);
+                setShowFailureModal(false);
                 setPaymentConfirmed(true);
                 setInvoiceIsPaid(true);
                 setQrCodeUrl(null);
@@ -1369,9 +1502,14 @@ export default function CartInvoiceCard({
               } catch (handoffError) {
                 const unresolvedPayout =
                   isUnresolvedSellerLightningPayoutError(handoffError);
-                const proofsToRecover = unresolvedPayout
-                  ? handoffError.recoverableProofs
-                  : proofs;
+                const partiallyPaid = paidCartItemIds.current.size > 0;
+                const needsMintCheck =
+                  handoffError instanceof CartHandoffError &&
+                  handoffError.needsMintCheck;
+                const proofsToRecover =
+                  unresolvedPayout || handoffError instanceof CartHandoffError
+                    ? handoffError.recoverableProofs
+                    : [];
                 if (proofsToRecover.length > 0) {
                   await recoverProofsToBuyerWallet(
                     nostr!,
@@ -1381,23 +1519,25 @@ export default function CartInvoiceCard({
                     sumProofAmounts(proofsToRecover)
                   );
                 }
-                markMintQuoteClaimed(hash);
+                if (needsMintCheck) {
+                  updatePendingMintQuote(hash, {
+                    status: "failed_terminal",
+                    lastErrorMessage:
+                      "Seller payment outcome could not be confirmed.",
+                  });
+                } else {
+                  markMintQuoteClaimed(hash);
+                }
                 setShowInvoiceCard(false);
                 setInvoice("");
                 setQrCodeUrl(null);
                 setFailureText(
-                  unresolvedPayout
-                    ? handoffError.message
-                    : isTimeoutError(handoffError)
-                      ? "Your payment was received but delivery to the seller timed out. Your sats have been credited to your wallet — please try the order again."
-                      : "Your payment was received but couldn't be delivered to the seller. Your sats have been credited to your wallet — please try the order again."
+                  getCartHandoffMessage(handoffError, partiallyPaid)
                 );
                 setShowFailureModal(true);
-                console.warn(
-                  "[cart-invoice-card] seller hand-off failed; proofs recovered to buyer wallet:",
-                  handoffError
-                );
                 break;
+              } finally {
+                sellerHandoffRef.current = null;
               }
             }
           } catch (mintError) {
@@ -1414,7 +1554,7 @@ export default function CartInvoiceCard({
                 lastErrorMessage:
                   "Mint reports quote ISSUED before local claim recorded proofs",
               });
-              storage.setJson(STORAGE_KEYS.CART, []);
+              removeCartItems(checkoutProductIds);
               setPaymentConfirmed(true);
               setQrCodeUrl(null);
               setFailureText(
@@ -1437,7 +1577,7 @@ export default function CartInvoiceCard({
             status: "failed_terminal",
             lastErrorMessage: "Quote ISSUED before local claim recorded proofs",
           });
-          storage.setJson(STORAGE_KEYS.CART, []);
+          removeCartItems(checkoutProductIds);
           setPaymentConfirmed(true);
           setQrCodeUrl(null);
           setFailureText(
@@ -1480,27 +1620,82 @@ export default function CartInvoiceCard({
     proofs: Proof[],
     data: any,
     productTotals: { [productId: string]: number },
-    paymentMintUrl: string
+    paymentMintUrl: string,
+    signal?: AbortSignal
   ) => {
     let remainingProofs = proofs;
+    let unsentSellerProofs: Proof[] = [];
+    let unsentDonationProofs: Proof[] = [];
+    let needsMintCheck = false;
 
-    // Construct address tag early so it can be passed to all messages
+    const swapFor = async (
+      amount: number,
+      label: string,
+      outputConfig?: NonNullable<Parameters<typeof safeSwap>[3]>["outputConfig"]
+    ) => {
+      signal?.throwIfAborted();
+      const inputs = remainingProofs;
+      // Until the mint answers, neither the inputs nor replacement outputs
+      // can be treated as spendable.
+      remainingProofs = [];
+      needsMintCheck = true;
+      const outcome = await safeSwap(wallet, amount, inputs, {
+        sendConfig: { includeFees: true },
+        outputConfig,
+      });
+      if (outcome.status === "swapped") {
+        remainingProofs = outcome.keep;
+        needsMintCheck = false;
+        return outcome.send;
+      }
+      if (outcome.status === "unswapped") {
+        remainingProofs = inputs;
+        needsMintCheck = false;
+      }
+      throw new Error(outcome.errorMessage ?? `${label} did not complete`);
+    };
+
     // Handle both form field naming conventions
-    const hasShippingInfo = data.shippingName || data.Name;
-    const shippingAddressTag = hasShippingInfo
-      ? data.shippingName
-        ? data.shippingUnitNo
-          ? `${data.shippingName}, ${data.shippingAddress}, ${data.shippingUnitNo}, ${data.shippingCity}, ${data.shippingState}, ${data.shippingPostalCode}, ${data.shippingCountry}`
-          : `${data.shippingName}, ${data.shippingAddress}, ${data.shippingCity}, ${data.shippingState}, ${data.shippingPostalCode}, ${data.shippingCountry}`
-        : data.Unit
-          ? `${data.Name}, ${data.Address}, ${data.Unit}, ${data.City}, ${data["State/Province"]}, ${data["Postal Code"]}, ${data.Country}`
-          : `${data.Name}, ${data.Address}, ${data.City}, ${data["State/Province"]}, ${data["Postal Code"]}, ${data.Country}`
+    const shippingAddr = data.shippingName
+      ? {
+          name: data.shippingName,
+          address: data.shippingAddress,
+          unitNo: data.shippingUnitNo,
+          city: data.shippingCity,
+          state: data.shippingState,
+          postalCode: data.shippingPostalCode,
+          country: data.shippingCountry,
+        }
+      : {
+          name: data.Name,
+          address: data.Address,
+          unitNo: data.Unit,
+          city: data.City,
+          state: data["State/Province"],
+          postalCode: data["Postal Code"],
+          country: data.Country,
+        };
+    const shippingAddressTag = shippingAddr.name
+      ? buildShippingAddressTag(shippingAddr)
       : undefined;
 
-    for (const product of products) {
+    const sendProduct = async (product: ProductData) => {
+      const { shippingType, ships, address, pickupLocation } =
+        getItemFulfillment(
+          product,
+          shippingAddressTag,
+          data[`pickupLocation_${product.id}`]
+        );
+      const productDetails = buildProductDetailsSuffix({
+        selectedSize: product.selectedSize,
+        selectedVolume: product.selectedVolume,
+        selectedWeight: product.selectedWeight,
+        selectedBulkOption: product.selectedBulkOption,
+        pickupLocation,
+      });
       const title = product.title;
       const pubkey = product.pubkey;
-      const required = product.required;
+      const additionalInfo = data.answers.get(product.id);
       const tokenAmount = productTotals[product.id] || 0;
       if (tokenAmount < 1) {
         throw new Error("Failed to calculate cart totals for payment.");
@@ -1540,7 +1735,7 @@ export default function CartInvoiceCard({
       }
       const donationRecipientPubkey = getDonationRecipientPubkey();
       const donationPercentage = donationRecipientPubkey
-        ? sellerProfile?.content?.shopstr_donation ?? 2.1
+        ? (sellerProfile?.content?.shopstr_donation ?? 2.1)
         : 0;
       const { donationAmount, sellerAmount } = splitDonationAndSellerAmount(
         tokenAmount,
@@ -1558,51 +1753,16 @@ export default function CartInvoiceCard({
       const lnurl = sellerProfile?.content?.lud16 || "";
 
       if (sellerAmount > 0) {
-        const swapOutcome = await safeSwap(
-          wallet,
+        sellerProofs = await swapFor(
           sellerAmount,
-          remainingProofs,
-          {
-            sendConfig: { includeFees: true },
-            outputConfig: p2pkOutputConfig,
-          }
+          "Seller payout swap",
+          p2pkOutputConfig
         );
-        if (swapOutcome.status !== "swapped") {
-          throw new Error(
-            swapOutcome.errorMessage ??
-              `Seller-payout swap did not complete (${swapOutcome.status})`
-          );
-        }
-        const { keep, send } = swapOutcome;
-        sellerProofs = send;
+        if (!p2pkOutputConfig) unsentSellerProofs = sellerProofs;
         sellerToken = getEncodedToken({
           mint: paymentMintUrl,
-          proofs: send,
+          proofs: sellerProofs,
         });
-        remainingProofs = keep;
-      }
-
-      // Handle donation if applicable
-      if (donationAmount > 0) {
-        const swapOutcome = await safeSwap(
-          wallet,
-          donationAmount,
-          remainingProofs,
-          { sendConfig: { includeFees: true } }
-        );
-        if (swapOutcome.status !== "swapped") {
-          throw new Error(
-            swapOutcome.errorMessage ??
-              `Donation swap did not complete (${swapOutcome.status})`
-          );
-        }
-        const { keep, send } = swapOutcome;
-        donationToken = getEncodedToken({
-          mint: paymentMintUrl,
-          proofs: send,
-        });
-        donationProofs = send;
-        remainingProofs = keep;
       }
 
       if (p2pkOutputConfig && sellerToken) {
@@ -1621,6 +1781,16 @@ export default function CartInvoiceCard({
         );
       }
 
+      // Handle donation if applicable
+      if (donationAmount > 0) {
+        donationProofs = await swapFor(donationAmount, "Donation swap");
+        unsentDonationProofs = donationProofs;
+        donationToken = getEncodedToken({
+          mint: paymentMintUrl,
+          proofs: donationProofs,
+        });
+      }
+
       // Step 1: Send payment message (if applicable)
       const isLightningPayout = isEligibleForLightningPayout({
         sellerP2pk: sellerProfile?.content?.p2pk,
@@ -1631,26 +1801,19 @@ export default function CartInvoiceCard({
       let ecashPayoutAmount = sellerAmount;
 
       if (isLightningPayout && sellerProofs) {
+        signal?.throwIfAborted();
+        unsentSellerProofs = [];
+        needsMintCheck = true;
         const payoutOutcome = await executeSellerLightningPayout(
           wallet,
           lnurl,
           sellerAmount,
           sellerProofs
         );
+        needsMintCheck = false;
         if (payoutOutcome.status === "completed") {
+          completeCartItem(product.id);
           const { meltAmount, changeProofs, changeAmount } = payoutOutcome;
-          // Add pickup location if available for this specific product
-          const pickupLocation =
-            selectedPickupLocations[product.id] ||
-            data[`pickupLocation_${product.id}`];
-          const productDetails = buildProductDetailsSuffix({
-            selectedSize: product.selectedSize,
-            selectedVolume: product.selectedVolume,
-            selectedWeight: product.selectedWeight,
-            selectedBulkOption: product.selectedBulkOption,
-            pickupLocation,
-          });
-
           const paymentMessage = buildLightningPaymentMessage({
             buyerNpub: userNPub,
             title,
@@ -1658,7 +1821,6 @@ export default function CartInvoiceCard({
             lnurl,
             quantity: quantities[product.id],
           });
-          const pickupLocationForLightning = pickupLocation;
           await sendPaymentAndContactMessage({
             pubkeyToReceiveMessage: pubkey,
             message: paymentMessage,
@@ -1673,8 +1835,8 @@ export default function CartInvoiceCard({
                 ? quantities[product.id]
                 : 1,
             keys: orderKeys,
-            address: shippingAddressTag,
-            pickup: pickupLocationForLightning || undefined,
+            address,
+            pickup: pickupLocation,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
           });
@@ -1707,6 +1869,7 @@ export default function CartInvoiceCard({
           }
         } else if (payoutOutcome.status === "fallback") {
           sellerProofs = payoutOutcome.fallbackProofs;
+          unsentSellerProofs = sellerProofs;
           ecashPayoutAmount = payoutOutcome.fallbackAmount;
           sellerToken = getEncodedToken({
             mint: paymentMintUrl,
@@ -1721,9 +1884,6 @@ export default function CartInvoiceCard({
               "Cannot record a pending seller payout without a buyer identity."
             );
           }
-          const pendingPickupLocation =
-            selectedPickupLocations[product.id] ||
-            data[`pickupLocation_${product.id}`];
           const payout = recordPendingSellerLightningPayout({
             orderId,
             mintUrl: paymentMintUrl,
@@ -1743,13 +1903,7 @@ export default function CartInvoiceCard({
             // Captured so a later wallet-page resolution can send the seller
             // the same payment-confirmation DM checkout would have sent.
             productTitle: title,
-            productDetails: buildProductDetailsSuffix({
-              selectedSize: product.selectedSize,
-              selectedVolume: product.selectedVolume,
-              selectedWeight: product.selectedWeight,
-              selectedBulkOption: product.selectedBulkOption,
-              pickupLocation: pendingPickupLocation,
-            }),
+            productDetails,
             quantity:
               quantities[product.id] && quantities[product.id]! > 1
                 ? quantities[product.id]
@@ -1757,8 +1911,8 @@ export default function CartInvoiceCard({
             productAddress: product.d
               ? `30402:${product.pubkey}:${product.d}`
               : undefined,
-            address: shippingAddressTag,
-            pickup: pendingPickupLocation || undefined,
+            address,
+            pickup: pickupLocation,
             donationAmount,
             donationPercentage,
           });
@@ -1767,19 +1921,29 @@ export default function CartInvoiceCard({
       }
 
       if (shouldSendEcashPayout) {
-        // Add pickup location if available for this specific product
-        const pickupLocation =
-          selectedPickupLocations[product.id] ||
-          data[`pickupLocation_${product.id}`];
-        const productDetails = buildProductDetailsSuffix({
-          selectedSize: product.selectedSize,
-          selectedVolume: product.selectedVolume,
-          selectedWeight: product.selectedWeight,
-          selectedBulkOption: product.selectedBulkOption,
-          pickupLocation,
-        });
-
         if (sellerToken && sellerProofs) {
+          signal?.throwIfAborted();
+          if (!userPubkey || !signer) {
+            throw new Error(
+              "Cannot save a seller payment without the buyer identity."
+            );
+          }
+          // Keep a buyer-encrypted copy separate from spendable wallet proofs.
+          // One key per order prevents retries or other tabs replacing it.
+          const quarantineKey = createStorageKey(
+            STORAGE_KEY_PREFIXES.QUARANTINED_CART_PAYMENT,
+            orderId
+          );
+          const quarantineRecord = JSON.stringify({
+            orderId,
+            buyerPubkey: userPubkey,
+            sellerPubkey: pubkey,
+            productId: product.id,
+            mintUrl: paymentMintUrl,
+            amountSats: ecashPayoutAmount,
+            encryptedToken: await signer.encrypt(userPubkey, sellerToken),
+            createdAt: Date.now(),
+          });
           const paymentMessage = buildEcashPaymentMessage({
             buyerNpub: userNPub,
             title,
@@ -1801,18 +1965,39 @@ export default function CartInvoiceCard({
                 ? quantities[product.id]
                 : 1,
             keys: orderKeys,
-            address: shippingAddressTag,
-            pickup: pickupLocation || undefined,
+            address,
+            pickup: pickupLocation,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
+            strictDelivery: true,
+            onBeforeDelivery: () => {
+              signal?.throwIfAborted();
+              // setItem propagates storage failures. Never publish a token
+              // unless we have saved it for reconciliation first.
+              storage.setItem(quarantineKey, quarantineRecord);
+              // Once the wrap can be cached, it may reach the seller even if
+              // this or a later attempt throws.
+              unsentSellerProofs = [];
+              needsMintCheck = true;
+            },
           });
+          needsMintCheck = false;
+          completeCartItem(product.id);
+          try {
+            storage.removeItem(quarantineKey);
+          } catch {
+            // Cleanup failure must never cause a second payment.
+            console.warn("Could not clear the delivered cart payment record.");
+          }
         }
       }
 
       // Step 2: Send donation message
       if (donationToken && donationRecipientPubkey) {
+        signal?.throwIfAborted();
         const donationMessage = "Sale donation: " + donationToken;
         try {
+          unsentDonationProofs = [];
           await sendPaymentAndContactMessage({
             pubkeyToReceiveMessage: donationRecipientPubkey,
             message: donationMessage,
@@ -1826,12 +2011,12 @@ export default function CartInvoiceCard({
       }
 
       // Step 3: Send additional info message
-      if (required && required !== "" && data.additionalInfo) {
+      if (additionalInfo) {
         // Add delay before additional info message
         await new Promise((resolve) => setTimeout(resolve, 500));
 
         const additionalMessage =
-          "Additional customer information: " + data.additionalInfo;
+          "Additional customer information: " + additionalInfo;
         try {
           await sendPaymentAndContactMessage({
             pubkeyToReceiveMessage: pubkey,
@@ -1849,122 +2034,59 @@ export default function CartInvoiceCard({
       }
 
       // Step 4: Handle shipping and contact information
-      const productShippingType = shippingTypes[product.id];
-      const shouldUseShipping =
-        formType === "shipping" ||
-        (formType === "combined" &&
-          ((productShippingType !== "Free/Pickup" &&
-            productShippingType !== "Added Cost/Pickup") ||
-            ((productShippingType === "Free/Pickup" ||
-              productShippingType === "Added Cost/Pickup") &&
-              shippingPickupPreference === "shipping")));
-
-      const shouldUseContact =
-        formType === "contact" ||
-        (formType === "combined" &&
-          (productShippingType === "N/A" ||
-            productShippingType === "Pickup" ||
-            ((productShippingType === "Free/Pickup" ||
-              productShippingType === "Added Cost/Pickup") &&
-              shippingPickupPreference === "contact")));
-
       if (
-        shouldUseShipping &&
-        data.shippingName &&
-        data.shippingAddress &&
-        data.shippingCity &&
-        data.shippingPostalCode &&
-        data.shippingState &&
-        data.shippingCountry
+        ships &&
+        shippingAddr.name &&
+        shippingAddr.address &&
+        shippingAddr.city &&
+        shippingAddr.state &&
+        shippingAddr.country &&
+        hasValidShippingPostcode(shippingAddr.country, shippingAddr.postalCode)
       ) {
-        // Shipping information provided
-        if (
-          productShippingType === "Added Cost" ||
-          productShippingType === "Free" ||
-          productShippingType === "Free/Pickup" ||
-          productShippingType === "Added Cost/Pickup"
-        ) {
-          // Add pickup location if available for this specific product
-          const pickupLocation =
-            selectedPickupLocations[product.id] ||
-            data[`pickupLocation_${product.id}`];
-          const productDetails = buildProductDetailsSuffix({
-            selectedSize: product.selectedSize,
-            selectedVolume: product.selectedVolume,
-            selectedWeight: product.selectedWeight,
-            selectedBulkOption: product.selectedBulkOption,
-            pickupLocation,
-          });
+        const contactMessage = buildShipProductMessage(
+          productDetails,
+          shippingAddr
+        );
+        await sendPaymentAndContactMessage({
+          pubkeyToReceiveMessage: pubkey,
+          message: contactMessage,
+          product,
+          orderId,
+          keys: orderKeys,
+          address,
+          donationAmountValue: donationAmount,
+          donationPercentageValue: donationPercentage,
+        });
 
-          const shippingAddr = {
-            name: data.shippingName,
-            address: data.shippingAddress,
-            unitNo: data.shippingUnitNo,
-            city: data.shippingCity,
-            postalCode: data.shippingPostalCode,
-            state: data.shippingState,
-            country: data.shippingCountry,
-          };
-          const contactMessage = buildShipProductMessage(
+        if (userPubkey) {
+          const receiptMessage = buildOrderProcessedReceiptMessage(
+            title,
             productDetails,
-            shippingAddr
+            nip19.npubEncode(product.pubkey)
           );
-          const addressTagForShipping = buildShippingAddressTag(shippingAddr);
+
+          await new Promise((resolve) => setTimeout(resolve, 500));
+
           await sendPaymentAndContactMessage({
-            pubkeyToReceiveMessage: pubkey,
-            message: contactMessage,
+            pubkeyToReceiveMessage: userPubkey,
+            message: receiptMessage,
             product,
+            isReceipt: true,
             orderId,
             keys: orderKeys,
-            address: addressTagForShipping,
-            pickup: pickupLocation || undefined,
+            address,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
           });
-
-          if (userPubkey) {
-            const receiptMessage = buildOrderProcessedReceiptMessage(
-              title,
-              productDetails,
-              nip19.npubEncode(product.pubkey)
-            );
-
-            // Add delay between messages
-            await new Promise((resolve) => setTimeout(resolve, 500));
-
-            await sendPaymentAndContactMessage({
-              pubkeyToReceiveMessage: userPubkey,
-              message: receiptMessage,
-              product,
-              isReceipt: true,
-              orderId,
-              keys: orderKeys,
-              address: shippingAddressTag,
-              pickup: pickupLocation || undefined,
-              donationAmountValue: donationAmount,
-              donationPercentageValue: donationPercentage,
-            });
-          }
         }
       } else if (
-        shouldUseContact &&
-        (productShippingType === "N/A" ||
-          productShippingType === "Pickup" ||
-          productShippingType === "Free/Pickup" ||
-          productShippingType === "Added Cost/Pickup")
+        !ships &&
+        (formType === "contact" || formType === "combined") &&
+        (shippingType === "N/A" ||
+          shippingType === "Pickup" ||
+          shippingType === "Free/Pickup")
       ) {
         await sendInquiryDM(pubkey, title);
-
-        const pickupLocation =
-          selectedPickupLocations[product.id] ||
-          data[`pickupLocation_${product.id}`];
-        const productDetails = buildProductDetailsSuffix({
-          selectedSize: product.selectedSize,
-          selectedVolume: product.selectedVolume,
-          selectedWeight: product.selectedWeight,
-          selectedBulkOption: product.selectedBulkOption,
-          pickupLocation,
-        });
 
         if (userPubkey) {
           const receiptMessage = buildOrderProcessedReceiptMessage(
@@ -1983,26 +2105,12 @@ export default function CartInvoiceCard({
             isReceipt: true,
             orderId,
             keys: orderKeys,
-            address: shippingAddressTag,
-            pickup: pickupLocation || undefined,
+            pickup: pickupLocation,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
           });
         }
       } else {
-        // Step 5: Always send final receipt message
-        // Add pickup location if available for this specific product
-        const pickupLocation =
-          selectedPickupLocations[product.id] ||
-          data[`pickupLocation_${product.id}`];
-        const productDetails = buildProductDetailsSuffix({
-          selectedSize: product.selectedSize,
-          selectedVolume: product.selectedVolume,
-          selectedWeight: product.selectedWeight,
-          selectedBulkOption: product.selectedBulkOption,
-          pickupLocation,
-        });
-
         const receiptMessage = buildThankYouReceiptMessage(
           title,
           productDetails,
@@ -2015,12 +2123,30 @@ export default function CartInvoiceCard({
           isReceipt: true,
           orderId,
           keys: orderKeys,
-          address: shippingAddressTag,
-          pickup: pickupLocation || undefined,
+          address,
+          pickup: pickupLocation,
           donationAmountValue: donationAmount,
           donationPercentageValue: donationPercentage,
         });
       }
+      if (!paidCartItemIds.current.has(product.id)) {
+        completeCartItem(product.id);
+      }
+    };
+
+    try {
+      for (const product of products) {
+        signal?.throwIfAborted();
+        await sendProduct(product);
+      }
+    } catch (error) {
+      if (isUnresolvedSellerLightningPayoutError(error)) throw error;
+      throw new CartHandoffError(
+        [...remainingProofs, ...unsentSellerProofs, ...unsentDonationProofs],
+        remainingProofs !== proofs,
+        needsMintCheck,
+        error
+      );
     }
 
     return remainingProofs;
@@ -2033,7 +2159,7 @@ export default function CartInvoiceCard({
   const convertShippingToSats = async (
     product: ProductData
   ): Promise<number> => {
-    const shippingCost = product.shippingCost || 0;
+    const shippingCost = getCartUnitShippingCost(product);
 
     if (
       product.currency.toLowerCase() === "sats" ||
@@ -2083,8 +2209,8 @@ export default function CartInvoiceCard({
   const handleCashuPayment = async (price: number, data: any) => {
     let cashuPaymentContext:
       | {
-          currentTokens: Proof[];
           filteredProofs: Proof[];
+          deletedEventIds: string[];
         }
       | undefined;
     try {
@@ -2102,6 +2228,7 @@ export default function CartInvoiceCard({
       // reprice the cart server-side first and refuse to spend materially
       // more than the buyer was shown.
       const cartQuote = await requestCartQuote(true);
+      if (!cartQuote) return;
       const serverAmount = toCashuMintAmountSats(cartQuote.amount);
       assertServerAmountWithinTolerance(serverAmount);
       applyServerPricing(cartQuote);
@@ -2115,10 +2242,6 @@ export default function CartInvoiceCard({
       const filteredProofs = (currentTokens as Proof[]).filter((p: Proof) =>
         mintKeySetIds?.some((keysetId: MintKeyset) => keysetId.id === p.id)
       );
-      cashuPaymentContext = {
-        currentTokens: currentTokens as Proof[],
-        filteredProofs,
-      };
       const deletedEventIds = [
         ...new Set([
           ...walletContext.proofEvents
@@ -2132,6 +2255,10 @@ export default function CartInvoiceCard({
             .map((event) => event.id),
         ]),
       ];
+      cashuPaymentContext = {
+        filteredProofs,
+        deletedEventIds,
+      };
       const changeProofs = await sendTokens(
         wallet,
         filteredProofs,
@@ -2152,7 +2279,7 @@ export default function CartInvoiceCard({
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
       storage.setJson(STORAGE_KEYS.HISTORY, [
         {
-          type: 5,
+          type: TRANSACTION_TYPES.PURCHASE,
           amount: serverAmount,
           date: Math.floor(Date.now() / 1000),
         },
@@ -2167,33 +2294,71 @@ export default function CartInvoiceCard({
         serverAmount.toString(),
         deletedEventIds
       );
-      storage.setJson(STORAGE_KEYS.CART, []);
       setOrderConfirmed(true);
       setPaymentConfirmed(true);
       setCashuPaymentSent(true);
     } catch (error) {
+      const unresolvedPayout = isUnresolvedSellerLightningPayoutError(error);
       if (
-        isUnresolvedSellerLightningPayoutError(error) &&
+        (unresolvedPayout ||
+          (error instanceof CartHandoffError && error.inputsChanged)) &&
         cashuPaymentContext
       ) {
-        const consumedSecrets = new Set(
-          cashuPaymentContext.filteredProofs.map((proof) => proof.secret)
+        const replacedSecrets = new Set(
+          [
+            ...cashuPaymentContext.filteredProofs,
+            ...error.recoverableProofs,
+          ].map((proof) => proof.secret)
         );
-        const unaffectedProofs = cashuPaymentContext.currentTokens.filter(
-          (proof) => !consumedSecrets.has(proof.secret)
-        );
+        const unaffectedProofs = (
+          getLocalStorageData().tokens as Proof[]
+        ).filter((proof) => !replacedSecrets.has(proof.secret));
         try {
-          localStorage.setItem(
-            "tokens",
-            JSON.stringify([...unaffectedProofs, ...error.recoverableProofs])
-          );
+          storage.setJson(STORAGE_KEYS.TOKENS, [
+            ...unaffectedProofs,
+            ...error.recoverableProofs,
+          ]);
+          if (error instanceof CartHandoffError && !error.needsMintCheck) {
+            const spent =
+              sumProofAmounts(cashuPaymentContext.filteredProofs) -
+              sumProofAmounts(error.recoverableProofs);
+            await publishProofEvent(
+              nostr!,
+              signer!,
+              mints[0]!,
+              error.recoverableProofs,
+              "out",
+              String(spent),
+              cashuPaymentContext.deletedEventIds
+            );
+          } else if (
+            error instanceof CartHandoffError &&
+            error.recoverableProofs.length > 0
+          ) {
+            await publishProofEvent(
+              nostr!,
+              signer!,
+              mints[0]!,
+              error.recoverableProofs,
+              "in",
+              String(sumProofAmounts(error.recoverableProofs))
+            );
+          }
         } catch (storageError) {
           console.warn(
             "[cart-invoice-card] failed to restore confirmed-unspent proofs to the local wallet:",
             storageError
           );
         }
-        setFailureText(error.message);
+      }
+      if (
+        unresolvedPayout ||
+        error instanceof CartHandoffError ||
+        paidCartItemIds.current.size > 0
+      ) {
+        setFailureText(
+          getCartHandoffMessage(error, paidCartItemIds.current.size > 0)
+        );
         setShowFailureModal(true);
       }
       setCashuPaymentFailed(true);
@@ -2235,10 +2400,6 @@ export default function CartInvoiceCard({
 
   const renderContactForm = () => {
     if (!formType) return null;
-
-    if (formType === "contact") {
-      return null;
-    }
 
     return (
       <div className="space-y-4">
@@ -2408,7 +2569,7 @@ export default function CartInvoiceCard({
                 name="Postal Code"
                 control={formControl}
                 rules={{
-                  required: "A postal code is required.",
+                  required: postcodeRequired && "A postal code is required.",
                   maxLength: {
                     value: 50,
                     message: "This input exceed maxLength of 50.",
@@ -2423,7 +2584,10 @@ export default function CartInvoiceCard({
                     fullWidth={true}
                     label={
                       <span>
-                        Postal code <span className="text-red-500">*</span>
+                        Postal code{" "}
+                        {postcodeRequired && (
+                          <span className="text-red-500">*</span>
+                        )}
                       </span>
                     }
                     labelPlacement="inside"
@@ -2507,60 +2671,77 @@ export default function CartInvoiceCard({
           </>
         )}
 
-        {/* Pickup location selectors for products with pickup locations */}
-        {productsWithPickupLocations.length > 0 &&
-          formType === "combined" &&
-          shippingPickupPreference === "contact" && (
-            <div className="space-y-4">
-              <h4 className="font-medium text-gray-700 dark:text-gray-300">
-                Select Pickup Locations
-              </h4>
-              {productsWithPickupLocations.map((product) => (
-                <Controller
-                  key={product.id}
-                  name={`pickupLocation_${product.id}`}
-                  control={formControl}
-                  rules={{ required: "A pickup location is required." }}
-                  render={({
-                    field: { onChange, onBlur, value },
-                    fieldState: { error },
-                  }) => (
-                    <Select
-                      variant="bordered"
-                      label={
-                        <span>
-                          {product.title} - Pickup Location{" "}
-                          <span className="text-red-500">*</span>
-                        </span>
-                      }
-                      placeholder="Select pickup location"
-                      isInvalid={!!error}
-                      errorMessage={error?.message}
-                      onChange={(e) => {
-                        onChange(e);
-                        setSelectedPickupLocations((prev) => ({
-                          ...prev,
-                          [product.id]: e.target.value,
-                        }));
-                      }}
-                      onBlur={onBlur}
-                      value={value || ""}
-                    >
-                      {(product.pickupLocations || []).map((location) => (
-                        <SelectItem key={location}>{location}</SelectItem>
-                      ))}
-                    </Select>
-                  )}
-                />
-              ))}
-            </div>
-          )}
+        {productsWithPickupLocations.length > 0 && (
+          <div className="space-y-4">
+            <h4 className="font-medium text-gray-700 dark:text-gray-300">
+              Select Pickup Locations
+            </h4>
+            {productsWithPickupLocations.map((product) => (
+              <Controller
+                key={product.id}
+                name={`pickupLocation_${product.id}`}
+                control={formControl}
+                defaultValue={selectedPickupLocations[product.id] ?? ""}
+                rules={{
+                  validate: (value) =>
+                    product.pickupLocations?.includes(value) ||
+                    "Choose a pickup location.",
+                }}
+                render={({
+                  field: { onChange, onBlur, value },
+                  fieldState: { error },
+                }) => (
+                  <Select
+                    variant="bordered"
+                    label={`${product.title} - Pickup Location`}
+                    placeholder="Select pickup location"
+                    disallowEmptySelection={
+                      product.pickupLocations?.length === 1
+                    }
+                    isRequired
+                    isInvalid={!!error}
+                    errorMessage={error?.message}
+                    onChange={onChange}
+                    onBlur={onBlur}
+                    selectedKeys={value ? [value] : []}
+                  >
+                    {(product.pickupLocations || []).map((location) => (
+                      <SelectItem key={location}>{location}</SelectItem>
+                    ))}
+                  </Select>
+                )}
+              />
+            ))}
+          </div>
+        )}
 
-        {requiredInfo && requiredInfo !== "" && (
+        {productsWithoutPickupLocations.map((product) => (
+          <div
+            key={product.id}
+            className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm dark:border-gray-700 dark:bg-gray-800"
+          >
+            <h4 className="mb-2 text-base font-semibold">
+              {product.title} - Pickup Details
+            </h4>
+            <p className="text-gray-600 dark:text-gray-300">
+              This listing supports pickup, but no pickup locations were
+              provided. You can continue and coordinate pickup details with the
+              seller after payment.
+            </p>
+          </div>
+        ))}
+
+        {productsRequiringInfo.map((product) => (
           <Controller
-            name="Required"
+            key={product.id}
+            name={`required_${product.id}`}
             control={formControl}
-            rules={{ required: "Additional information is required." }}
+            defaultValue=""
+            shouldUnregister
+            rules={{
+              validate: (value) =>
+                !!value?.trim() || "Additional information is required.",
+            }}
             render={({
               field: { onChange, onBlur, value },
               fieldState: { error },
@@ -2568,11 +2749,8 @@ export default function CartInvoiceCard({
               <Input
                 variant="bordered"
                 fullWidth={true}
-                label={
-                  <span>
-                    Enter {requiredInfo} <span className="text-red-500">*</span>
-                  </span>
-                }
+                label={`${product.title} - ${product.required}`}
+                isRequired
                 labelPlacement="inside"
                 isInvalid={!!error}
                 errorMessage={error?.message}
@@ -2582,7 +2760,7 @@ export default function CartInvoiceCard({
               />
             )}
           />
-        )}
+        ))}
       </div>
     );
   };
@@ -2643,19 +2821,31 @@ export default function CartInvoiceCard({
                   <div className="space-y-3">
                     {products.map((product) => {
                       const discount = appliedDiscounts[product.pubkey] || 0;
-                      const basePrice =
-                        (product.bulkPrice !== undefined
-                          ? product.bulkPrice
-                          : product.volumePrice !== undefined
-                            ? product.volumePrice
-                            : product.weightPrice !== undefined
-                              ? product.weightPrice
-                              : (product.price ?? 0)) *
-                        (quantities[product.id] || 1);
-                      const discountedPrice =
-                        discount > 0
-                          ? basePrice * (1 - discount / 100)
-                          : basePrice;
+                      const line = getCartLineDisplayAmounts({
+                        unitPrice:
+                          product.bulkPrice !== undefined
+                            ? product.bulkPrice
+                            : product.volumePrice !== undefined
+                              ? product.volumePrice
+                              : product.weightPrice !== undefined
+                                ? product.weightPrice
+                                : (product.price ?? 0),
+                        unitShippingCost: getCartUnitShippingCost(product),
+                        quantity: quantities[product.id] || 1,
+                        discountPercent: discount,
+                        currency: product.currency,
+                      });
+
+                      // Determine if shipping should be shown for this product
+                      const shouldShowShipping =
+                        !sellerFreeShippingStatus[product.pubkey]?.qualifies &&
+                        formType !== null &&
+                        getCartShippingPredicate({
+                          formType,
+                          hasMixedShippingWithPickup,
+                          shippingPickupPreference:
+                            shippingPickupPreference ?? undefined,
+                        })(shippingTypes[product.id]);
 
                       return (
                         <div
@@ -2675,7 +2865,10 @@ export default function CartInvoiceCard({
                                 discount > 0 ? "text-gray-500 line-through" : ""
                               }
                             >
-                              {formatWithCommas(basePrice, product.currency)}
+                              {formatWithCommas(
+                                line.productCost,
+                                product.currency
+                              )}
                             </span>
                           </div>
                           {discount > 0 && (
@@ -2690,9 +2883,7 @@ export default function CartInvoiceCard({
                                 <span>
                                   -
                                   {formatWithCommas(
-                                    Math.ceil(
-                                      ((basePrice * discount) / 100) * 100
-                                    ) / 100,
+                                    line.savings,
                                     product.currency
                                   )}
                                 </span>
@@ -2701,22 +2892,20 @@ export default function CartInvoiceCard({
                                 <span className="ml-2">Discounted price:</span>
                                 <span>
                                   {formatWithCommas(
-                                    discountedPrice,
+                                    line.discountedPrice,
                                     product.currency
                                   )}
                                 </span>
                               </div>
                             </>
                           )}
-                          {product.shippingCost! > 0 &&
-                            ((formType === "combined" &&
-                              shippingPickupPreference === "shipping") ||
-                              formType === "shipping") && (
+                          {shouldShowShipping &&
+                            getCartUnitShippingCost(product) > 0 && (
                               <div className="flex justify-between text-sm">
                                 <span className="ml-2">Shipping cost:</span>
                                 <span>
                                   {formatWithCommas(
-                                    product.shippingCost!,
+                                    line.shippingCost,
                                     product.currency
                                   )}
                                 </span>
@@ -2734,10 +2923,7 @@ export default function CartInvoiceCard({
               </div>
 
               <button
-                onClick={() => {
-                  cancelInvoicePolling();
-                  onBackToCart?.();
-                }}
+                onClick={backToCart}
                 className="text-shopstr-purple hover:text-shopstr-purple-light dark:text-shopstr-yellow dark:hover:text-shopstr-yellow-light mt-4 underline"
               >
                 ← Back to cart
@@ -2884,22 +3070,24 @@ export default function CartInvoiceCard({
                           : product.weightPrice !== undefined
                             ? product.weightPrice
                             : (product.price ?? 0);
-                    const basePrice =
-                      originalPrice * (quantities[product.id] || 1);
-                    const discountedPrice =
-                      discount > 0
-                        ? basePrice * (1 - discount / 100)
-                        : basePrice;
+                    const line = getCartLineDisplayAmounts({
+                      unitPrice: originalPrice,
+                      unitShippingCost: getCartUnitShippingCost(product),
+                      quantity: quantities[product.id] || 1,
+                      discountPercent: discount,
+                      currency: product.currency,
+                    });
 
                     // Determine if shipping should be shown for this product
-                    const productShippingType = shippingTypes[product.id];
                     const shouldShowShipping =
-                      formType === "shipping" ||
-                      (formType === "combined" &&
-                        (productShippingType === "Added Cost" ||
-                          productShippingType === "Free" ||
-                          (productShippingType === "Free/Pickup" &&
-                            shippingPickupPreference === "shipping")));
+                      !sellerFreeShippingStatus[product.pubkey]?.qualifies &&
+                      formType !== null &&
+                      getCartShippingPredicate({
+                        formType,
+                        hasMixedShippingWithPickup,
+                        shippingPickupPreference:
+                          shippingPickupPreference ?? undefined,
+                      })(shippingTypes[product.id]);
 
                     return (
                       <div
@@ -2915,7 +3103,10 @@ export default function CartInvoiceCard({
                         <div className="flex justify-between text-sm text-gray-500 dark:text-gray-400">
                           <span className="ml-2">Price:</span>
                           <span>
-                            {formatWithCommas(originalPrice, product.currency)}
+                            {formatWithCommas(
+                              toDisplayAmount(originalPrice, product.currency),
+                              product.currency
+                            )}
                           </span>
                         </div>
                         {quantities[product.id] &&
@@ -2931,7 +3122,10 @@ export default function CartInvoiceCard({
                                     : ""
                                 }
                               >
-                                {formatWithCommas(basePrice, product.currency)}
+                                {formatWithCommas(
+                                  line.productCost,
+                                  product.currency
+                                )}
                               </span>
                             </div>
                           )}
@@ -2947,9 +3141,7 @@ export default function CartInvoiceCard({
                               <span>
                                 -
                                 {formatWithCommas(
-                                  Math.ceil(
-                                    ((basePrice * discount) / 100) * 100
-                                  ) / 100,
+                                  line.savings,
                                   product.currency
                                 )}
                               </span>
@@ -2958,7 +3150,7 @@ export default function CartInvoiceCard({
                               <span className="ml-2">Discounted price:</span>
                               <span>
                                 {formatWithCommas(
-                                  discountedPrice,
+                                  line.discountedPrice,
                                   product.currency
                                 )}
                               </span>
@@ -2966,16 +3158,12 @@ export default function CartInvoiceCard({
                           </>
                         )}
                         {shouldShowShipping &&
-                          product.shippingCost! > 0 &&
-                          ((formType === "combined" &&
-                            shippingPickupPreference === "shipping") ||
-                            formType === "shipping") && (
+                          getCartUnitShippingCost(product) > 0 && (
                             <div className="flex justify-between text-sm">
                               <span className="ml-2">Shipping cost:</span>
                               <span>
                                 {formatWithCommas(
-                                  product.shippingCost! *
-                                    (quantities[product.id] || 1),
+                                  line.shippingCost,
                                   product.currency
                                 )}
                               </span>
@@ -2993,10 +3181,7 @@ export default function CartInvoiceCard({
             </div>
 
             <button
-              onClick={() => {
-                cancelInvoicePolling();
-                onBackToCart?.();
-              }}
+              onClick={backToCart}
               className="text-shopstr-purple hover:text-shopstr-purple-light dark:text-shopstr-yellow dark:hover:text-shopstr-yellow-light mt-4 underline"
             >
               ← Back to cart
@@ -3031,8 +3216,7 @@ export default function CartInvoiceCard({
                     </button>
                   </>
                 ) : uniqueShippingTypes.length === 1 &&
-                  (uniqueShippingTypes[0] === "Free/Pickup" ||
-                    uniqueShippingTypes[0] === "Added Cost/Pickup") ? (
+                  uniqueShippingTypes[0] === "Free/Pickup" ? (
                   <>
                     {/* All products have Free/Pickup - show shipping and contact options */}
                     <button
@@ -3148,37 +3332,6 @@ export default function CartInvoiceCard({
                   </div>
                 </button>
               </div>
-
-              {/* Show pickup location selection for products with pickup locations */}
-              {productsWithPickupLocations.length > 0 &&
-                shippingPickupPreference === "contact" && (
-                  <div className="space-y-6">
-                    <h3 className="text-lg font-semibold">
-                      Select Pickup Locations
-                    </h3>
-                    {productsWithPickupLocations.map((product) => (
-                      <div key={product.id} className="space-y-2">
-                        <h4 className="font-medium">{product.title}</h4>
-                        <Select
-                          variant="bordered"
-                          label="Select pickup location"
-                          placeholder="Choose a pickup location"
-                          value={selectedPickupLocations[product.id] || ""}
-                          onChange={(e) => {
-                            setSelectedPickupLocations((prev) => ({
-                              ...prev,
-                              [product.id]: e.target.value,
-                            }));
-                          }}
-                        >
-                          {(product.pickupLocations || []).map((location) => (
-                            <SelectItem key={location}>{location}</SelectItem>
-                          ))}
-                        </Select>
-                      </div>
-                    ))}
-                  </div>
-                )}
             </>
           )}
 
@@ -3199,7 +3352,18 @@ export default function CartInvoiceCard({
                 </h2>
               )}
 
+              {hodlItems && (
+                <HodlCartCheckout
+                  key={userPubkey}
+                  items={hodlItems}
+                  onFunded={(id) => removeCartItems([id])}
+                  onClose={() => {
+                    window.location.assign("/cart");
+                  }}
+                />
+              )}
               <form
+                hidden={hodlItems !== null}
                 onSubmit={handleFormSubmit((data) => onFormSubmit(data))}
                 className="space-y-6"
               >
@@ -3234,6 +3398,24 @@ export default function CartInvoiceCard({
                   >
                     Pay with Lightning: {formattedTotalCost}
                   </Button>
+
+                  {isHodlEscrowFeatureEnabled() && (
+                    <Button
+                      className={`${SHOPSTRBUTTONCLASSNAMES} w-full`}
+                      isDisabled={!isFormValid}
+                      onPress={() => {
+                        if (!isLoggedIn) {
+                          onOpen();
+                          return;
+                        }
+                        handleFormSubmit((data) =>
+                          onFormSubmit(data, "hodl")
+                        )();
+                      }}
+                    >
+                      Review Lightning Escrow
+                    </Button>
+                  )}
 
                   {hasTokensAvailable && (
                     <Button

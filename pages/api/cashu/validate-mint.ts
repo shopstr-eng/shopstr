@@ -63,6 +63,53 @@ function hasBrowserCors(response: Response, requestOrigin: string): boolean {
   return normalized === "*" || normalized === requestOrigin;
 }
 
+type CancelableStream = {
+  cancel?: () => unknown;
+};
+
+async function cancelQuietly(
+  target: CancelableStream | null | undefined
+): Promise<void> {
+  try {
+    await target?.cancel?.();
+  } catch {
+    // Ignore errors from already-errored or aborted streams during cleanup.
+  }
+}
+
+// Reads a body only up to the limit; null when it is larger.
+async function readLimitedText(
+  response: Response,
+  maxBytes: number
+): Promise<string | null> {
+  if (Number(response.headers.get("content-length")) > maxBytes) {
+    await cancelQuietly(response.body);
+    return null;
+  }
+
+  const reader = response.body?.getReader?.();
+  if (!reader) return "";
+
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytesRead = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+
+      bytesRead += value.byteLength;
+      if (bytesRead > maxBytes) {
+        await cancelQuietly(reader);
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+}
+
 type MintFetchResult =
   { ok: true; json: unknown } | { ok: false; reason: "cors" | "request" };
 
@@ -84,13 +131,17 @@ async function fetchJson(
       },
     });
 
-    if (!response.ok) return { ok: false, reason: "request" };
+    if (!response.ok) {
+      await cancelQuietly(response.body);
+      return { ok: false, reason: "request" };
+    }
     if (!hasBrowserCors(response, requestOrigin)) {
+      await cancelQuietly(response.body);
       return { ok: false, reason: "cors" };
     }
 
-    const body = await response.text();
-    if (body.length > MAX_JSON_BYTES) return { ok: false, reason: "request" };
+    const body = await readLimitedText(response, MAX_JSON_BYTES);
+    if (body === null) return { ok: false, reason: "request" };
 
     return { ok: true, json: JSON.parse(body) as unknown };
   } catch {

@@ -7,51 +7,14 @@ import {
   verifySignedHttpRequestProof,
 } from "@/utils/nostr/request-auth";
 import { checkRateLimit, getRequestIp } from "@/utils/rate-limit";
+import {
+  RESERVED_STOREFRONT_SLUGS,
+  sanitizeStorefrontSlug,
+} from "@/utils/storefront-slug";
 
 const pool = getDbPool();
 
 const RATE_LIMIT = { limit: 20, windowMs: 60 * 1000 };
-
-function sanitizeSlug(input: string): string {
-  return input
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .substring(0, 63);
-}
-
-const RESERVED_SLUGS = [
-  "www",
-  "api",
-  "app",
-  "admin",
-  "mail",
-  "ftp",
-  "shop",
-  "marketplace",
-  "settings",
-  "orders",
-  "cart",
-  "listing",
-  "auth",
-  "onboarding",
-  "wallet",
-  "communities",
-  "help",
-  "support",
-  "blog",
-  "docs",
-  "status",
-  "my-listings",
-  "about",
-  "contact",
-  "faq",
-  "privacy",
-  "terms",
-  "order-summary",
-];
 
 export default async function handler(
   req: NextApiRequest,
@@ -106,7 +69,11 @@ export default async function handler(
     return res.status(400).json({ error: "slug is required" });
   }
 
-  const sanitized = sanitizeSlug(slug);
+  if (typeof slug !== "string") {
+    return res.status(400).json({ error: "slug must be a string" });
+  }
+
+  const sanitized = sanitizeStorefrontSlug(slug);
 
   if (!sanitized || sanitized.length < 2) {
     return res
@@ -128,7 +95,7 @@ export default async function handler(
     return res.status(verification.status).json({ error: verification.error });
   }
 
-  if (RESERVED_SLUGS.includes(sanitized)) {
+  if (RESERVED_STOREFRONT_SLUGS.includes(sanitized)) {
     return res.status(400).json({ error: "This shop name is reserved" });
   }
 

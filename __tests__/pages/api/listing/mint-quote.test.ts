@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from "next";
 
 const fetchProductByIdFromDbMock = jest.fn();
 const fetchProductByDTagAndPubkeyMock = jest.fn();
+const fetchShopProfileByPubkeyFromDbMock = jest.fn();
 const validateDiscountCodeMock = jest.fn();
 const createMintQuoteBolt11Mock = jest.fn();
 const loadMintMock = jest.fn();
@@ -21,6 +22,8 @@ jest.mock("@/utils/db/db-service", () => {
       fetchProductByDTagAndPubkeyMock(...args),
     fetchProductByIdFromDb: (...args: unknown[]) =>
       fetchProductByIdFromDbMock(...args),
+    fetchShopProfileByPubkeyFromDb: (...args: unknown[]) =>
+      fetchShopProfileByPubkeyFromDbMock(...args),
     validateDiscountCode: (...args: unknown[]) =>
       validateDiscountCodeMock(...args),
   };
@@ -47,6 +50,7 @@ jest.mock("@cashu/cashu-ts", () => {
 });
 
 import handler from "@/pages/api/listing/mint-quote";
+import { computeCartPricing } from "@/utils/payments/cart-pricing";
 import { DatabaseUnavailableError } from "@/utils/db/db-service";
 import { __resetRateLimitBuckets } from "@/utils/rate-limit";
 
@@ -100,6 +104,7 @@ describe("/api/listing/mint-quote", () => {
     fetchProductByIdFromDbMock.mockReset();
     fetchProductByDTagAndPubkeyMock.mockReset();
     validateDiscountCodeMock.mockReset();
+    fetchShopProfileByPubkeyFromDbMock.mockReset().mockResolvedValue(null);
     createMintQuoteBolt11Mock.mockReset();
     loadMintMock.mockReset();
     getSatoshiValueMock.mockReset();
@@ -157,6 +162,140 @@ describe("/api/listing/mint-quote", () => {
     });
   });
 
+  it.each([
+    {
+      name: "at the threshold",
+      threshold: 100,
+      options: {},
+      shippingCost: 0,
+      amount: 100,
+      priceOnly: false,
+    },
+    {
+      name: "one sat below the threshold",
+      threshold: 101,
+      options: {},
+      shippingCost: 10,
+      amount: 110,
+      priceOnly: true,
+    },
+    {
+      name: "after a coupon drops the subtotal",
+      threshold: 100,
+      options: { discountCode: "SAVE10" },
+      shippingCost: 10,
+      amount: 100,
+      priceOnly: true,
+    },
+    {
+      name: "for a qualifying bulk option",
+      threshold: 250,
+      options: { selectedBulkOption: 3 },
+      shippingCost: 0,
+      amount: 250,
+      priceOnly: true,
+    },
+  ])(
+    "matches the one-item cart $name",
+    async ({ threshold, options, shippingCost, amount, priceOnly }) => {
+      fetchShopProfileByPubkeyFromDbMock.mockResolvedValue({
+        content: JSON.stringify({
+          freeShippingThreshold: threshold,
+          freeShippingCurrency: "sats",
+        }),
+      });
+      const res = createResponse();
+      await handler(
+        createRequest({
+          productId: productEvent.id,
+          formType: "shipping",
+          ...options,
+          priceOnly,
+        }),
+        res as unknown as NextApiResponse
+      );
+
+      const cart = await computeCartPricing({
+        items: [
+          {
+            productId: productEvent.id,
+            selectedBulkOption: options.selectedBulkOption,
+          },
+        ],
+        formType: "shipping",
+        discountCodes: options.discountCode
+          ? { [productEvent.pubkey]: options.discountCode }
+          : undefined,
+      });
+      expect(cart.amount).toBe(amount);
+      expect(res.statusCode).toBe(200);
+      expect(res.jsonBody).toMatchObject({
+        amount,
+        pricing: { shippingCost, total: amount },
+      });
+      if (priceOnly) {
+        expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      } else {
+        expect(createMintQuoteBolt11Mock).toHaveBeenCalledWith(amount);
+      }
+    }
+  );
+
+  it("compares a fiat listing with a sats threshold using the cart rules", async () => {
+    const event = {
+      ...productEvent,
+      tags: productEvent.tags.map((tag) =>
+        tag[0] === "price"
+          ? ["price", "10", "USD"]
+          : tag[0] === "shipping"
+            ? ["shipping", "Added Cost", "1.50", "USD"]
+            : tag
+      ),
+    };
+    fetchProductByIdFromDbMock.mockResolvedValue(event);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(event);
+    fetchShopProfileByPubkeyFromDbMock.mockResolvedValue({
+      content: JSON.stringify({
+        freeShippingThreshold: 10000,
+        freeShippingCurrency: "SAT",
+      }),
+    });
+    getSatoshiValueMock.mockImplementation(async ({ amount }) => amount * 1000);
+    const res = createResponse();
+    await handler(
+      createRequest({
+        productId: event.id,
+        formType: "shipping",
+        priceOnly: true,
+      }),
+      res as unknown as NextApiResponse
+    );
+    const cart = await computeCartPricing({
+      items: [{ productId: event.id }],
+      formType: "shipping",
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(cart.amount).toBe(10000);
+    expect(res.jsonBody).toMatchObject({
+      amount: cart.amount,
+      pricing: { shippingCost: 0, total: 10 },
+    });
+  });
+
+  it("returns a retryable error when the shop profile lookup fails", async () => {
+    fetchShopProfileByPubkeyFromDbMock.mockRejectedValue(
+      new DatabaseUnavailableError()
+    );
+    const res = createResponse();
+    await handler(
+      createRequest({ productId: productEvent.id, formType: "shipping" }),
+      res as unknown as NextApiResponse
+    );
+    expect(res.statusCode).toBe(503);
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+  });
+
   it("rejects invalid listing selections before quote creation", async () => {
     const res = createResponse();
 
@@ -171,6 +310,38 @@ describe("/api/listing/mint-quote", () => {
 
     expect(res.statusCode).toBe(400);
     expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["rejects a bundle with more units than the stock", "2", 400],
+    ["quotes a bundle whose units fit the stock", "3", 200],
+  ])("%s", async (_name, stock, status) => {
+    const listing = {
+      ...productEvent,
+      tags: [...productEvent.tags, ["quantity", stock]],
+    };
+    fetchProductByIdFromDbMock.mockResolvedValue(listing);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(listing);
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        productId: "product-1",
+        formType: "shipping",
+        selectedBulkOption: 3,
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(status);
+    if (status === 400) {
+      expect(res.jsonBody).toEqual({
+        error: "Insufficient stock for this bundle",
+      });
+      expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+    } else {
+      expect(createMintQuoteBolt11Mock).toHaveBeenCalled();
+    }
   });
 
   it("prices the latest event for the listing d-tag", async () => {
@@ -317,5 +488,57 @@ describe("/api/listing/mint-quote", () => {
     expect(res.jsonBody).toMatchObject({
       mintUrl: "https://mint.minibits.cash/Bitcoin",
     });
+  });
+
+  it("rejects sold-out Gamma stock tags even when a stale legacy quantity tag is present", async () => {
+    for (const stockTags of [
+      [["stock", "0"]],
+      [
+        ["stock", "0"],
+        ["quantity", "5"],
+      ],
+    ]) {
+      const soldOutEvent = {
+        ...productEvent,
+        tags: [...productEvent.tags, ...stockTags],
+      };
+      fetchProductByIdFromDbMock.mockResolvedValue(soldOutEvent);
+      fetchProductByDTagAndPubkeyMock.mockResolvedValue(soldOutEvent);
+      const res = createResponse();
+
+      await handler(
+        createRequest({ productId: "product-1", formType: "shipping" }),
+        res as unknown as NextApiResponse
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({ error: "Listing is sold out" });
+    }
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a bulk bundle exceeding Gamma stock even when legacy quantity is higher", async () => {
+    const limitedEvent = {
+      ...productEvent,
+      tags: [...productEvent.tags, ["stock", "2"], ["quantity", "10"]],
+    };
+    fetchProductByIdFromDbMock.mockResolvedValue(limitedEvent);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(limitedEvent);
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        productId: "product-1",
+        formType: "shipping",
+        selectedBulkOption: 3,
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.jsonBody).toEqual({
+      error: "Insufficient stock for this bundle",
+    });
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,6 @@
 import { parseJsonWithFallback } from "./safe-json";
 import type { StorageParseOptions } from "./safe-json";
+import { storageEmitter } from "./storage-emitter";
 
 /**
  * Storage Schema definition for consistent key management and type safety.
@@ -25,6 +26,7 @@ export const STORAGE_KEYS = {
   HISTORY: "history",
   WOT: "wot",
   PENDING_MINT_QUOTES: "shopstr.pendingMintQuotes",
+  PENDING_WALLET_MELTS: "shopstr.pendingWalletMelts",
   P2PK_ESCROW_RECORDS: "shopstr.p2pkEscrowRecords",
   P2PK_ESCROW_RECORDS_ENCRYPTED: "shopstr.p2pkEscrowRecords.encrypted",
 
@@ -58,12 +60,15 @@ export const STORAGE_KEYS = {
   LEGACY_CASHU_WALLET_RELAYS: "cashuWalletRelays",
   LAST_FILTERS_REF: "last-filters-ref",
   MARKETPLACE_PAGE_GENERAL: "marketplace-page-general",
+  MARKETPLACE_SORT_GENERAL: "marketplace-sort-general",
 } as const;
 
 export const STORAGE_KEY_PREFIXES = {
+  QUARANTINED_CART_PAYMENT: "shopstr.quarantinedCartPayment.",
   USER_PROFILE: "shopstr:user-profile:",
   PAYMENT_REQUEST_SENT_AT: "shopstr.escrow.paymentRequestSentAt.",
   MARKETPLACE_PAGE: "marketplace-page-",
+  MARKETPLACE_SORT: "marketplace-sort-",
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
@@ -73,7 +78,7 @@ declare const dynamicStorageKeyBrand: unique symbol;
 export type DynamicStorageKey = string & {
   readonly [dynamicStorageKeyBrand]: true;
 };
-type StorageIdentifier = StorageKey | DynamicStorageKey;
+export type StorageIdentifier = StorageKey | DynamicStorageKey;
 
 export function createStorageKey(
   prefix: StorageKeyPrefix,
@@ -104,6 +109,7 @@ class StorageManager {
   setItem(key: StorageIdentifier, value: string): void {
     if (!this.isBrowser) return;
     localStorage.setItem(key, value);
+    storageEmitter.emit(key);
   }
 
   /**
@@ -112,6 +118,7 @@ class StorageManager {
   removeItem(key: StorageIdentifier): void {
     if (!this.isBrowser) return;
     localStorage.removeItem(key);
+    storageEmitter.emit(key);
   }
 
   /**
@@ -154,6 +161,7 @@ class StorageManager {
     try {
       const serialized = JSON.stringify(value);
       localStorage.setItem(key, serialized);
+      storageEmitter.emit(key);
     } catch (err) {
       console.error(`Failed to serialize data for storage key "${key}":`, err);
     }
@@ -164,7 +172,10 @@ class StorageManager {
    */
   clearKeys(keys: StorageIdentifier[]): void {
     if (!this.isBrowser) return;
-    keys.forEach((key) => localStorage.removeItem(key));
+    keys.forEach((key) => {
+      localStorage.removeItem(key);
+      storageEmitter.emit(key);
+    });
   }
 
   /**
@@ -174,6 +185,7 @@ class StorageManager {
     if (!this.isBrowser) return;
     localStorage.clear();
     sessionStorage.clear();
+    storageEmitter.emitAll();
   }
 
   // Session Storage Helpers (for non-persistent session data)

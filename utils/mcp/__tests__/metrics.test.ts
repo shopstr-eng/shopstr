@@ -98,6 +98,23 @@ describe("MCP metrics helpers", () => {
     expect(metricsModule.checkOnboardRateLimit("127.0.0.1")).toBe(true);
   });
 
+  it("keeps onboarding limits in the shared limiter, which caps and sweeps its keys", async () => {
+    const rateLimit = await import("@/utils/rate-limit");
+    const total = rateLimit.MAX_KEYS_PER_BUCKET + 100;
+    for (let i = 0; i < total; i += 1) {
+      metricsModule.checkOnboardRateLimit(`198.51.${i >> 8}.${i & 255}`);
+    }
+
+    expect(rateLimit.__getRateLimitBucketSize("mcp-onboard")).toBe(
+      rateLimit.MAX_KEYS_PER_BUCKET
+    );
+
+    // Once the window has passed, expired callers are dropped.
+    jest.advanceTimersByTime(ONE_HOUR_MS + 1);
+    metricsModule.checkOnboardRateLimit("203.0.113.7");
+    expect(rateLimit.__getRateLimitBucketSize("mcp-onboard")).toBe(1);
+  });
+
   it("shares state through the compatibility re-export", () => {
     compatModule.recordRequest(250, true, "compat_request");
     metricsModule.recordRequest(750, false, "live_request");

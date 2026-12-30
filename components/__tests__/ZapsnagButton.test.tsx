@@ -15,6 +15,8 @@ import {
 import * as nostrHelpers from "@/utils/nostr/nostr-helper-functions";
 import * as giftWrapHelpers from "@/utils/nostr/gift-wrap";
 import * as zapValidator from "@/utils/nostr/zap-validator";
+import type { ProductData } from "@/utils/parsers/product-parser-functions";
+import { parseZapsnagNote } from "@/utils/parsers/zapsnag-parser";
 import { LightningAddress } from "@getalby/lightning-tools";
 
 jest.mock("@heroui/react", () => ({
@@ -109,9 +111,7 @@ jest.mock("@/utils/nostr/gift-wrap", () => ({
 
 jest.mock("@/utils/nostr/zap-validator", () => ({
   validateZapReceipt: jest.fn(),
-  validateSingleReceipt: jest
-    .fn()
-    .mockReturnValue({ valid: true, amountSats: 100, errors: [] }),
+  validateSingleReceipt: jest.fn(),
 }));
 
 Object.defineProperty(global, "crypto", {
@@ -126,7 +126,6 @@ const mockProduct = {
   price: 100,
   pubkey: "seller-pubkey",
   images: [],
-  description: "desc",
   createdAt: 1630000000,
   summary: "Test Summary",
   publishedAt: "1630000000",
@@ -136,11 +135,28 @@ const mockProduct = {
   totalCost: 100,
 };
 
+const flashSaleNote = {
+  id: mockProduct.id,
+  pubkey: mockProduct.pubkey,
+  created_at: mockProduct.createdAt,
+  kind: 1,
+  tags: [
+    ["t", "zapsnag"],
+    ["t", "shopstr-zapsnag"],
+    ["d", "zapsnag"],
+  ],
+  content: "Test Product\n\nPrice: 100 sats\n\n#zapsnag",
+  sig: "test-signature",
+};
+
 const LNURL_NOSTR_PUBKEY = "lnurl-provider-pubkey";
 const mockSigner = { signEvent: jest.fn() };
 const mockNostrManager = { fetch: jest.fn() };
 
-const renderComponent = (contextOverrides = {}, product = mockProduct) => {
+const renderComponent = (
+  contextOverrides = {},
+  product: ProductData = mockProduct
+) => {
   const defaultContext = {
     nostrContext: { nostr: mockNostrManager },
     signerContext: {
@@ -160,7 +176,7 @@ const renderComponent = (contextOverrides = {}, product = mockProduct) => {
     <NostrContext.Provider value={defaultContext.nostrContext as any}>
       <NWCContext.Provider value={defaultContext.nwcContext as any}>
         <SignerContext.Provider value={defaultContext.signerContext as any}>
-          <ZapsnagButton product={product as any} />
+          <ZapsnagButton product={product} />
         </SignerContext.Provider>
       </NWCContext.Provider>
     </NostrContext.Provider>
@@ -170,6 +186,10 @@ const renderComponent = (contextOverrides = {}, product = mockProduct) => {
 describe("ZapsnagButton Component", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest
+      .mocked(zapValidator.validateSingleReceipt)
+      .mockReset()
+      .mockReturnValue({ valid: true, amountSats: 100, errors: [] });
     clearSellerZapContextCache();
     mockLightningAddressInstances.length = 0;
     mockNostrManager.fetch.mockReset();
@@ -200,10 +220,13 @@ describe("ZapsnagButton Component", () => {
     };
   });
 
-  test("renders the button with correct price", () => {
-    renderComponent();
-    expect(screen.getByText(/Zap to Buy/i)).toBeInTheDocument();
-    expect(screen.getByText(/100 sats/i)).toBeInTheDocument();
+  test("offers checkout without a stock limit when the note has no quantity", () => {
+    renderComponent({}, parseZapsnagNote(flashSaleNote));
+
+    expect(
+      screen.getByRole("button", { name: /Zap to Buy \(100 sats\)/ })
+    ).toBeEnabled();
+    expect(mockNostrManager.fetch).not.toHaveBeenCalled();
   });
 
   test("opens modal when clicked", () => {
@@ -599,6 +622,42 @@ describe("ZapsnagButton Component", () => {
     expect(zapValidator.validateZapReceipt).not.toHaveBeenCalled();
   });
 
+  test.each([
+    { quantity: "1", buttonLabel: /Sold Out/, soldOut: true },
+    { quantity: "3", buttonLabel: /Zap to Buy \(2 left\)/, soldOut: false },
+  ])(
+    "counts only verified receipts against a note's stock of $quantity",
+    async ({ quantity, buttonLabel, soldOut }) => {
+      const product = parseZapsnagNote({
+        ...flashSaleNote,
+        tags: [...flashSaleNote.tags, ["quantity", quantity]],
+      });
+      const invalidReceipt = { id: "invalid-receipt" };
+      jest.mocked(zapValidator.validateSingleReceipt).mockReturnValueOnce({
+        valid: false,
+        amountSats: 0,
+        errors: ["Invalid receipt"],
+      });
+      mockNostrManager.fetch
+        .mockResolvedValueOnce([
+          {
+            created_at: 100,
+            content: JSON.stringify({ lud16: "seller@alby.com" }),
+          },
+        ])
+        .mockResolvedValueOnce([invalidReceipt, { id: "verified-receipt" }]);
+
+      renderComponent({}, product);
+
+      const button = await screen.findByRole("button", { name: buttonLabel });
+      if (soldOut) {
+        expect(button).toBeDisabled();
+      } else {
+        expect(button).toBeEnabled();
+      }
+    }
+  );
+
   test("uses LNURL provider pubkey when validating inventory receipts", async () => {
     const quantityProduct = { ...mockProduct, quantity: 3 };
     const receipt = { id: "receipt-id" };
@@ -747,6 +806,190 @@ describe("ZapsnagButton Component", () => {
 
     expect(window.alert).not.toHaveBeenCalledWith(
       expect.stringContaining("No wallet connected")
+    );
+  });
+
+  test("does not send order DM when Lightning payment fails", async () => {
+    (LightningAddress as unknown as jest.Mock).mockImplementationOnce(() => ({
+      nostrPubkey: LNURL_NOSTR_PUBKEY,
+      fetch: jest.fn().mockResolvedValue(true),
+      zap: jest.fn().mockRejectedValue(new Error("User rejected payment")),
+    }));
+
+    mockNostrManager.fetch.mockResolvedValueOnce([
+      {
+        created_at: 100,
+        content: JSON.stringify({ lud16: "seller@alby.com" }),
+      },
+    ]);
+
+    renderComponent();
+    fireEvent.click(screen.getByText(/Zap to Buy/i));
+
+    fireEvent.change(screen.getByLabelText("Full Name"), {
+      target: { value: "Buyer" },
+    });
+    fireEvent.change(screen.getByLabelText("Street Address"), {
+      target: { value: "Road" },
+    });
+    fireEvent.change(screen.getByLabelText("City"), {
+      target: { value: "Town" },
+    });
+    fireEvent.change(screen.getByLabelText("Postal / Zip Code"), {
+      target: { value: "123" },
+    });
+    fireEvent.change(screen.getByLabelText("Country"), {
+      target: { value: "US" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Confirm & Zap"));
+    });
+
+    expect(giftWrapHelpers.sendGiftWrappedMessageEvent).not.toHaveBeenCalled();
+    expect(zapValidator.validateZapReceipt).not.toHaveBeenCalled();
+    expect(localStorage.setItem).not.toHaveBeenCalled();
+    expect(window.alert).toHaveBeenCalledWith(
+      "Order failed: User rejected payment"
+    );
+  });
+
+  test("shows error and does not send order DM when zap resolves without preimage", async () => {
+    (LightningAddress as unknown as jest.Mock).mockImplementationOnce(() => ({
+      nostrPubkey: LNURL_NOSTR_PUBKEY,
+      fetch: jest.fn().mockResolvedValue(true),
+      zap: jest.fn().mockResolvedValue({}),
+    }));
+
+    mockNostrManager.fetch.mockResolvedValueOnce([
+      {
+        created_at: 100,
+        content: JSON.stringify({ lud16: "seller@alby.com" }),
+      },
+    ]);
+
+    renderComponent();
+    fireEvent.click(screen.getByText(/Zap to Buy/i));
+
+    fireEvent.change(screen.getByLabelText("Full Name"), {
+      target: { value: "Buyer" },
+    });
+    fireEvent.change(screen.getByLabelText("Street Address"), {
+      target: { value: "Road" },
+    });
+    fireEvent.change(screen.getByLabelText("City"), {
+      target: { value: "Town" },
+    });
+    fireEvent.change(screen.getByLabelText("Postal / Zip Code"), {
+      target: { value: "123" },
+    });
+    fireEvent.change(screen.getByLabelText("Country"), {
+      target: { value: "US" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Confirm & Zap"));
+    });
+
+    expect(giftWrapHelpers.sendGiftWrappedMessageEvent).not.toHaveBeenCalled();
+    expect(zapValidator.validateZapReceipt).not.toHaveBeenCalled();
+    expect(window.alert).toHaveBeenCalledWith(
+      "Order failed: Payment was not confirmed (missing preimage). Please try again."
+    );
+  });
+
+  test("aborts before calling ln.zap when constructMessageSeal rejects", async () => {
+    const zapMock = jest.fn().mockResolvedValue({ preimage: "test-preimage" });
+    (LightningAddress as unknown as jest.Mock).mockImplementationOnce(() => ({
+      nostrPubkey: LNURL_NOSTR_PUBKEY,
+      fetch: jest.fn().mockResolvedValue(true),
+      zap: zapMock,
+    }));
+
+    (giftWrapHelpers.constructMessageSeal as jest.Mock).mockRejectedValueOnce(
+      new Error("Signer timed out")
+    );
+
+    mockNostrManager.fetch.mockResolvedValueOnce([
+      {
+        created_at: 100,
+        content: JSON.stringify({ lud16: "seller@alby.com" }),
+      },
+    ]);
+
+    renderComponent();
+    fireEvent.click(screen.getByText(/Zap to Buy/i));
+
+    fireEvent.change(screen.getByLabelText("Full Name"), {
+      target: { value: "Buyer" },
+    });
+    fireEvent.change(screen.getByLabelText("Street Address"), {
+      target: { value: "Road" },
+    });
+    fireEvent.change(screen.getByLabelText("City"), {
+      target: { value: "Town" },
+    });
+    fireEvent.change(screen.getByLabelText("Postal / Zip Code"), {
+      target: { value: "123" },
+    });
+    fireEvent.change(screen.getByLabelText("Country"), {
+      target: { value: "US" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Confirm & Zap"));
+    });
+
+    expect(zapMock).not.toHaveBeenCalled();
+    expect(giftWrapHelpers.sendGiftWrappedMessageEvent).not.toHaveBeenCalled();
+    expect(localStorage.setItem).not.toHaveBeenCalled();
+    expect(window.alert).toHaveBeenCalledWith("Order failed: Signer timed out");
+  });
+
+  test("tells buyer payment went through with order id when sendGiftWrappedMessageEvent rejects", async () => {
+    (
+      giftWrapHelpers.sendGiftWrappedMessageEvent as jest.Mock
+    ).mockRejectedValueOnce(new Error("No relay accepted event"));
+
+    mockNostrManager.fetch.mockResolvedValueOnce([
+      {
+        created_at: 100,
+        content: JSON.stringify({ lud16: "seller@alby.com" }),
+      },
+    ]);
+
+    renderComponent();
+    fireEvent.click(screen.getByText(/Zap to Buy/i));
+
+    fireEvent.change(screen.getByLabelText("Full Name"), {
+      target: { value: "Buyer" },
+    });
+    fireEvent.change(screen.getByLabelText("Street Address"), {
+      target: { value: "Road" },
+    });
+    fireEvent.change(screen.getByLabelText("City"), {
+      target: { value: "Town" },
+    });
+    fireEvent.change(screen.getByLabelText("Postal / Zip Code"), {
+      target: { value: "123" },
+    });
+    fireEvent.change(screen.getByLabelText("Country"), {
+      target: { value: "US" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Confirm & Zap"));
+    });
+
+    expect(localStorage.setItem).toHaveBeenCalledWith(
+      "shopstr_shipping_info",
+      expect.any(String)
+    );
+    expect(window.alert).toHaveBeenCalledWith(
+      expect.stringContaining("Payment went through (Order #1234-order-id)")
+    );
+    expect(window.alert).not.toHaveBeenCalledWith(
+      expect.stringContaining("Order failed:")
     );
   });
 });

@@ -15,6 +15,7 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
 
 /**
  * Mounted once near the root of the app. On first signer/nostr availability,
@@ -45,7 +46,6 @@ export function MintRecoveryBoot(): null {
     }
 
     ranOnceRef.current = true;
-    let cancelled = false;
 
     (async () => {
       try {
@@ -56,32 +56,60 @@ export function MintRecoveryBoot(): null {
             return wallet;
           },
           onProofsClaimed: async (quote: PendingMintQuote, proofs: Proof[]) => {
-            if (cancelled) return;
-            const tokens = storage.getJson<any[]>(STORAGE_KEYS.TOKENS, []);
-            const history = storage.getJson<any[]>(STORAGE_KEYS.HISTORY, []);
-            const proofArray = [...tokens, ...proofs];
-            storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
+            // Once wallet.mintProofsBolt11 has returned bearer proofs, they
+            // must always be persisted even if this effect has already cleaned
+            // up (React StrictMode remount, dependency update, or unmount).
+            const tokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
+            const existingSecrets = new Set(
+              tokens
+                .map((token) => token.secret)
+                .filter(
+                  (secret): secret is string => typeof secret === "string"
+                )
+            );
+            const newProofs = proofs.filter(
+              (proof) =>
+                typeof proof.secret !== "string" ||
+                !existingSecrets.has(proof.secret)
+            );
+            if (newProofs.length === 0) {
+              return;
+            }
+
+            const history = storage.getJson<Transaction[]>(
+              STORAGE_KEYS.HISTORY,
+              []
+            );
+            storage.setJson(STORAGE_KEYS.TOKENS, [...tokens, ...newProofs]);
             storage.setJson(STORAGE_KEYS.HISTORY, [
               {
-                type: 3,
+                type: TRANSACTION_TYPES.MINT,
                 amount: quote.amount,
                 date: Math.floor(Date.now() / 1000),
               },
               ...history,
             ]);
-            await publishProofEvent(
-              nostr,
-              signer,
-              quote.mintUrl,
-              proofs,
-              "in",
-              quote.amount.toString()
-            );
+
+            try {
+              await publishProofEvent(
+                nostr,
+                signer,
+                quote.mintUrl,
+                newProofs,
+                "in",
+                quote.amount.toString()
+              );
+            } catch (publishError) {
+              console.warn(
+                "[mint-recovery] proof event publish failed; tokens are safe in localStorage:",
+                publishError
+              );
+            }
           },
         });
 
         if (result.recovered > 0 || result.abandoned > 0) {
-          console.info(
+          console.warn(
             `[mint-recovery] processed ${result.total} pending quote(s):`,
             result
           );
@@ -90,10 +118,6 @@ export function MintRecoveryBoot(): null {
         console.warn("[mint-recovery] boot pass failed:", err);
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
   }, [signer, nostr, isAuthStateResolved, isLoggedIn]);
 
   return null;

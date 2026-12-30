@@ -1,6 +1,7 @@
 import { ProductData } from "@/utils/parsers/product-parser-functions";
 import {
   getDirectFollowPubkeys,
+  getListingReportAddress,
   getListingReportSignal,
   getProfileReportSignal,
   summarizeReportEvents,
@@ -182,6 +183,44 @@ describe("report moderation helpers", () => {
       reportCount: 1,
       reportTypes: ["other"],
     });
+  });
+
+  it("keeps a listing's reports after the seller edits it", () => {
+    const listing = { ...product, d: "coffee" };
+    const summaries = summarizeReportEvents({
+      reportEvents: ["direct-1", "direct-2", "direct-3"].map((pubkey, index) =>
+        makeReport({
+          id: `report-${index}`,
+          pubkey,
+          tags: [
+            ["e", listing.id, "illegal"],
+            ["a", getListingReportAddress(listing)!],
+            ["p", listing.pubkey],
+          ],
+        })
+      ),
+      directFollowPubkeys: ["direct-1", "direct-2", "direct-3"],
+      userPubkey: "viewer",
+    });
+    const edited = { ...listing, id: "listing-1-edited" };
+
+    expect(getListingReportSignal(edited, summaries)).toMatchObject({
+      level: "trusted_blur",
+      reportCount: 3,
+      reportTypes: ["illegal"],
+    });
+    for (const other of [
+      { ...edited, d: "tea" },
+      { ...edited, pubkey: "seller-2" },
+    ]) {
+      expect(getListingReportSignal(other, summaries).level).toBe("none");
+    }
+  });
+
+  it("gives flash sale notes no address, since they share a d value", () => {
+    expect(
+      getListingReportAddress({ pubkey: "seller-1", d: "zapsnag" })
+    ).toBeUndefined();
   });
 
   it("summarizes trusted profile reports", () => {

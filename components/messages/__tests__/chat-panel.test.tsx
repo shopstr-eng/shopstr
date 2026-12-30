@@ -9,6 +9,7 @@ import {
   NostrContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { ReviewsContext } from "@/utils/context/context";
+import type { NostrMessageEvent } from "@/utils/types/types";
 import * as nostrHelpers from "@/utils/nostr/nostr-helper-functions";
 import * as giftWrapHelpers from "@/utils/nostr/gift-wrap";
 import * as nostrTools from "nostr-tools";
@@ -18,12 +19,6 @@ jest.mock("@heroicons/react/24/outline", () => ({
   ...jest.requireActual("@heroicons/react/24/outline"),
   ArrowUturnLeftIcon: (props: any) => (
     <svg data-testid="ArrowUturnLeftIcon" {...props} />
-  ),
-  HandThumbUpIcon: (props: any) => (
-    <svg data-testid="HandThumbUpIcon" {...props} />
-  ),
-  HandThumbDownIcon: (props: any) => (
-    <svg data-testid="HandThumbDownIcon" {...props} />
   ),
 }));
 
@@ -45,7 +40,9 @@ jest.mock("@/utils/nostr/key-utilities", () => ({
 }));
 
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
-  publishReviewEvent: jest.fn().mockResolvedValue(undefined),
+  publishReviewEvent: jest
+    .fn()
+    .mockResolvedValue({ id: "signed-review-id", created_at: 1700000000 }),
 }));
 
 jest.mock("@/utils/nostr/gift-wrap", () => ({
@@ -190,6 +187,11 @@ describe("ChatPanel Component", () => {
       MockedChatMessage.mockImplementation((props: any) => {
         React.useEffect(() => {
           props.setBuyerPubkey("mock-buyer-pubkey");
+          const tags: string[][] = props.messageEvent.tags;
+          props.setOrderId(tags.find(([tag]) => tag === "order")?.[1] ?? "");
+          props.setProductAddress(
+            tags.find(([tag]) => tag === "item")?.[1] ?? ""
+          );
         }, []);
         return (
           <div data-testid={`chat-message-${props.messageEvent.id}`}>
@@ -197,6 +199,97 @@ describe("ChatPanel Component", () => {
           </div>
         );
       });
+    });
+
+    it("sends the selected order's checkout quantity in shipping and completion messages", async () => {
+      const productAddress = "30402:merchant:listing";
+      function makeOrderMessage(
+        id: string,
+        subject: string,
+        orderId: string,
+        quantity: string
+      ): NostrMessageEvent {
+        return {
+          id,
+          pubkey: "test-pubkey-1",
+          kind: 14,
+          content: "Order update",
+          created_at: 1,
+          sig: "sig",
+          read: true,
+          tags: [
+            ["subject", subject],
+            ["order", orderId],
+            ["item", productAddress, quantity],
+          ],
+        };
+      }
+      const legacyShipment = makeOrderMessage(
+        "3",
+        "shipping-info",
+        "order-1",
+        "1"
+      );
+      legacyShipment.tags.push(["carrier", "UPS"], ["tracking", "12345XYZ"]);
+      await renderComponent({
+        isPayment: true,
+        chatsMap: new Map([
+          [
+            "test-pubkey-1",
+            {
+              decryptedChat: [
+                makeOrderMessage("1", "order-payment", "order-1", "3"),
+                makeOrderMessage("2", "order-payment", "order-2", "8"),
+                legacyShipment,
+              ],
+              unreadCount: 0,
+            },
+          ],
+        ]),
+      });
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /Send Shipping Info/i })
+      );
+      await userEvent.type(
+        screen.getByLabelText(/Expected Delivery Time/i),
+        "5"
+      );
+      await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
+      await userEvent.type(
+        screen.getByLabelText(/Tracking Number/i),
+        "12345XYZ"
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: /Confirm Shipping/i })
+      );
+      await waitFor(() =>
+        expect(
+          giftWrapHelpers.sendGiftWrappedMessageEvent
+        ).toHaveBeenCalledTimes(1)
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: /Mark as Completed/i })
+      );
+      await waitFor(() =>
+        expect(
+          giftWrapHelpers.sendGiftWrappedMessageEvent
+        ).toHaveBeenCalledTimes(2)
+      );
+
+      for (const subject of ["shipping-info", "order-completed"]) {
+        expect(giftWrapHelpers.constructGiftWrappedEvent).toHaveBeenCalledWith(
+          expect.anything(),
+          "mock-buyer-pubkey",
+          expect.any(String),
+          subject,
+          expect.objectContaining({
+            productAddress,
+            orderId: "order-1",
+            quantity: 3,
+          })
+        );
+      }
     });
 
     it("should block completion when shipping info is incomplete", async () => {
@@ -333,6 +426,117 @@ describe("ChatPanel Component", () => {
       });
     });
 
+    const submitShippingForm = async (deliveryTime = "5") => {
+      await userEvent.click(
+        await screen.findByRole("button", { name: /Send Shipping Info/i })
+      );
+      await userEvent.type(
+        await screen.findByLabelText(/Expected Delivery Time/i),
+        deliveryTime
+      );
+      await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
+      await userEvent.type(
+        screen.getByLabelText(/Tracking Number/i),
+        "12345XYZ"
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: /Confirm Shipping/i })
+      );
+    };
+
+    it("sends the buyer a shipped order update and then closes the form", async () => {
+      await renderComponent({ isPayment: true });
+      await submitShippingForm();
+
+      await waitFor(() => {
+        expect(giftWrapHelpers.sendGiftWrappedMessageEvent).toHaveBeenCalled();
+      });
+      expect(giftWrapHelpers.constructGiftWrappedEvent).toHaveBeenCalledWith(
+        "decoded-pubkey",
+        "mock-buyer-pubkey",
+        expect.stringContaining("UPS tracking number is: 12345XYZ"),
+        "shipping-info",
+        expect.objectContaining({
+          type: 4,
+          status: "shipped",
+          isOrder: true,
+          carrier: "UPS",
+          tracking: "12345XYZ",
+        })
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: /Confirm Shipping/i })
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    it.each(["-2", "1e9"])(
+      "refuses delivery time %s and sends nothing to the buyer",
+      async (value) => {
+        await renderComponent({ isPayment: true });
+        await submitShippingForm(value);
+
+        expect(
+          await screen.findByText(
+            "Enter a delivery estimate that gives a valid arrival date."
+          )
+        ).toBeInTheDocument();
+        expect(
+          giftWrapHelpers.constructGiftWrappedEvent
+        ).not.toHaveBeenCalled();
+        expect(
+          giftWrapHelpers.sendGiftWrappedMessageEvent
+        ).not.toHaveBeenCalled();
+        expect(
+          screen.getByRole("button", { name: /Confirm Shipping/i })
+        ).toBeInTheDocument();
+      }
+    );
+
+    it("keeps a fractional delivery time in the ETA instead of truncating it", async () => {
+      const now = Date.UTC(2026, 11, 12, 12, 0, 0);
+      const nowSpy = jest.spyOn(Date, "now").mockReturnValue(now);
+      try {
+        await renderComponent({ isPayment: true });
+        await submitShippingForm("1.5");
+
+        await waitFor(() => {
+          expect(
+            giftWrapHelpers.constructGiftWrappedEvent
+          ).toHaveBeenCalledWith(
+            "decoded-pubkey",
+            "mock-buyer-pubkey",
+            expect.stringContaining("expected to arrive on"),
+            "shipping-info",
+            expect.objectContaining({ eta: now / 1000 + 36 * 60 * 60 })
+          );
+        });
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it("keeps the shipping form open when sending the update fails", async () => {
+      const consoleErrorSpy = jest
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      (
+        giftWrapHelpers.sendGiftWrappedMessageEvent as jest.Mock
+      ).mockRejectedValueOnce(new Error("Nostr error"));
+
+      await renderComponent({ isPayment: true });
+      await submitShippingForm();
+
+      await waitFor(() => {
+        expect(consoleErrorSpy).toHaveBeenCalled();
+      });
+      expect(
+        screen.getByRole("button", { name: /Confirm Shipping/i })
+      ).toBeInTheDocument();
+      consoleErrorSpy.mockRestore();
+    });
+
     it("should gracefully handle errors on shipping form submission", async () => {
       const consoleErrorSpy = jest
         .spyOn(console, "error")
@@ -434,7 +638,7 @@ describe("ChatPanel Component", () => {
       MockedChatMessage.mockImplementation((props: any) => {
         React.useEffect(() => {
           props.setBuyerPubkey("mock-buyer-pubkey");
-          props.setProductAddress("30023:kind:merchant-pubkey:dTag");
+          props.setProductAddress("30402:merchant-pubkey:dTag");
           props.setCanReview(true);
         }, []);
         return (
@@ -445,39 +649,66 @@ describe("ChatPanel Component", () => {
       });
     });
 
-    it("should submit a review with all options checked", async () => {
-      await renderComponent({ isPayment: true });
+    it("should submit a review with the rated traits only", async () => {
+      const updateProductReviewsData = jest.fn();
+      await renderComponent({ isPayment: true }, { updateProductReviewsData });
       await userEvent.click(
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      const commentTextarea =
-        await screen.findByPlaceholderText(/write your review/i);
-      await userEvent.click(screen.getByTestId("HandThumbUpIcon"));
-      await userEvent.click(screen.getByLabelText(/Good Value/i));
-      await userEvent.click(screen.getByLabelText(/Good Quality/i));
-      await userEvent.click(screen.getByLabelText(/Quick Delivery/i));
-      await userEvent.click(screen.getByLabelText(/Good Communication/i));
+      const commentTextarea = await screen.findByPlaceholderText(
+        /What should other buyers know/i
+      );
+      await userEvent.click(screen.getByRole("button", { name: "Good" }));
+      await userEvent.click(
+        screen.getByRole("button", { name: "Quality: good" })
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "As described: good" })
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Delivery: not good" })
+      );
 
       await userEvent.type(commentTextarea, "Excellent experience!");
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
+      const tags = [
+        ["d", "a:30402:merchant-pubkey:dTag"],
+        ["rating", "1", "thumb"],
+        ["rating", "1", "quality"],
+        ["rating", "1", "accuracy"],
+        ["rating", "0", "delivery"],
+      ];
       await waitFor(() => {
         expect(nostrHelpers.publishReviewEvent).toHaveBeenCalledWith(
           expect.anything(),
           expect.anything(),
           "Excellent experience!",
-          expect.arrayContaining([
-            ["rating", "1", "thumb"],
-            ["rating", "1", "value"],
-            ["rating", "1", "quality"],
-            ["rating", "1", "delivery"],
-            ["rating", "1", "communication"],
-          ])
+          tags
         );
       });
+      // The review is stored under the product's real seller and d tag, with
+      // its comment.
+      await waitFor(() =>
+        expect(updateProductReviewsData).toHaveBeenCalledWith(
+          "merchant-pubkey",
+          "dTag",
+          new Map([
+            [
+              "user-pubkey",
+              [
+                ["comment", "Excellent experience!"],
+                ["created_at", "1700000000"],
+                ["event_id", "signed-review-id"],
+                ...tags,
+              ],
+            ],
+          ])
+        )
+      );
     });
 
     it("should submit a review with a thumbs-down vote", async () => {
@@ -486,13 +717,13 @@ describe("ChatPanel Component", () => {
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      await userEvent.click(screen.getByTestId("HandThumbDownIcon"));
+      await userEvent.click(screen.getByRole("button", { name: "Not good" }));
       await userEvent.type(
-        screen.getByPlaceholderText(/write your review/i),
+        screen.getByPlaceholderText(/What should other buyers know/i),
         "Bad experience."
       );
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
       await waitFor(() => {
@@ -516,14 +747,14 @@ describe("ChatPanel Component", () => {
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      await screen.findByPlaceholderText(/write your review/i);
-      await userEvent.click(screen.getByTestId("HandThumbUpIcon"));
+      await screen.findByPlaceholderText(/What should other buyers know/i);
+      await userEvent.click(screen.getByRole("button", { name: "Good" }));
       await userEvent.type(
-        screen.getByPlaceholderText(/write your review/i),
+        screen.getByPlaceholderText(/What should other buyers know/i),
         "First time review"
       );
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
       await waitFor(() => {
@@ -549,13 +780,13 @@ describe("ChatPanel Component", () => {
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      await userEvent.click(screen.getByTestId("HandThumbUpIcon"));
+      await userEvent.click(screen.getByRole("button", { name: "Good" }));
       await userEvent.type(
-        screen.getByPlaceholderText(/write your review/i),
+        screen.getByPlaceholderText(/What should other buyers know/i),
         "Another great review"
       );
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
       await waitFor(() => {
@@ -582,14 +813,14 @@ describe("ChatPanel Component", () => {
         await screen.findByRole("button", { name: /Leave a Review/i })
       );
 
-      await screen.findByPlaceholderText(/write your review/i);
-      await userEvent.click(screen.getByTestId("HandThumbUpIcon"));
+      await screen.findByPlaceholderText(/What should other buyers know/i);
+      await userEvent.click(screen.getByRole("button", { name: "Good" }));
       await userEvent.type(
-        screen.getByPlaceholderText(/write your review/i),
+        screen.getByPlaceholderText(/What should other buyers know/i),
         "This will fail"
       );
       await userEvent.click(
-        screen.getByRole("button", { name: /Leave Review/i })
+        screen.getByRole("button", { name: /Post review/i })
       );
 
       await waitFor(() => {

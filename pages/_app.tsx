@@ -52,7 +52,10 @@ import {
   fetchReports,
   getUniqueProofs,
 } from "@/utils/nostr/fetch-service";
+import { addLatestCommunity } from "@/utils/nostr/community";
 import { fetchAllPostsAbortable } from "@/utils/nostr/fetch-all-posts-abortable";
+import { dedupeProductEvents } from "@/utils/nostr/product-events";
+import type { ProfileCacheRead } from "@/utils/nostr/profile-cache";
 import {
   NostrEvent,
   Community,
@@ -73,6 +76,7 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { retryFailedRelayPublishes } from "@/utils/nostr/retry-service";
+import { mergeProductReviewsData } from "@/utils/parsers/product-reviews";
 import { MintRecoveryBoot } from "@/components/utility-components/mint-recovery-boot";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import {
@@ -117,7 +121,10 @@ function Shopstr({ props }: { props: AppProps }) {
       addNewlyCreatedProductEvent: (productEvent: NostrEvent) => {
         setProductContext((productContext) => {
           return {
-            productEvents: [...productContext.productEvents, productEvent],
+            productEvents: dedupeProductEvents([
+              ...productContext.productEvents,
+              productEvent,
+            ]),
             isLoading: false,
             addNewlyCreatedProductEvent:
               productContext.addNewlyCreatedProductEvent,
@@ -189,15 +196,13 @@ function Shopstr({ props }: { props: AppProps }) {
         productReviewsData: Map<string, string[][]>
       ) => {
         setReviewsContext((reviewsContext) => {
-          const productReviewsDataMap = new Map(
-            reviewsContext.productReviewsData
-          );
-          const productScoreMap = new Map(
-            reviewsContext.productReviewsData.get(merchantPubkey)
-          );
-          productReviewsDataMap.set(
+          // Merged into the product's existing reviews, so posting one review
+          // does not hide the others until a reload.
+          const productReviewsDataMap = mergeProductReviewsData(
+            reviewsContext.productReviewsData,
             merchantPubkey,
-            productScoreMap.set(productDTag, productReviewsData)
+            productDTag,
+            productReviewsData
           );
           return {
             merchantReviewsData: reviewsContext.merchantReviewsData,
@@ -457,7 +462,17 @@ function Shopstr({ props }: { props: AppProps }) {
       addCommunity: (community: Community) => {
         setCommunityContext((prev) => {
           const newCommunities = new Map(prev.communities);
-          newCommunities.set(community.id, community);
+          addLatestCommunity(newCommunities, community);
+          return {
+            ...prev,
+            communities: newCommunities,
+          };
+        });
+      },
+      removeCommunity: (communityId: string) => {
+        setCommunityContext((prev) => {
+          const newCommunities = new Map(prev.communities);
+          newCommunities.delete(communityId);
           return {
             ...prev,
             communities: newCommunities,
@@ -531,7 +546,9 @@ function Shopstr({ props }: { props: AppProps }) {
   ) => {
     setProductContext((productContext) => {
       return {
-        productEvents: productEvents ?? productContext.productEvents,
+        productEvents: productEvents
+          ? dedupeProductEvents(productEvents)
+          : productContext.productEvents,
         isLoading: isLoading,
         addNewlyCreatedProductEvent: productContext.addNewlyCreatedProductEvent,
         removeDeletedProductEvent: productContext.removeDeletedProductEvent,
@@ -582,13 +599,14 @@ function Shopstr({ props }: { props: AppProps }) {
   };
 
   const editProfileContext = (
-    profileData: Map<string, any>,
+    profileData: Map<string, ProfileData | null>,
     isLoading: boolean
   ) => {
     setProfileContext((profileContext) => {
       const mergedProfileData = new Map(profileContext.profileData);
 
       profileData.forEach((incomingProfile, pubkey) => {
+        if (!incomingProfile) return;
         const existingProfile = mergedProfileData.get(pubkey);
         if (existingProfile && Array.isArray(incomingProfile?.badges)) {
           mergedProfileData.set(pubkey, {
@@ -834,14 +852,25 @@ function Shopstr({ props }: { props: AppProps }) {
 
         if (!isCurrentRun()) return;
 
-        if (relayResult && relayResult.relayList.length !== 0) {
-          storage.setJson(STORAGE_KEYS.RELAYS, relayResult.relayList);
+        if (
+          relayResult &&
+          (relayResult.relayList.length !== 0 ||
+            relayResult.readRelayList.length !== 0 ||
+            relayResult.writeRelayList.length !== 0)
+        ) {
+          // A list can hold only read and write relays. Keep the defaults for
+          // general use then.
+          const generalRelays =
+            relayResult.relayList.length !== 0
+              ? relayResult.relayList
+              : getDefaultRelays();
+          storage.setJson(STORAGE_KEYS.RELAYS, generalRelays);
           storage.setJson(STORAGE_KEYS.READ_RELAYS, relayResult.readRelayList);
           storage.setJson(
             STORAGE_KEYS.WRITE_RELAYS,
             relayResult.writeRelayList
           );
-          allRelays = [...relayResult.relayList, ...relayResult.readRelayList];
+          allRelays = [...generalRelays, ...relayResult.readRelayList];
         }
 
         const initialUserProfileFetch =
@@ -961,6 +990,12 @@ function Shopstr({ props }: { props: AppProps }) {
         }
 
         const pubkeysToFetchProfilesFor = Array.from(pubkeySet);
+        const profileCacheRead: ProfileCacheRead = isLoggedIn
+          ? { mode: "unfiltered" }
+          : {
+              mode: "public-listing-authors",
+              pubkeys: Array.from(profileSetFromProducts),
+            };
 
         await initialUserProfileFetch;
 
@@ -974,7 +1009,8 @@ function Shopstr({ props }: { props: AppProps }) {
                 allRelays,
                 pubkeysToFetchProfilesFor,
                 guardedEditProfileContext,
-                profileContext.profileData
+                profileContext.profileData,
+                profileCacheRead
               ),
             () =>
               guardedEditProfileContext(
@@ -989,7 +1025,8 @@ function Shopstr({ props }: { props: AppProps }) {
                 nostr!,
                 allRelays,
                 pubkeysToFetchProfilesFor,
-                guardedEditShopContext
+                guardedEditShopContext,
+                profileCacheRead
               ),
             () => guardedEditShopContext(new Map(), false)
           ),
@@ -1055,7 +1092,9 @@ function Shopstr({ props }: { props: AppProps }) {
           const mergedProofs = getUniqueProofs([
             ...(currentTokens as Proof[]),
             ...walletResult.cashuProofs,
-          ]);
+          ]).filter(
+            (proof) => !walletResult.spentProofSecrets?.has(proof.secret)
+          );
 
           storage.setJson(STORAGE_KEYS.MINTS, walletResult.cashuMints);
           storage.setJson(STORAGE_KEYS.TOKENS, mergedProofs);
@@ -1215,6 +1254,12 @@ function Shopstr({ props }: { props: AppProps }) {
                               } as ChatsContextInterface
                             }
                           >
+                            <a
+                              href="#main-content"
+                              className="focus:bg-light-fg focus:text-light-text focus:ring-shopstr-purple dark:focus:bg-dark-fg dark:focus:text-dark-text dark:focus:ring-shopstr-yellow sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-md focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:shadow-lg focus:ring-2 focus:outline-none"
+                            >
+                              Skip to main content
+                            </a>
                             {![
                               "/",
                               "/about",
@@ -1229,7 +1274,11 @@ function Shopstr({ props }: { props: AppProps }) {
                               />
                             )}
                             <div className="flex">
-                              <main className="flex-1">
+                              <main
+                                id="main-content"
+                                tabIndex={-1}
+                                className="flex-1 focus:outline-none"
+                              >
                                 <Component
                                   {...pageProps}
                                   focusedPubkey={focusedPubkey}

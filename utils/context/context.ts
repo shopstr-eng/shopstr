@@ -7,11 +7,12 @@ import {
   Community,
   CommunityPost,
 } from "../types/types";
+import { ProductData } from "../parsers/product-parser-functions";
 import { Proof } from "@cashu/cashu-ts";
 import type { FollowMutationResult } from "@/utils/nostr/nostr-helper-functions";
 
 export interface ProfileContextInterface {
-  profileData: Map<string, any>;
+  profileData: Map<string, ProfileData>;
   isLoading: boolean;
   updateProfileData: (profileData: ProfileData) => void;
 }
@@ -91,15 +92,15 @@ export const ReportsContext = createContext({
 export interface CartContextInterface {
   cartAddresses: string[][];
   isLoading: boolean;
-  addProductToCart: (productData: any) => void;
-  removeProductFromCart: (productData: any) => void;
+  addProductToCart: (productData: ProductData) => void;
+  removeProductFromCart: (productData: ProductData) => void;
 }
 
 export const CartContext = createContext({
   cartAddresses: [],
   isLoading: true,
-  addProductToCart: (_productData: any) => {},
-  removeProductFromCart: (_productData: any) => {},
+  addProductToCart: (_productData: ProductData) => {},
+  removeProductFromCart: (_productData: ProductData) => {},
 } as CartContextInterface);
 
 export type ChatsMap = Map<string, NostrMessageEvent[]>;
@@ -193,6 +194,7 @@ export interface CommunityContextInterface {
   posts: Map<string, CommunityPost[]>; // key is community address (a-tag)
   isLoading: boolean;
   addCommunity: (community: Community) => void;
+  removeCommunity: (communityId: string) => void;
 }
 
 export const CommunityContext = createContext({
@@ -200,4 +202,5 @@ export const CommunityContext = createContext({
   posts: new Map(),
   isLoading: true,
   addCommunity: (_community: Community) => {},
+  removeCommunity: (_communityId: string) => {},
 } as CommunityContextInterface);

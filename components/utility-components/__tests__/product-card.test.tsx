@@ -108,6 +108,17 @@ describe("ProductCard", () => {
     mockRouter.push.mockClear();
   });
 
+  it("labels a hidden listing in the seller's listings view", () => {
+    renderWithContext(
+      <ProductCard
+        productData={{ ...mockProductData, visibility: "hidden" }}
+        showListingVisibility
+      />,
+      mockProductData.pubkey
+    );
+    expect(screen.getByText("Hidden")).toBeInTheDocument();
+  });
+
   it("returns null if no productData is provided", () => {
     // @ts-expect-error: Intentionally passing null to test component's null-handling
     const { container } = render(<ProductCard productData={null} />);

@@ -398,6 +398,7 @@ export default async function handler(
       recipientPubkey: winnerNostrPubkey,
       payload,
       waitForRelayPublish: false,
+      retryOwnerPubkey: winnerNostrPubkey,
     });
 
     await signAndPublishEvent(

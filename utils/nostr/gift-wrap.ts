@@ -17,6 +17,7 @@ import {
 import { newPromiseWithTimeout } from "@/utils/timeout";
 import { getLocalStorageData } from "./nostr-helper-functions";
 import { withBlastr } from "./relay-config";
+import { countAcceptingRelays } from "./relay-results";
 
 export type GiftWrapSigner = {
   encrypt(pubkey: string, content: string): string | Promise<string>;
@@ -387,7 +388,11 @@ export async function sendGiftWrappedMessageEvent(
         },
         { timeout: 21000 }
       );
-      return results.filter((result) => result.status === "fulfilled").length;
+      const acceptingRelays = countAcceptingRelays(results);
+      if (acceptingRelays === 0) {
+        throw new Error("No relay accepted the message.");
+      }
+      return acceptingRelays;
     } catch (error) {
       console.warn(
         "Relay publish timed out or failed for gift-wrapped message, but event is saved to database:",
@@ -411,16 +416,9 @@ export async function sendGiftWrappedMessageEvent(
 
   const deliveredRelays = await publishWithRetryTracking();
   if (options.requireRelayDelivery && deliveredRelays === 0) {
-    // The publish itself did not throw, but no relay accepted the event —
-    // track it for background retry, then fail loudly so the caller can
-    // keep its own retry path (e.g. the pending payout record) alive.
-    const { trackFailedRelayPublish } = await import("@/utils/db/db-client");
-    await trackFailedRelayPublish(
-      giftWrappedMessageEvent.id,
-      giftWrappedMessageEvent,
-      allWriteRelays,
-      signer
-    ).catch(console.error);
+    // The event is already queued for background retry. Fail loudly so the
+    // caller can keep its own retry path (e.g. the pending payout record)
+    // alive.
     throw new Error("No relay accepted the message.");
   }
 }

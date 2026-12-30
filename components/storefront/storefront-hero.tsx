@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { StorefrontColorScheme } from "@/utils/types/types";
 import { sanitizeUrl } from "@braintree/sanitize-url";
 import { getNavTextColor } from "@/utils/storefront-colors";
@@ -23,18 +24,40 @@ export default function StorefrontHero({
 }: StorefrontHeroProps) {
   // Text sits on the secondary-colored hero background — use luminance-based contrast.
   const heroTextColor = getNavTextColor(colors.secondary);
+  const [bannerError, setBannerError] = useState(false);
+  const [pictureError, setPictureError] = useState(false);
+
+  useEffect(() => {
+    setBannerError(false);
+  }, [bannerUrl]);
+
+  useEffect(() => {
+    setPictureError(false);
+  }, [pictureUrl]);
+
+  const safeBannerUrl = bannerUrl ? sanitizeUrl(bannerUrl) : "";
+  const showBanner = Boolean(
+    safeBannerUrl && safeBannerUrl !== "about:blank" && !bannerError
+  );
+
+  const safePictureUrl = pictureUrl ? sanitizeUrl(pictureUrl) : "";
+  const canShowPicture = Boolean(
+    safePictureUrl && safePictureUrl !== "about:blank" && !pictureError
+  );
+  const shopInitial = (Array.from(shopName.trim())[0] ?? "").toUpperCase();
 
   return (
     <div
       className="relative overflow-hidden"
       style={{ backgroundColor: colors.secondary }}
     >
-      {bannerUrl && (
+      {showBanner && (
         <div className="absolute inset-0">
           <img
-            src={sanitizeUrl(bannerUrl)}
+            src={safeBannerUrl}
             alt=""
             className="h-full w-full object-cover opacity-30"
+            onError={() => setBannerError(true)}
           />
           <div
             className="absolute inset-0"
@@ -46,13 +69,30 @@ export default function StorefrontHero({
       )}
 
       <div className="relative mx-auto flex max-w-6xl flex-col items-center px-6 pt-28 pb-12 text-center md:pt-32 md:pb-16">
-        {pictureUrl && (
+        {canShowPicture ? (
           <img
-            src={sanitizeUrl(pictureUrl)}
+            src={safePictureUrl}
             alt={shopName}
             className="mb-6 h-24 w-24 rounded-full border-4 object-cover shadow-lg md:h-32 md:w-32"
             style={{ borderColor: colors.primary }}
+            onError={() => setPictureError(true)}
           />
+        ) : (
+          pictureUrl &&
+          shopInitial && (
+            <div
+              role="img"
+              aria-label={shopName}
+              className="mb-6 flex h-24 w-24 items-center justify-center rounded-full border-4 text-3xl font-bold shadow-lg md:h-32 md:w-32 md:text-4xl"
+              style={{
+                borderColor: colors.primary,
+                backgroundColor: colors.primary + "22",
+                color: heroTextColor,
+              }}
+            >
+              {shopInitial}
+            </div>
+          )
         )}
 
         <h1

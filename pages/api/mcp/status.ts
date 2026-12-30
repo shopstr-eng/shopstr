@@ -1,9 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { getMetrics } from "@/utils/mcp/metrics";
 import {
-  fetchAllProductsFromDb,
-  fetchAllProfilesFromDb,
-  fetchCachedEvents,
+  fetchMcpStatusCountsFromDb,
+  fetchProductStatsFromDb,
 } from "@/utils/db/db-service";
 import { applyRateLimit } from "@/utils/rate-limit";
 
@@ -22,26 +21,12 @@ export default async function handler(
   try {
     const metrics = getMetrics();
 
-    const [products, profiles, reviews] = await Promise.all([
-      fetchAllProductsFromDb(),
-      fetchAllProfilesFromDb(),
-      fetchCachedEvents(31555),
+    const [products, counts] = await Promise.all([
+      fetchProductStatsFromDb(),
+      fetchMcpStatusCountsFromDb(),
     ]);
-
-    const shopProfiles = profiles.filter((p) => p.kind === 30019);
-
-    const latestProduct = products.reduce(
-      (max, p) => (Number(p.created_at) > max ? Number(p.created_at) : max),
-      0
-    );
-    const latestProfile = profiles.reduce(
-      (max, p) => (Number(p.created_at) > max ? Number(p.created_at) : max),
-      0
-    );
-    const latestReview = reviews.reduce(
-      (max, r) => (Number(r.created_at) > max ? Number(r.created_at) : max),
-      0
-    );
+    const latestProfile = counts.latestProfileCreatedAt;
+    const latestReview = counts.latestReviewCreatedAt;
 
     const responseTimeMs = Date.now() - startTime;
 
@@ -52,19 +37,19 @@ export default async function handler(
       ...metrics,
       data: {
         products: {
-          count: products.length,
-          lastUpdated: latestProduct
-            ? new Date(latestProduct * 1000).toISOString()
+          count: products.count,
+          lastUpdated: products.latestCreatedAt
+            ? new Date(products.latestCreatedAt * 1000).toISOString()
             : null,
         },
         companies: {
-          count: shopProfiles.length,
+          count: counts.shopProfiles,
           lastUpdated: latestProfile
             ? new Date(latestProfile * 1000).toISOString()
             : null,
         },
         reviews: {
-          count: reviews.length,
+          count: counts.reviews,
           lastUpdated: latestReview
             ? new Date(latestReview * 1000).toISOString()
             : null,

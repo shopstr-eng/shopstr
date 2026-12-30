@@ -10,7 +10,10 @@ import {
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { NostrEvent } from "@/utils/types/types";
 import { cacheEventStrict } from "@/utils/db/db-service";
-import { McpRelayManager } from "@/utils/mcp/nostr-signing";
+import {
+  McpRelayManager,
+  queueFailedRelayPublish,
+} from "@/utils/mcp/nostr-signing";
 
 function toPrivkeyBytes(nsecOrHex: string): Uint8Array {
   if (nsecOrHex.startsWith("nsec")) {
@@ -38,16 +41,27 @@ function randomPastTimestamp(): number {
 export async function sendServerGiftWrappedDm(params: {
   senderPrivkeyHexOrNsec: string;
   recipientPubkey: string;
-  payload: unknown;
+  payload?: unknown;
+  // Plain-text body and extra rumor tags, for messages the web app parses by
+  // subject and tags (such as order payments). Without `content` the payload
+  // is sent as JSON.
+  content?: string;
+  tags?: string[][];
   relayManager?: McpRelayManager;
   waitForRelayPublish?: boolean;
+  // Whose retry queue gets the DM when no relay accepts it. The wrap is signed
+  // by a one-off key, so this is the web app user who should republish it.
+  retryOwnerPubkey?: string;
 }): Promise<void> {
   const {
     senderPrivkeyHexOrNsec,
     recipientPubkey,
     payload,
+    content,
+    tags = [],
     relayManager,
     waitForRelayPublish = true,
+    retryOwnerPubkey,
   } = params;
 
   const senderPrivkeyBytes = toPrivkeyBytes(senderPrivkeyHexOrNsec);
@@ -58,8 +72,8 @@ export async function sendServerGiftWrappedDm(params: {
     pubkey: senderPubkey,
     created_at: randomPastTimestamp(),
     kind: 14,
-    tags: [["p", recipientPubkey]],
-    content: JSON.stringify(payload),
+    tags: [["p", recipientPubkey], ...tags],
+    content: content ?? JSON.stringify(payload),
   };
   const rumor = {
     ...rumorBare,
@@ -106,26 +120,32 @@ export async function sendServerGiftWrappedDm(params: {
   const publish = async () => {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
+      const accepted = await Promise.race([
         manager.publish(giftWrap),
-        new Promise<void>((_, reject) => {
+        new Promise<never>((_, reject) => {
           timeoutId = setTimeout(
             () => reject(new Error("Relay publish timeout")),
             21000
           );
         }),
       ]);
+      if (accepted === 0) {
+        throw new Error("No relay accepted the event");
+      }
     } catch (error) {
-      // The event is already durably cached via cacheEvent above; a relay
-      // fanout failure here is a soft degradation, not data loss. (Unlike
-      // McpNostrSigner's signAndPublishEvent, we don't call
-      // trackFailedRelayPublish: it does fetch("/api/db/track-failed-publish")
-      // with a relative URL, which is browser-only and would just fail again
-      // in this server context.)
+      // The event is already durably cached above, so a relay fanout failure
+      // is a soft degradation, not data loss.
       console.warn(
-        "Arbiter DM relay publish timed out or failed, but event is saved to database:",
+        "Gift-wrapped DM relay publish timed out or failed, but event is saved to database:",
         error
       );
+      if (retryOwnerPubkey) {
+        await queueFailedRelayPublish(
+          giftWrap,
+          retryOwnerPubkey,
+          manager.getRelayUrls()
+        );
+      }
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
       if (!relayManager) {

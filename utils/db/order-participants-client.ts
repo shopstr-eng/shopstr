@@ -1,7 +1,10 @@
 import { createNip98AuthorizationHeader } from "@/utils/nostr/nip98-auth";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
-import { MAX_ORDER_IDS_PER_REQUEST } from "@/utils/orders/order-id-list";
+import {
+  isLookupOrderId,
+  MAX_ORDER_IDS_PER_REQUEST,
+} from "@/utils/orders/order-id-list";
 
 export type TrustedOrderParticipants = {
   buyerPubkey: string;
@@ -85,10 +88,12 @@ export async function fetchOrderParticipants(
 ): Promise<Record<string, TrustedOrderParticipants>> {
   const participants: Record<string, TrustedOrderParticipants> = {};
   const url = `${window.location.origin}/api/db/get-order-participants`;
+  // Ids come from order tags on received messages.
+  const lookupIds = orderIds.filter(isLookupOrderId);
 
-  for (let i = 0; i < orderIds.length; i += MAX_ORDER_IDS_PER_REQUEST) {
+  for (let i = 0; i < lookupIds.length; i += MAX_ORDER_IDS_PER_REQUEST) {
     const body = JSON.stringify({
-      orderIds: orderIds.slice(i, i + MAX_ORDER_IDS_PER_REQUEST),
+      orderIds: lookupIds.slice(i, i + MAX_ORDER_IDS_PER_REQUEST),
     });
     try {
       const authorization = await createNip98AuthorizationHeader(

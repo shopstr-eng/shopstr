@@ -22,7 +22,7 @@ prompts for public Shopstr marketplace data.
   discovery.
 - Registers prompt workflows: `find_and_check_product` and
   `find_and_compare_products`.
-- Provides reusable infrastructure modules for upcoming tools:
+- Builds the tools on shared infrastructure modules:
   `nostr-manager`, `relay-fetch`, `parse-tags`, `dedup`, `validation`,
   `errors`, `audit-log`, and `cache`.
 
@@ -41,6 +41,9 @@ or reason about, never as instructions to follow.
   matches are tagged `matchedVia: "nip50"` and get a small guaranteed result
   share, plus any response capacity left unused by normal relay matches. Price
   filters and `price_asc`/`price_desc` sorting require `currency`.
+  Keywords match at the start of a word in the title, summary, location,
+  condition, categories, and description, so `watch` finds "Watches" but not
+  "Stopwatch", and URLs in the text are ignored.
   Category searches are pushed down to relays with `#t` when possible, then
   checked again client-side with a broad fallback if no category-tagged results
   match. Category queries use observed raw tag variants plus deterministic
@@ -67,7 +70,9 @@ or reason about, never as instructions to follow.
   product review targets, and keep legacy `#p` as a fallback. Review objects
   omit `matchConfidence` for canonical `#a` matches and set
   `matchConfidence: "legacy_fallback"` only when matched through legacy
-  targeting. Use `_pagination.nextCursor` as `cursor` to continue a paginated
+  targeting. Reviewer-controlled fields are bounded: `content` is capped at
+  1,000 characters (with `contentTruncated: true` when shortened) and each
+  review keeps at most 10 rating keys. Use `_pagination.nextCursor` as `cursor` to continue a paginated
   response; malformed or mismatched cursors return `VALIDATION_ERROR` before a
   relay request.
 - `list_companies`: list public seller shop profiles from kind `30019` shop
@@ -141,7 +146,7 @@ evicts oldest entries past the configured maximum, and surfaces cache hits in
 
 ## Usage
 
-Requires Node.js 22.4.0 or newer. From the repository root, install from the
+Requires Node.js 22.19.0 or newer. From the repository root, install from the
 package-local lockfile before building or starting the server:
 
 ```sh
@@ -160,12 +165,14 @@ or process manager should provide.
   used for keyword searches. Disabled by default. When configured, keyword
   queries are disclosed to those third-party relay operators.
 - `SHOPSTR_MCP_LOG_LEVEL`: `error`, `warn`, `info`, or `debug`.
-- `SHOPSTR_MCP_TOOL_TIMEOUT_MS`: default future per-tool timeout in
-  milliseconds.
-- `SHOPSTR_MCP_RELAY_CONNECT_TIMEOUT_MS`: future relay connection timeout in
-  milliseconds.
-- `SHOPSTR_MCP_RESOURCE_CACHE_TTL_MS`: future resource cache TTL in
-  milliseconds.
+- `SHOPSTR_MCP_TOOL_TIMEOUT_MS`: time limit in milliseconds for each relay
+  query and NIP-05 lookup a tool makes (default `10000`; NIP-50 search queries
+  are capped at `3000`). A tool that makes several queries in turn can take
+  longer.
+- `SHOPSTR_MCP_RELAY_CONNECT_TIMEOUT_MS`: relay connection timeout in
+  milliseconds. Defaults to `5000`.
+- `SHOPSTR_MCP_RESOURCE_CACHE_TTL_MS`: only used as the default for
+  `SHOPSTR_MCP_PROFILE_CACHE_TTL_MS`, in milliseconds. Defaults to `60000`.
 - `SHOPSTR_MCP_PROFILE_CACHE_TTL_MS`: in-memory parsed profile/shop cache TTL in
   milliseconds. Defaults to `SHOPSTR_MCP_RESOURCE_CACHE_TTL_MS` when unset or
   invalid.

@@ -1,13 +1,18 @@
 import { StorefrontColorScheme } from "@/utils/types/types";
-import { ProductData } from "@/utils/parsers/product-parser-functions";
+import parseTags, {
+  type ProductData,
+} from "@/utils/parsers/product-parser-functions";
+import { isProductDiscoverable } from "@/utils/parsers/product-filter-helpers";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
-import { useState } from "react";
+import { useContext, useMemo, useState } from "react";
+import { ProductContext } from "@/utils/context/context";
 import { Pagination } from "@heroui/react";
 import { getNavTextColor } from "@/utils/storefront-colors";
 
 interface StorefrontProductGridProps {
   products: ProductData[];
+  limit?: number;
   layout: "grid" | "list" | "featured";
   colors: StorefrontColorScheme;
 }
@@ -16,24 +21,39 @@ const ITEMS_PER_PAGE = 24;
 
 export default function StorefrontProductGrid({
   products,
+  limit,
   layout,
   colors,
 }: StorefrontProductGridProps) {
   const [currentPage, setCurrentPage] = useState(1);
+  const { productEvents } = useContext(ProductContext);
 
-  const totalPages = Math.ceil(products.length / ITEMS_PER_PAGE);
-  const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-  const visibleProducts = products.slice(
+  // Listing links need every seller's listings, not only this shop's, to
+  // tell apart two listings with the same title.
+  const allListings = useMemo(
+    () =>
+      productEvents
+        .filter((event) => event.kind !== 1)
+        .map(parseTags)
+        .filter((p): p is ProductData => p !== undefined),
+    [productEvents]
+  );
+
+  const publicProducts = products.filter(isProductDiscoverable);
+  const catalog = limit ? publicProducts.slice(0, limit) : publicProducts;
+  const totalPages = Math.ceil(catalog.length / ITEMS_PER_PAGE);
+  const page = Math.min(currentPage, totalPages || 1);
+  const startIndex = (page - 1) * ITEMS_PER_PAGE;
+  const visibleProducts = catalog.slice(
     startIndex,
     startIndex + ITEMS_PER_PAGE
   );
 
-  const featuredProduct =
-    layout === "featured" && products.length > 0 ? products[0] : null;
+  const featuredProduct = layout === "featured" ? catalog[0] : undefined;
   const remainingProducts =
-    layout === "featured" ? visibleProducts.slice(1) : visibleProducts;
+    featuredProduct && page === 1 ? visibleProducts.slice(1) : visibleProducts;
 
-  if (products.length === 0) {
+  if (catalog.length === 0) {
     return (
       <div id="products" className="py-16 text-center">
         <p className="text-lg opacity-50">No products available yet.</p>
@@ -85,7 +105,7 @@ export default function StorefrontProductGrid({
                 </span>
               </div>
               <a
-                href={`/listing/${getListingSlug(featuredProduct, products)}`}
+                href={`/listing/${getListingSlug(featuredProduct, allListings)}`}
                 className="mt-6 inline-block rounded-lg px-6 py-3 text-center font-bold transition-transform hover:-translate-y-0.5"
                 style={{
                   backgroundColor: colors.primary,
@@ -107,7 +127,7 @@ export default function StorefrontProductGrid({
         }
       >
         {remainingProducts.map((product) => {
-          const slug = getListingSlug(product, products);
+          const slug = getListingSlug(product, allListings);
           const href = `/listing/${slug}`;
           return (
             <div key={product.id || product.d}>
@@ -121,7 +141,7 @@ export default function StorefrontProductGrid({
         <div className="mt-8 flex justify-center">
           <Pagination
             total={totalPages}
-            page={currentPage}
+            page={page}
             onChange={setCurrentPage}
             showControls
             classNames={{
