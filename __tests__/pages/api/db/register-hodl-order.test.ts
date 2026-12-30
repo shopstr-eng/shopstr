@@ -1,3 +1,5 @@
+import type { NextApiResponse } from "next";
+
 jest.mock("@/utils/lightning/hodl-checkout-readiness", () => ({
   assertHodlCheckoutReady: jest.fn().mockResolvedValue(undefined),
 }));
@@ -879,6 +881,37 @@ describe("/api/db/register-hodl-order", () => {
 
       expect(res.statusCode).toBe(400);
       // The order of operations matters: nothing downstream of validation ran.
+      expect(createHoldInvoiceMock).not.toHaveBeenCalled();
+      expect(registerHodlEscrowOrderMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects sold-out and over-stock Gamma stock tags before creating a hold invoice", async () => {
+      setListing(
+        makeProductEvent({
+          extraTags: [
+            ["stock", "0"],
+            ["quantity", "5"],
+          ],
+        })
+      );
+      const soldOutRes = createResponse();
+      await handler(createRequest(), soldOutRes as unknown as NextApiResponse);
+      expect(soldOutRes.statusCode).toBe(400);
+
+      setListing(
+        makeProductEvent({
+          extraTags: [
+            ["stock", "2"],
+            ["quantity", "10"],
+          ],
+        })
+      );
+      const overStockRes = createResponse();
+      await handler(
+        createRequest({ ...validBody, quantity: 3, amountSats: 126 }),
+        overStockRes as unknown as NextApiResponse
+      );
+      expect(overStockRes.statusCode).toBe(400);
       expect(createHoldInvoiceMock).not.toHaveBeenCalled();
       expect(registerHodlEscrowOrderMock).not.toHaveBeenCalled();
     });

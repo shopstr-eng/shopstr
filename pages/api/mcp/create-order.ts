@@ -41,6 +41,7 @@ import {
   resolveLatestListing,
 } from "@/utils/payments/listing-resolution";
 import {
+  getListingStock,
   getMissingListingSelection,
   getStockUnits,
   PricingValidationError,
@@ -465,15 +466,15 @@ async function handleCreateOrder(
         });
       }
       selectedSpecs.size = selectedSize;
-    } else if (
-      product.quantity !== undefined &&
-      product.quantity < stockUnits
-    ) {
-      return res.status(400).json({
-        error: "Insufficient stock",
-        available: product.quantity,
-        requested: stockUnits,
-      });
+    } else {
+      const listingStock = getListingStock(product);
+      if (listingStock !== undefined && listingStock < stockUnits) {
+        return res.status(400).json({
+          error: "Insufficient stock",
+          available: listingStock,
+          requested: stockUnits,
+        });
+      }
     }
 
     let unitPrice = product.price;
