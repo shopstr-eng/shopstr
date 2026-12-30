@@ -84,6 +84,12 @@ jest.mock("@heroui/react", () => {
         onClose: () => setIsOpen(false),
       };
     },
+    Modal: ({ isOpen, children }: any) =>
+      isOpen ? React.createElement("div", { role: "dialog" }, children) : null,
+    ModalContent: ({ children }: any) =>
+      React.createElement("div", null, children),
+    ModalBody: ({ children }: any) =>
+      React.createElement("div", null, children),
     Dropdown: ({ children }: any) => React.createElement("div", null, children),
     DropdownTrigger: ({ children }: any) =>
       React.createElement("div", null, children),
@@ -947,6 +953,61 @@ describe("rating summary near the title", () => {
 
     expect(
       screen.queryByRole("button", { name: /Go to reviews/ })
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("product image lightbox", () => {
+  it("opens uncropped lightbox when clicking the main image and navigates multi-image galleries", () => {
+    renderCheckoutCard({
+      title: "Cardigan lana vintage",
+      images: ["front.jpg", "label.jpg", "detail.jpg"],
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Enlarge product image" })
+    );
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByText("1 / 3")).toBeInTheDocument();
+    const lightboxImg = screen.getByAltText("Cardigan lana vintage image 1");
+    expect(lightboxImg).toHaveAttribute("src", "front.jpg");
+    expect(lightboxImg).toHaveClass("object-contain");
+
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect(screen.getByText("2 / 3")).toBeInTheDocument();
+    expect(
+      screen.getByAltText("Cardigan lana vintage image 2")
+    ).toHaveAttribute("src", "label.jpg");
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByText("3 / 3")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByText("2 / 3")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "View image 1" }));
+    expect(screen.getByText("1 / 3")).toBeInTheDocument();
+  });
+
+  it("opens from the expand button without rendering prev/next controls for single-image listings", () => {
+    renderCheckoutCard({
+      title: "Single Photo Item",
+      images: ["only.jpg"],
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open full-size image view" })
+    );
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("1 / 1")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Previous image" })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Next image" })
     ).not.toBeInTheDocument();
   });
 });
