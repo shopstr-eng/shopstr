@@ -11,11 +11,14 @@ import { ProfileWithDropdown } from "./utility-components/profile/profile-dropdo
 import { ShopProfile } from "../utils/types/types";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { useLocalStorageSubscription } from "@/utils/hooks/useLocalStorageSubscription";
+import { nip19 } from "nostr-tools";
 
 const TopNav = ({
+  focusedPubkey = "",
   setFocusedPubkey,
   setSelectedSection,
 }: {
+  focusedPubkey?: string;
   setFocusedPubkey: (value: string) => void;
   setSelectedSection: (value: string) => void;
 }) => {
@@ -58,38 +61,48 @@ const TopNav = ({
     getUnreadMessages();
   }, [chatsContext]);
 
-  useEffect(() => {
-    const npub = router.pathname
+  const resolveMarketplacePubkeyFromPath = (asPath: string): string => {
+    const cleanPath = asPath.split("?")[0]?.split("#")[0] || "";
+    const npubSegment = cleanPath
       .split("/")
-      .find((segment) => segment.includes("npub1"));
-    if (
-      npub &&
-      shopMapContext.shopData.has(npub) &&
-      typeof shopMapContext.shopData.get(npub) != "undefined"
-    ) {
-      const shopProfile: ShopProfile | undefined =
-        shopMapContext.shopData.get(npub);
-      if (shopProfile) {
-        setShopLogoURL(shopProfile.content.ui.picture);
-        setShopName(shopProfile.content.name);
-      }
-    } else if (
-      router.pathname.includes("my-listings") &&
-      userPubkey &&
-      shopMapContext.shopData.has(userPubkey) &&
-      typeof shopMapContext.shopData.get(userPubkey) != "undefined"
-    ) {
-      const shopProfile: ShopProfile | undefined =
-        shopMapContext.shopData.get(userPubkey);
-      if (shopProfile) {
-        setShopLogoURL(shopProfile.content.ui.picture);
-        setShopName(shopProfile.content.name);
-      }
+      .find((segment) => segment.startsWith("npub1"));
+    if (!npubSegment) return "";
+    try {
+      const decoded = nip19.decode(npubSegment);
+      return decoded.type === "npub" && typeof decoded.data === "string"
+        ? decoded.data
+        : "";
+    } catch {
+      return "";
+    }
+  };
+
+  useEffect(() => {
+    const isMarketplaceRoute = router.pathname.startsWith("/marketplace");
+    const shopPubkey = isMarketplaceRoute
+      ? focusedPubkey || resolveMarketplacePubkeyFromPath(router.asPath ?? "")
+      : router.pathname.includes("my-listings")
+        ? userPubkey || ""
+        : "";
+
+    const shopProfile: ShopProfile | undefined = shopPubkey
+      ? shopMapContext.shopData.get(shopPubkey)
+      : undefined;
+
+    if (shopProfile) {
+      setShopLogoURL(shopProfile.content?.ui?.picture || "");
+      setShopName(shopProfile.content?.name || "");
     } else {
       setShopLogoURL("");
       setShopName("");
     }
-  }, [router.pathname, shopMapContext, userPubkey]);
+  }, [
+    router.pathname,
+    router.asPath,
+    focusedPubkey,
+    shopMapContext.shopData,
+    userPubkey,
+  ]);
 
   const handleRoute = (path: string) => {
     if (signedIn) {
@@ -173,7 +186,7 @@ const TopNav = ({
             className={`text-light-text dark:text-dark-text dark:hover:text-accent-dark-text flex items-center bg-transparent duration-200 hover:text-purple-700`}
           >
             <Image
-              alt="Shopstr logo"
+              alt={shopName !== "" ? `${shopName} logo` : "Shopstr logo"}
               height={40}
               radius="sm"
               src={shopLogoURL != "" ? shopLogoURL : "/shopstr-2000x2000.png"}

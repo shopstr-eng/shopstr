@@ -1269,6 +1269,7 @@ function Shopstr({ props }: { props: AppProps }) {
                               "/privacy",
                             ].includes(router.pathname) && (
                               <TopNav
+                                focusedPubkey={focusedPubkey}
                                 setFocusedPubkey={setFocusedPubkey}
                                 setSelectedSection={setSelectedSection}
                               />
