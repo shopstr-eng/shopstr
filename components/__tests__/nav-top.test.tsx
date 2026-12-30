@@ -99,7 +99,7 @@ const barattoloShop: ShopProfile = {
     },
     merchants: [SELLER_PUBKEY],
     freeShippingThreshold: 0,
-    freeShippingUnit: "USD",
+    freeShippingCurrency: "USD",
   },
   event: {} as any,
 };
