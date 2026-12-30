@@ -28,28 +28,33 @@ import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
  * pending.
  */
 export function MintRecoveryBoot(): null {
-  const { signer, isAuthStateResolved, isLoggedIn } = useContext(SignerContext);
+  const { signer, pubkey, isAuthStateResolved, isLoggedIn } =
+    useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
-  const ranOnceRef = useRef(false);
+  const lastRecoveredPubkeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (ranOnceRef.current) return;
-    if (!isAuthStateResolved || !isLoggedIn) return;
+    if (!isAuthStateResolved || !isLoggedIn || !pubkey) {
+      lastRecoveredPubkeyRef.current = null;
+      return;
+    }
+    if (lastRecoveredPubkeyRef.current === pubkey) return;
     if (!signer || !nostr) return;
     if (typeof window === "undefined") return;
 
-    // Cheap pre-check before doing any wallet construction work.
-    const pending = getPendingMintQuotes();
+    // Cheap pre-check scoped strictly to quotes bound to this account.
+    const pending = getPendingMintQuotes({ ownerPubkey: pubkey });
     if (pending.length === 0) {
-      ranOnceRef.current = true;
+      lastRecoveredPubkeyRef.current = pubkey;
       return;
     }
 
-    ranOnceRef.current = true;
+    lastRecoveredPubkeyRef.current = pubkey;
 
     (async () => {
       try {
         const result = await recoverPendingMintQuotes({
+          ownerPubkey: pubkey,
           buildWallet: async (mintUrl: string) => {
             const wallet = new CashuWallet(new CashuMint(mintUrl));
             await wallet.loadMint();
@@ -81,6 +86,38 @@ export function MintRecoveryBoot(): null {
               []
             );
             storage.setJson(STORAGE_KEYS.TOKENS, [...tokens, ...newProofs]);
+
+            // Read-back verify the wallet write before allowing the caller to
+            // remove the pending quote record (storage.setJson swallows errors).
+            const targetSecrets = new Set(
+              newProofs
+                .map((proof) => proof.secret)
+                .filter(
+                  (secret): secret is string => typeof secret === "string"
+                )
+            );
+            const persistedTokens = storage.getJson<Proof[]>(
+              STORAGE_KEYS.TOKENS,
+              []
+            );
+            const secretCounts = new Map<string, number>();
+            for (const token of persistedTokens) {
+              if (targetSecrets.has(token.secret)) {
+                secretCounts.set(
+                  token.secret,
+                  (secretCounts.get(token.secret) ?? 0) + 1
+                );
+              }
+            }
+            const writeVerified = [...targetSecrets].every(
+              (secret) => (secretCounts.get(secret) ?? 0) >= 1
+            );
+            if (!writeVerified) {
+              throw new Error(
+                "Wallet storage write could not be verified; keeping pending mint quote."
+              );
+            }
+
             storage.setJson(STORAGE_KEYS.HISTORY, [
               {
                 type: TRANSACTION_TYPES.MINT,
@@ -118,7 +155,7 @@ export function MintRecoveryBoot(): null {
         console.warn("[mint-recovery] boot pass failed:", err);
       }
     })();
-  }, [signer, nostr, isAuthStateResolved, isLoggedIn]);
+  }, [signer, nostr, pubkey, isAuthStateResolved, isLoggedIn]);
 
   return null;
 }

@@ -1036,6 +1036,7 @@ export default function ProductInvoiceCard({
         mintUrl,
         amount: serverInvoiceAmount,
         invoice: pr,
+        ...(userPubkey ? { ownerPubkey: userPubkey } : {}),
       });
       invoicePollRef.current = { cancelled: false, activeQuoteId: hash };
 
@@ -1118,6 +1119,7 @@ export default function ProductInvoiceCard({
         mintUrl,
         amount: serverInvoiceAmount,
         invoice: pr,
+        ...(userPubkey ? { ownerPubkey: userPubkey } : {}),
       });
       invoicePollRef.current = { cancelled: false, activeQuoteId: hash };
 
@@ -1548,6 +1550,7 @@ export default function ProductInvoiceCard({
             mintUrl,
             amount: newPrice,
             invoice: existing?.invoice ?? "",
+            ...(userPubkey ? { ownerPubkey: userPubkey } : {}),
             status: "paid_unclaimed",
           });
           try {
