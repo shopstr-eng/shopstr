@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useForm, Controller } from "react-hook-form";
 import {
   ArrowUpTrayIcon,
@@ -36,6 +36,13 @@ import {
   Proof,
 } from "@cashu/cashu-ts";
 import { safeSwap } from "@/utils/cashu/swap-retry-service";
+import {
+  dedupeProofs,
+  getPendingWalletSwaps,
+  proofKey,
+  reconcilePendingWalletSwaps,
+  recordPendingWalletSwap,
+} from "@/utils/cashu/pending-wallet-swaps";
 import { CashuWalletContext } from "../../utils/context/context";
 import {
   NostrContext,
@@ -44,18 +51,56 @@ import {
 import { NostrNIP46Signer } from "@/utils/nostr/signers/nostr-nip46-signer";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 
-const proofKey = (proof: Partial<Proof>): string | undefined =>
-  proof.secret || proof.C;
+const INSUFFICIENT_FUNDS_MESSAGE =
+  "You don't have enough funds to send. Please try again with a new amount, or change your mint in settings.";
+const QUARANTINED_SWAP_MESSAGE =
+  "Swap outcome was uncertain while contacting the mint. Affected proofs have been safely quarantined; reopen Send to re-check their status.";
 
-const dedupeProofs = (proofs: Proof[]): Proof[] => {
-  const seen = new Set<string>();
-  return proofs.filter((proof) => {
+function isInsufficientBalanceError(message?: string): boolean {
+  if (!message) return false;
+  const lowered = message.toLowerCase();
+  return (
+    lowered.includes("insufficient") ||
+    lowered.includes("not enough") ||
+    lowered.includes("no proofs")
+  );
+}
+
+function replaceWalletProofs(
+  spentProofs: Proof[],
+  nextProofs: Proof[] = []
+): Proof[] {
+  const spentKeys = new Set(
+    spentProofs
+      .map((proof) => proofKey(proof))
+      .filter((key): key is string => Boolean(key))
+  );
+  const spentSet = new Set(spentProofs);
+  const latestTokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
+  const remainingProofs = latestTokens.filter((proof) => {
     const key = proofKey(proof);
-    if (!key) return true;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
+    return key ? !spentKeys.has(key) : !spentSet.has(proof);
   });
+  return nextProofs.length > 0
+    ? dedupeProofs([...remainingProofs, ...nextProofs])
+    : remainingProofs;
+}
+
+const formatReconcileNotice = (outcome: {
+  restored: number;
+  clearedSpent: number;
+  keptPending: number;
+}): string => {
+  if (outcome.restored > 0) {
+    return `Recovered ${outcome.restored} unspent proof(s) from an interrupted send.`;
+  }
+  if (outcome.clearedSpent > 0) {
+    return "A previous interrupted send was confirmed spent on the mint and cleared.";
+  }
+  if (outcome.keptPending > 0) {
+    return "A previous send is still awaiting mint confirmation and remains quarantined.";
+  }
+  return "";
 };
 
 const SendButton = () => {
@@ -65,10 +110,14 @@ const SendButton = () => {
   const { copied: copiedToClipboard, copy: copyToClipboard } =
     useCopyToClipboard();
   const [sendFailed, setSendFailed] = useState(false);
+  const [sendErrorMessage, setSendErrorMessage] = useState("");
+  const [reconcileNotice, setReconcileNotice] = useState("");
+  const [isSending, setIsSending] = useState(false);
+  const sendingRef = useRef(false);
 
   const walletContext = useContext(CashuWalletContext);
 
-  const { signer } = useContext(SignerContext);
+  const { signer, pubkey } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
 
   const {
@@ -81,11 +130,65 @@ const SendButton = () => {
     },
   });
 
-  const handleToggleSendModal = () => {
+  useEffect(() => {
+    if (!showSendModal || sendingRef.current) return;
+    if (getPendingWalletSwaps().length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const mints = getStoredMints();
+        const activeMint = mints[0];
+        if (!activeMint) return;
+        const ownerPubkey = pubkey || (await signer?.getPubKey?.()) || "";
+        if (
+          cancelled ||
+          sendingRef.current ||
+          !ownerPubkey ||
+          getPendingWalletSwaps({ ownerPubkey, mintUrl: activeMint }).length ===
+            0
+        ) {
+          return;
+        }
+        const wallet = new CashuWallet(new CashuMint(activeMint));
+        await wallet.loadMint();
+        if (cancelled || sendingRef.current) return;
+        const outcome = await reconcilePendingWalletSwaps({
+          ownerPubkey,
+          mintUrl: activeMint,
+          wallet,
+        });
+        if (cancelled || sendingRef.current) return;
+        const notice = formatReconcileNotice(outcome);
+        if (notice) setReconcileNotice(notice);
+      } catch {
+        // Keep quarantined records intact for retry on next open or send.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showSendModal, pubkey, signer]);
+
+  const openSendModal = () => {
     sendReset();
-    setShowSendModal(!showSendModal);
     setShowTokenCard(false);
     setSendFailed(false);
+    setSendErrorMessage("");
+    setReconcileNotice("");
+    setNewToken("");
+    setShowSendModal(true);
+  };
+
+  const closeSendModal = () => {
+    if (sendingRef.current) return;
+    sendReset();
+    setShowSendModal(false);
+    setShowTokenCard(false);
+    setSendFailed(false);
+    setSendErrorMessage("");
+    setReconcileNotice("");
     setNewToken("");
   };
 
@@ -97,16 +200,41 @@ const SendButton = () => {
   };
 
   const handleSend = async (numSats: number) => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setIsSending(true);
     setSendFailed(false);
+    setSendErrorMessage("");
     try {
       const mints = getStoredMints();
       const activeMint = mints[0];
       if (!activeMint) {
-        throw new Error("No active Cashu mint configured.");
+        setSendErrorMessage(
+          "No active Cashu mint configured. Please select a mint in settings and try again."
+        );
+        setSendFailed(true);
+        return;
       }
       const mint = new CashuMint(activeMint);
       const wallet = new CashuWallet(mint);
       await wallet.loadMint();
+
+      if (getPendingWalletSwaps({ mintUrl: activeMint }).length > 0) {
+        const ownerPubkey = pubkey || (await signer?.getPubKey?.()) || "";
+        if (
+          ownerPubkey &&
+          getPendingWalletSwaps({ ownerPubkey, mintUrl: activeMint }).length > 0
+        ) {
+          const outcome = await reconcilePendingWalletSwaps({
+            ownerPubkey,
+            mintUrl: activeMint,
+            wallet,
+          });
+          const notice = formatReconcileNotice(outcome);
+          if (notice) setReconcileNotice(notice);
+        }
+      }
+
       const mintKeySetIds = await wallet.keyChain.getKeysets();
       const currentTokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
       const filteredProofs = currentTokens.filter((p: Proof) =>
@@ -116,12 +244,51 @@ const SendButton = () => {
       const swapOutcome = await safeSwap(wallet, sendTotal, filteredProofs, {
         sendConfig: { includeFees: true },
       });
-      if (swapOutcome.status !== "swapped") {
-        throw new Error(
-          swapOutcome.errorMessage ??
-            `Token swap did not complete (${swapOutcome.status})`
-        );
+
+      if (swapOutcome.status === "unknown") {
+        if (filteredProofs.length > 0) {
+          const ownerPubkey = pubkey || (await signer?.getPubKey?.()) || "";
+          if (!ownerPubkey) {
+            setSendErrorMessage(
+              "Swap outcome was uncertain and no account public key was available to quarantine proofs safely."
+            );
+            setSendFailed(true);
+            return;
+          }
+          // Persist quarantine record BEFORE removing proofs from TOKENS so a
+          // storage write failure cannot drop proof records.
+          recordPendingWalletSwap({
+            mintUrl: activeMint,
+            amount: sendTotal,
+            ownerPubkey,
+            quarantinedProofs: filteredProofs,
+            errorMessage:
+              swapOutcome.errorMessage ?? "Token swap outcome ambiguous",
+          });
+          storage.setJson(
+            STORAGE_KEYS.TOKENS,
+            replaceWalletProofs(filteredProofs)
+          );
+          setSendErrorMessage(QUARANTINED_SWAP_MESSAGE);
+        } else {
+          setSendErrorMessage(INSUFFICIENT_FUNDS_MESSAGE);
+        }
+        setSendFailed(true);
+        return;
       }
+
+      if (swapOutcome.status !== "swapped") {
+        setSendErrorMessage(
+          isInsufficientBalanceError(swapOutcome.errorMessage) ||
+            filteredProofs.length === 0
+            ? INSUFFICIENT_FUNDS_MESSAGE
+            : (swapOutcome.errorMessage ??
+                "Could not reach the mint to complete the send. Your proofs were not spent; please try again.")
+        );
+        setSendFailed(true);
+        return;
+      }
+
       const { keep, send } = swapOutcome;
 
       const deletedEventIds = [
@@ -156,24 +323,8 @@ const SendButton = () => {
         mint: activeMint,
         proofs: send,
       });
-      setShowTokenCard(true);
-      setNewToken(encodedSendToken);
       const changeProofs = keep;
-      const spentKeys = new Set(
-        filteredProofs
-          .map((proof) => proofKey(proof))
-          .filter((key): key is string => Boolean(key))
-      );
-      const spentSet = new Set(filteredProofs);
-      const latestTokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
-      const remainingProofs = latestTokens.filter((proof) => {
-        const key = proofKey(proof);
-        return key ? !spentKeys.has(key) : !spentSet.has(proof);
-      });
-      const proofArray =
-        changeProofs && changeProofs.length >= 1
-          ? dedupeProofs([...remainingProofs, ...changeProofs])
-          : remainingProofs;
+      const proofArray = replaceWalletProofs(filteredProofs, changeProofs);
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
       const latestHistory = storage.getJson<any[]>(STORAGE_KEYS.HISTORY, []);
       storage.setJson(STORAGE_KEYS.HISTORY, [
@@ -184,17 +335,34 @@ const SendButton = () => {
         },
         ...latestHistory,
       ]);
-      await publishProofEvent(
-        nostr!,
-        signer!,
-        activeMint,
-        changeProofs && changeProofs.length >= 1 ? changeProofs : [],
-        "out",
-        sendTotal.toString(),
-        deletedEventIds
+      setShowTokenCard(true);
+      setNewToken(encodedSendToken);
+      try {
+        await publishProofEvent(
+          nostr!,
+          signer!,
+          activeMint,
+          changeProofs && changeProofs.length >= 1 ? changeProofs : [],
+          "out",
+          sendTotal.toString(),
+          deletedEventIds
+        );
+      } catch (publishError) {
+        console.warn(
+          "[send-button] proof event publish failed; token and wallet state are saved locally:",
+          publishError
+        );
+      }
+    } catch (error) {
+      setSendErrorMessage(
+        error instanceof Error && error.message
+          ? error.message
+          : INSUFFICIENT_FUNDS_MESSAGE
       );
-    } catch {
       setSendFailed(true);
+    } finally {
+      sendingRef.current = false;
+      setIsSending(false);
     }
   };
 
@@ -206,7 +374,7 @@ const SendButton = () => {
     <div>
       <Button
         className={SHOPSTRBUTTONCLASSNAMES + " m-2"}
-        onClick={() => setShowSendModal(!showSendModal)}
+        onClick={openSendModal}
         startContent={
           <ArrowUpTrayIcon className="h-6 w-6 hover:text-yellow-500 dark:hover:text-purple-500" />
         }
@@ -216,7 +384,8 @@ const SendButton = () => {
       <Modal
         backdrop="blur"
         isOpen={showSendModal}
-        onClose={handleToggleSendModal}
+        onClose={closeSendModal}
+        isDismissable={!isSending}
         classNames={{
           body: "py-6",
           backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
@@ -282,6 +451,11 @@ const SendButton = () => {
                   </p>
                 </div>
               )}
+              {reconcileNotice && (
+                <div className="bg-default-100 text-light-text dark:text-dark-text rounded-medium mt-2 px-3 py-2 text-xs">
+                  {reconcileNotice}
+                </div>
+              )}
               {sendFailed && (
                 <Card className="mt-3 max-w-[700px]">
                   <CardHeader className="flex justify-center gap-3">
@@ -294,9 +468,7 @@ const SendButton = () => {
                   <CardBody className="flex flex-col items-center">
                     <div className="flex flex-col items-center justify-center">
                       <p className="text-center">
-                        You don&apos;t have enough funds to send. Please try
-                        again with a new amount, or change your mint in
-                        settings.
+                        {sendErrorMessage || INSUFFICIENT_FUNDS_MESSAGE}
                       </p>
                     </div>
                   </CardBody>
@@ -349,12 +521,18 @@ const SendButton = () => {
                   <Button
                     color="danger"
                     variant="light"
-                    onClick={handleToggleSendModal}
+                    onClick={closeSendModal}
+                    isDisabled={isSending}
                   >
                     Cancel
                   </Button>
 
-                  <Button className={SHOPSTRBUTTONCLASSNAMES} type="submit">
+                  <Button
+                    className={SHOPSTRBUTTONCLASSNAMES}
+                    type="submit"
+                    isDisabled={isSending}
+                    isLoading={isSending}
+                  >
                     Send
                   </Button>
                 </ModalFooter>
