@@ -8,7 +8,6 @@ export function getDefaultRelays(): string[] {
     "wss://nos.lol",
     "wss://purplepag.es",
     "wss://relay.primal.net",
-    "wss://relay.nostr.band",
   ];
 }
 

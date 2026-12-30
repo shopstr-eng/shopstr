@@ -23,7 +23,7 @@ describe("HODL server relay reads (#1036)", () => {
     jest.clearAllMocks();
   });
 
-  it("resolveHodlSellerAddress queries getDefaultRelays without blastr and returns address when all relays complete", async () => {
+  it("resolveHodlSellerAddress queries getDefaultRelays without blastr or relay.nostr.band and returns address when all relays complete", async () => {
     const sk = generateSecretKey();
     const pubkey = getPublicKey(sk);
     const profileEvent = finalizeEvent(
@@ -38,16 +38,20 @@ describe("HODL server relay reads (#1036)", () => {
     mockFetchWithRelayStatus.mockResolvedValue({
       events: [profileEvent],
       complete: true,
-      respondedRelays: 5,
-      totalRelays: 5,
+      respondedRelays: 4,
+      totalRelays: 4,
     });
 
     const address = await resolveHodlSellerAddress(pubkey);
 
     expect(address).toBe("seller@example.com");
     expect(mockNostrManager).toHaveBeenCalledWith(getDefaultRelays());
-    expect(mockNostrManager.mock.calls[0]?.[0]).not.toContain(
-      "wss://sendit.nosflare.com"
+    const queriedRelays = mockNostrManager.mock.calls[0]?.[0] as string[];
+    expect(queriedRelays.some((r) => r.includes("sendit.nosflare.com"))).toBe(
+      false
+    );
+    expect(queriedRelays.some((r) => r.includes("relay.nostr.band"))).toBe(
+      false
     );
     expect(mockClose).toHaveBeenCalledTimes(1);
   });
@@ -68,7 +72,7 @@ describe("HODL server relay reads (#1036)", () => {
       events: [outdatedProfileEvent],
       complete: false,
       respondedRelays: 3,
-      totalRelays: 5,
+      totalRelays: 4,
     });
 
     await expect(resolveHodlSellerAddress(pubkey)).rejects.toThrow(
@@ -82,7 +86,7 @@ describe("HODL server relay reads (#1036)", () => {
       events: [],
       complete: false,
       respondedRelays: 2,
-      totalRelays: 5,
+      totalRelays: 4,
     });
 
     await expect(resolveHodlSellerAddress("ab".repeat(32))).rejects.toThrow(
@@ -91,7 +95,7 @@ describe("HODL server relay reads (#1036)", () => {
     expect(mockClose).toHaveBeenCalledTimes(1);
   });
 
-  it("createServerNostrManager uses getDefaultRelays without blastr", () => {
+  it("createServerNostrManager uses getDefaultRelays without blastr or relay.nostr.band", () => {
     createServerNostrManager();
 
     expect(mockNostrManager).toHaveBeenCalledWith(
@@ -100,8 +104,12 @@ describe("HODL server relay reads (#1036)", () => {
         connectionTimeout: 10_000,
       })
     );
-    expect(mockNostrManager.mock.calls[0]?.[0]).not.toContain(
-      "wss://sendit.nosflare.com"
+    const configuredRelays = mockNostrManager.mock.calls[0]?.[0] as string[];
+    expect(
+      configuredRelays.some((r) => r.includes("sendit.nosflare.com"))
+    ).toBe(false);
+    expect(configuredRelays.some((r) => r.includes("relay.nostr.band"))).toBe(
+      false
     );
   });
 });
