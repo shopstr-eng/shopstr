@@ -26,7 +26,9 @@ export default async function handler(
       return res.status(400).json({ error: "Invalid pubkey parameter" });
     }
 
-    const walletEvents = await fetchAllWalletEventsFromDb(normalizedPubkey);
+    const walletEvents = await fetchAllWalletEventsFromDb(normalizedPubkey, {
+      rethrow: true,
+    });
     res.status(200).json(walletEvents);
   } catch (error) {
     console.error("Failed to fetch wallet events from database:", error);

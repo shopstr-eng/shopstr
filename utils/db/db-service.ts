@@ -3295,7 +3295,8 @@ export async function fetchAllProfilesFromDb(
 
 // Fetch wallet events from database
 export async function fetchAllWalletEventsFromDb(
-  pubkey: string
+  pubkey: string,
+  options: { rethrow?: boolean } = {}
 ): Promise<NostrEvent[]> {
   const dbPool = getDbPool();
   let client;
@@ -3320,6 +3321,7 @@ export async function fetchAllWalletEventsFromDb(
     }));
   } catch (error) {
     console.error("Failed to fetch wallet events from database:", error);
+    if (options.rethrow) throw error;
     return [];
   } finally {
     if (client) {

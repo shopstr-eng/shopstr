@@ -50,6 +50,12 @@ const walletEvent = (content: unknown, created_at = 100) =>
     content: signer.encrypt(pubkey, JSON.stringify(content)),
   });
 
+const relaysReturn = (events: unknown[], { answered = true } = {}) =>
+  mockFetchWithStatus.mockImplementation(async (_filters, params) => {
+    if (answered) params.onanswer("wss://relay.example");
+    return { events, complete: false };
+  });
+
 async function setMints(mints: string[]) {
   const tools = new Map<string, (args: unknown) => Promise<any>>();
   registerWriteTools(
@@ -74,7 +80,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(getAgentSigner).mockResolvedValue({ signer } as any);
   jest.mocked(fetchCachedEvents).mockResolvedValue([]);
-  mockFetchWithStatus.mockResolvedValue({ events: [], complete: false });
+  relaysReturn([]);
   jest.mocked(signAndPublishEventWithDelivery).mockResolvedValue({
     event: { id: "saved" } as any,
     delivery: { relayDelivered: true, queuedForRetry: false },
@@ -100,10 +106,7 @@ describe("set_cashu_mints and the wallet key", () => {
   });
 
   it("keeps a wallet key that is only on the relays", async () => {
-    mockFetchWithStatus.mockResolvedValue({
-      events: [walletEvent([["privkey", privkey]])],
-      complete: false,
-    });
+    relaysReturn([walletEvent([["privkey", privkey]])]);
 
     await setMints([NEW_MINT]);
 
@@ -116,23 +119,48 @@ describe("set_cashu_mints and the wallet key", () => {
     jest
       .mocked(fetchCachedEvents)
       .mockResolvedValue([walletEvent([["privkey", olderKey]], 100)]);
-    mockFetchWithStatus.mockResolvedValue({
-      events: [walletEvent([["privkey", privkey]], 200)],
-      complete: true,
-    });
+    relaysReturn([walletEvent([["privkey", privkey]], 200)]);
 
     await setMints([NEW_MINT]);
 
     expect(publishedConfig().cashuPrivkey).toBe(privkey);
   });
 
-  it("still saves the mints when no wallet key exists", async () => {
-    mockFetchWithStatus.mockRejectedValue(new Error("relays down"));
-
+  it("still saves the mints when no wallet key exists and only some relays answer", async () => {
     const result = await setMints([NEW_MINT]);
 
     expect(result.isError).toBeUndefined();
     expect(publishedConfig()).toEqual({ mints: [NEW_MINT] });
+  });
+
+  it.each([
+    ["no relay answers", () => relaysReturn([], { answered: false })],
+    [
+      "the relay lookup fails",
+      () => mockFetchWithStatus.mockRejectedValue(new Error("Timeout")),
+    ],
+  ])(
+    "publishes nothing when the database has no config and %s",
+    async (_name, setup) => {
+      setup();
+
+      const result = await setMints([NEW_MINT]);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("No relay answered");
+      expect(signAndPublishEventWithDelivery).not.toHaveBeenCalled();
+    }
+  );
+
+  it("keeps the key from the database when no relay answers", async () => {
+    jest
+      .mocked(fetchCachedEvents)
+      .mockResolvedValue([walletEvent([["privkey", privkey]])]);
+    relaysReturn([], { answered: false });
+
+    await setMints([NEW_MINT]);
+
+    expect(publishedConfig().cashuPrivkey).toBe(privkey);
   });
 
   it("publishes nothing when the saved wallet config can't be decrypted", async () => {
@@ -152,10 +180,7 @@ describe("set_cashu_mints and the wallet key", () => {
     jest
       .mocked(fetchCachedEvents)
       .mockResolvedValue([walletEvent([["privkey", privkey]], 100)]);
-    mockFetchWithStatus.mockResolvedValue({
-      events: [{ ...walletEvent([], 200), content: "unreadable" }],
-      complete: false,
-    });
+    relaysReturn([{ ...walletEvent([], 200), content: "unreadable" }]);
 
     const result = await setMints([NEW_MINT]);
 

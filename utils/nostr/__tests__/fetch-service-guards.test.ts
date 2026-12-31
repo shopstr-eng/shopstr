@@ -346,15 +346,22 @@ describe("fetchAllPosts zapsnag notes", () => {
 
 describe("fetchCashuWallet wallet key", () => {
   const PRIVKEY = "11".repeat(32);
-  const walletConfig = (id: string, content: string) =>
-    makeEvent({ id, kind: 17375, content });
+  const OTHER_PRIVKEY = "22".repeat(32);
+  const walletConfig = (id: string, content: string, created_at = 100) =>
+    makeEvent({ id, kind: 17375, content, created_at });
+  const keyConfig = (id: string, privkey: string, created_at?: number) =>
+    walletConfig(id, JSON.stringify([["privkey", privkey]]), created_at);
 
   const runWallet = async ({
     dbEvents = [],
     relayEvents = [],
+    dbDown = false,
+    relaysAnswer = true,
   }: {
     dbEvents?: unknown[];
     relayEvents?: unknown[];
+    dbDown?: boolean;
+    relaysAnswer?: boolean;
   }) => {
     const publishWalletEvent = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/nostr/nostr-helper-functions", () => ({
@@ -369,12 +376,20 @@ describe("fetchCashuWallet wallet key", () => {
     const { fetchCashuWallet } = await import("../fetch-service");
     global.fetch = jest
       .fn()
-      .mockResolvedValue(dbResponse(dbEvents)) as typeof global.fetch;
+      .mockResolvedValue(
+        dbDown ? { ok: false } : dbResponse(dbEvents)
+      ) as typeof global.fetch;
     const editCashuWalletContext = jest.fn();
     const result = await fetchCashuWallet(
       {
-        fetch: jest.fn(async (filters: { kinds: number[] }[]) =>
-          filters[0]!.kinds.includes(17375) ? relayEvents : []
+        fetch: jest.fn(
+          async (
+            filters: { kinds: number[] }[],
+            params?: { onanswer?: (relayUrl: string) => void }
+          ) => {
+            if (relaysAnswer) params?.onanswer?.("wss://default.example");
+            return filters[0]!.kinds.includes(17375) ? relayEvents : [];
+          }
         ),
       } as any,
       {
@@ -426,6 +441,78 @@ describe("fetchCashuWallet wallet key", () => {
     expect(publishWalletEvent).not.toHaveBeenCalled();
     expect(result.cashuPrivkey).toBe(PRIVKEY);
     expect(keys.walletIdentityUnavailable).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "relays",
+      {
+        dbEvents: [keyConfig("old", PRIVKEY, 100)],
+        relayEvents: [walletConfig("new", "locked", 200)],
+      },
+    ],
+    [
+      "database",
+      {
+        dbEvents: [walletConfig("new", "locked", 200)],
+        relayEvents: [keyConfig("old", PRIVKEY, 100)],
+      },
+    ],
+  ])(
+    "does not use an older key when the newer config from the %s can't be decrypted",
+    async (_source, events) => {
+      const { result, publishWalletEvent, keys } = await runWallet(events);
+
+      expect(publishWalletEvent).not.toHaveBeenCalled();
+      expect(result.cashuPrivkey).toBeUndefined();
+      expect(keys).toEqual({
+        cashuPubkey: undefined,
+        cashuPrivkey: undefined,
+        walletIdentityUnavailable: true,
+      });
+    }
+  );
+
+  it("uses the newest key when only an older config can't be decrypted", async () => {
+    const { result, publishWalletEvent, keys } = await runWallet({
+      dbEvents: [
+        walletConfig("unreadable", "locked", 150),
+        keyConfig("old", OTHER_PRIVKEY, 100),
+      ],
+      relayEvents: [keyConfig("new", PRIVKEY, 200)],
+    });
+
+    expect(publishWalletEvent).not.toHaveBeenCalled();
+    expect(result.cashuPrivkey).toBe(PRIVKEY);
+    expect(keys.walletIdentityUnavailable).toBeUndefined();
+  });
+
+  it.each([
+    ["no relay answers", { relaysAnswer: false }],
+    ["the database can't be read", { dbDown: true }],
+  ])("does not create a key when %s", async (_name, sources) => {
+    const { result, publishWalletEvent, keys } = await runWallet(sources);
+
+    expect(publishWalletEvent).not.toHaveBeenCalled();
+    expect(result.cashuPrivkey).toBeUndefined();
+    expect(keys.walletIdentityUnavailable).toBe(true);
+  });
+
+  it("uses the saved key when no relay answers", async () => {
+    const { result, keys } = await runWallet({
+      dbEvents: [keyConfig("saved", PRIVKEY)],
+      relaysAnswer: false,
+    });
+
+    expect(result.cashuPrivkey).toBe(PRIVKEY);
+    expect(keys.walletIdentityUnavailable).toBeUndefined();
+  });
+
+  it("creates a key for a new user", async () => {
+    const { result, publishWalletEvent } = await runWallet({});
+
+    expect(publishWalletEvent).toHaveBeenCalledTimes(1);
+    expect(result.cashuPrivkey).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("still creates a key for a wallet config that has none", async () => {
