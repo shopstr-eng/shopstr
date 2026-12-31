@@ -136,3 +136,55 @@ test("get_categories caps summary keys at 5000 and keeps counting admitted categ
   assert.equal(body.totalMatches, 5_000);
   assert.deepEqual(body.categories[0], { name: "summary-0", count: 2 });
 });
+
+test("get_categories leaves hidden listings out of names and counts", async () => {
+  const listing = (id, category, visibility) =>
+    productEvent({
+      id: hex(id),
+      tags: [
+        ["d", `product-${id}`],
+        ["t", category],
+        ...(visibility ? [["visibility", visibility]] : []),
+      ],
+    });
+  const response = await handleGetCategories(
+    {},
+    context(() => [
+      listing("1", "coffee"),
+      listing("2", "coffee", "on-sale"),
+      listing("3", "coffee", "pre-order"),
+      listing("4", "coffee", "hidden"),
+      listing("5", "secret", "hidden"),
+      listing("6", "secret", "HIDDEN"),
+    ])
+  );
+  const body = JSON.parse(response.content[0].text);
+
+  assert.deepEqual(body.categories, [{ name: "coffee", count: 3 }]);
+  assert.equal(body.totalMatches, 1);
+});
+
+test("get_categories lets the newest revision decide whether a listing is hidden", async () => {
+  const revision = (id, dTag, createdAt, visibility) =>
+    productEvent({
+      id: hex(id),
+      created_at: createdAt,
+      tags: [
+        ["d", dTag],
+        ["t", dTag],
+        ["visibility", visibility],
+      ],
+    });
+  const response = await handleGetCategories(
+    {},
+    context(() => [
+      revision("1", "now-hidden", 100, "on-sale"),
+      revision("2", "now-hidden", 200, "hidden"),
+      revision("3", "now-public", 100, "hidden"),
+      revision("4", "now-public", 200, "on-sale"),
+    ])
+  );
+  const body = JSON.parse(response.content[0].text);
+
+  assert.deepEqual(body.categories, [{ name: "now-public", count: 1 }]);
+});
