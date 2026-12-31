@@ -950,3 +950,17 @@ describe("rating summary near the title", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe("responsive layout", () => {
+  it("stacks gallery and details vertically on mobile and splits 50/50 at sm+", () => {
+    renderCheckoutCard();
+
+    const mainImg = screen.getByAltText("Selected product image");
+    const outerLayout = mainImg.closest(".mx-3.my-3");
+    expect(outerLayout).toHaveClass("flex-col", "sm:flex-row");
+
+    const columns = outerLayout?.children;
+    expect(columns?.[0]).toHaveClass("w-full", "sm:w-1/2");
+    expect(columns?.[1]).toHaveClass("w-full", "sm:w-1/2");
+  });
+});
