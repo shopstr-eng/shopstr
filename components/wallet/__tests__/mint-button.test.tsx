@@ -76,6 +76,12 @@ jest.mock("@/components/utility-components/failure-modal", () => ({
     ) : null,
 }));
 
+jest.mock("@/components/utility-components/success-modal", () => ({
+  __esModule: true,
+  default: ({ isOpen, bodyText }: { isOpen: boolean; bodyText: string }) =>
+    isOpen ? <div data-testid="success-modal">{bodyText}</div> : null,
+}));
+
 jest.mock("@heroicons/react/24/outline", () => ({
   BanknotesIcon: () => <div data-testid="banknotes-icon" />,
   ClipboardIcon: (props: any) => (
@@ -671,9 +677,10 @@ describe("MintButton Component", () => {
       await startMint("still-loading", { isLoading: true });
       mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
       await nextPoll();
-      expect(await screen.findByTestId("failure-modal")).toHaveTextContent(
-        "Your wallet is still loading"
+      expect(await screen.findByTestId("success-modal")).toHaveTextContent(
+        "Payment received! Your wallet is still loading"
       );
+      expect(screen.queryByTestId("failure-modal")).not.toBeInTheDocument();
       expect(mockMintProofs).not.toHaveBeenCalled();
       expect(getPendingMintQuotes()).toEqual([
         expect.objectContaining({

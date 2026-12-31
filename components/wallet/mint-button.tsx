@@ -28,6 +28,7 @@ import {
 import type { Proof, Wallet as CashuWallet } from "@cashu/cashu-ts";
 import QRCode from "qrcode";
 import FailureModal from "@/components/utility-components/failure-modal";
+import SuccessModal from "@/components/utility-components/success-modal";
 import { TRANSACTION_TYPES } from "@/utils/types/types";
 import {
   NostrContext,
@@ -66,6 +67,7 @@ const MintButton = () => {
 
   const [showFailureModal, setShowFailureModal] = useState(false);
   const [failureText, setFailureText] = useState("");
+  const [showWalletLoadingModal, setShowWalletLoadingModal] = useState(false);
 
   const { signer } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
@@ -223,10 +225,7 @@ const MintButton = () => {
         setShowInvoiceCard(false);
         setInvoice("");
         setQrCodeUrl(null);
-        setFailureText(
-          "Payment received! Your wallet is still loading, the sats will be added as soon as it's done."
-        );
-        setShowFailureModal(true);
+        setShowWalletLoadingModal(true);
         return;
       }
 
@@ -510,6 +509,11 @@ const MintButton = () => {
           setShowFailureModal(false);
           setFailureText("");
         }}
+      />
+      <SuccessModal
+        bodyText="Payment received! Your wallet is still loading, the sats will be added as soon as it's done."
+        isOpen={showWalletLoadingModal}
+        onClose={() => setShowWalletLoadingModal(false)}
       />
     </div>
   );
