@@ -86,22 +86,28 @@ function getInStockSizes(product: ProductData): string[] {
   );
 }
 
+/**
+ * True when nothing of the listing can be bought: it is marked sold, its
+ * listing stock is used up, or none of its sizes are in stock.
+ */
+export function isListingSoldOut(product: ProductData): boolean {
+  if (product.status?.toLowerCase() === "sold") return true;
+
+  const listingStock = getListingStock(product);
+  if (listingStock !== undefined && listingStock < 1) return true;
+
+  return Boolean(
+    product.sizes?.length && getInStockSizes(product).length === 0
+  );
+}
+
 export function requireAvailableListing(product: ProductData) {
-  if (product.status?.toLowerCase() === "sold") {
+  if (isListingSoldOut(product)) {
     throw new PricingValidationError("Listing is sold out");
   }
 
   if (product.expiration && Date.now() / 1000 > product.expiration) {
     throw new PricingValidationError("Listing has expired");
-  }
-
-  const listingStock = getListingStock(product);
-  if (listingStock !== undefined && listingStock < 1) {
-    throw new PricingValidationError("Listing is sold out");
-  }
-
-  if (product.sizes?.length && getInStockSizes(product).length === 0) {
-    throw new PricingValidationError("Listing is sold out");
   }
 }
 
