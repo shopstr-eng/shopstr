@@ -240,7 +240,8 @@ export async function fetchDisputeEvent(params: {
     [{ kinds: [DISPUTE_EVENT_KIND], "#d": [orderId] }],
     undefined,
     undefined,
-    timeoutMs
+    timeoutMs,
+    { waitForAllRelays: true }
   );
   if (events.length === 0) return null;
 

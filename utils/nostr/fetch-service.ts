@@ -2208,69 +2208,94 @@ export const fetchCashuWallet = async (
       };
 
       let walletRelayFetchSucceeded = false;
-      let hEvents: NostrEvent[] = [];
-      try {
-        hEvents = await nostr.fetch([walletConfigFilter], {}, relays);
-        walletRelayFetchSucceeded = true;
-      } catch (fetchError) {
-        console.error(
-          "Failed to fetch wallet config events from relay:",
-          fetchError
-        );
-      }
-
-      // Cache wallet config events to database
-      const validWalletConfigEvents = hEvents.filter(
-        (e) =>
-          e.id && e.sig && e.pubkey && (e.kind === 17375 || e.kind === 37375)
-      );
-      if (validWalletConfigEvents.length > 0) {
-        cacheEventsToDatabase(validWalletConfigEvents).catch((error) =>
-          console.error(
-            "Failed to cache wallet config events to database:",
-            error
-          )
-        );
-      }
-
-      // Process wallet configuration events
-      for (const event of hEvents) {
+      const processedConfigIds = new Set<string>();
+      const loadWalletConfig = async (waitForAllRelays = false) => {
+        let hEvents: NostrEvent[] = [];
+        walletRelayFetchSucceeded = false;
         try {
-          if (event.kind === 17375) {
-            // Mints are stored in the encrypted content, not in tags
-            try {
-              const decrypted = await signer!.decrypt(
-                userPubkey,
-                event.content
-              );
-              walletConfig = applyWalletConfigContent(
-                decrypted,
-                event,
-                cashuMintSet,
-                cashuMints,
-                walletConfig
-              );
-            } catch (decryptError) {
-              console.error(
-                `Failed to decrypt wallet config event ${event.id}:`,
-                decryptError
-              );
-            }
-          } else if (event.kind === 37375) {
-            // Find the most recent wallet state event
-            if (
-              !mostRecentWalletEvent ||
-              event.created_at > mostRecentWalletEvent.created_at
-            ) {
-              mostRecentWalletEvent = event;
-            }
-          }
-        } catch (error) {
+          hEvents = waitForAllRelays
+            ? (
+                await nostr.fetchWithStatus(
+                  [walletConfigFilter],
+                  {},
+                  relays,
+                  undefined,
+                  { waitForAllRelays }
+                )
+              ).events.filter((event) => !processedConfigIds.has(event.id))
+            : await nostr.fetch([walletConfigFilter], {}, relays);
+          walletRelayFetchSucceeded = true;
+        } catch (fetchError) {
           console.error(
-            `Failed to process wallet config event ${event.id}:`,
-            error
+            "Failed to fetch wallet config events from relay:",
+            fetchError
           );
         }
+
+        // Cache wallet config events to database
+        const validWalletConfigEvents = hEvents.filter(
+          (e) =>
+            e.id && e.sig && e.pubkey && (e.kind === 17375 || e.kind === 37375)
+        );
+        if (validWalletConfigEvents.length > 0) {
+          cacheEventsToDatabase(validWalletConfigEvents).catch((error) =>
+            console.error(
+              "Failed to cache wallet config events to database:",
+              error
+            )
+          );
+        }
+
+        // Process wallet configuration events
+        for (const event of hEvents) {
+          processedConfigIds.add(event.id);
+          try {
+            if (event.kind === 17375) {
+              // Mints are stored in the encrypted content, not in tags
+              try {
+                const decrypted = await signer!.decrypt(
+                  userPubkey,
+                  event.content
+                );
+                walletConfig = applyWalletConfigContent(
+                  decrypted,
+                  event,
+                  cashuMintSet,
+                  cashuMints,
+                  walletConfig
+                );
+              } catch (decryptError) {
+                console.error(
+                  `Failed to decrypt wallet config event ${event.id}:`,
+                  decryptError
+                );
+              }
+            } else if (event.kind === 37375) {
+              // Find the most recent wallet state event
+              if (
+                !mostRecentWalletEvent ||
+                event.created_at > mostRecentWalletEvent.created_at
+              ) {
+                mostRecentWalletEvent = event;
+              }
+            }
+          } catch (error) {
+            console.error(
+              `Failed to process wallet config event ${event.id}:`,
+              error
+            );
+          }
+        }
+      };
+
+      await loadWalletConfig();
+      if (
+        !walletConfig.latestKeypair?.cashuPubkey ||
+        !walletConfig.latestKeypair.cashuPrivkey
+      ) {
+        // A relay that is slow to connect could hold the real identity, so
+        // wait for all of them before generating a new one.
+        await loadWalletConfig(true);
       }
 
       // Extract relay and mint information from most recent wallet event

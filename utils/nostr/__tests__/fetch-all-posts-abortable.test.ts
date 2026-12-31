@@ -41,7 +41,7 @@ describe("fetchAllPostsAbortable", () => {
 
     const editProductContext = jest.fn();
     const nostr = {
-      subscribe: jest.fn(),
+      fetchWithStatus: jest.fn(),
     } as any;
 
     global.fetch = jest.fn((_, init) => {
@@ -82,11 +82,11 @@ describe("fetchAllPostsAbortable", () => {
     });
 
     expect(editProductContext).not.toHaveBeenCalled();
-    expect(nostr.subscribe).not.toHaveBeenCalled();
+    expect(nostr.fetchWithStatus).not.toHaveBeenCalled();
     expect(cacheEventsToDatabase).not.toHaveBeenCalled();
   });
 
-  it("closes the relay subscription when aborted during relay loading", async () => {
+  it("stops the relay read when aborted during relay loading", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
 
     jest.doMock("@/utils/db/db-client", () => ({
@@ -96,15 +96,18 @@ describe("fetchAllPostsAbortable", () => {
     const { fetchAllPostsAbortable } =
       await import("../fetch-all-posts-abortable");
 
-    let params: { onevent: (event: any) => void } | undefined;
-    const sub = {
-      close: jest.fn().mockResolvedValue(undefined),
-    };
     const nostr = {
-      subscribe: jest.fn((_filters, subscribeParams) => {
-        params = subscribeParams;
-        return Promise.resolve(sub);
-      }),
+      fetchWithStatus: jest.fn(
+        (_filters, { abort }) =>
+          new Promise((resolve) =>
+            abort.addEventListener("abort", () =>
+              resolve({
+                events: [makeProductEvent({ id: "relay-product" })],
+                complete: false,
+              })
+            )
+          )
+      ),
     } as any;
 
     global.fetch = jest
@@ -121,14 +124,12 @@ describe("fetchAllPostsAbortable", () => {
     );
 
     await new Promise((resolve) => setTimeout(resolve, 0));
-    params!.onevent(makeProductEvent({ id: "relay-product" }));
     abortController.abort();
 
     await expect(promise).resolves.toEqual({
       productEvents: [],
       profileSetFromProducts: new Set(),
     });
-    expect(sub.close).toHaveBeenCalledTimes(1);
     expect(editProductContext).not.toHaveBeenCalled();
     expect(cacheEventsToDatabase).not.toHaveBeenCalled();
   });
@@ -143,20 +144,11 @@ describe("fetchAllPostsAbortable", () => {
     const { fetchAllPostsAbortable } =
       await import("../fetch-all-posts-abortable");
 
-    let params:
-      | {
-          onevent: (event: any) => void;
-          oneose: () => void;
-        }
-      | undefined;
-    const sub = {
-      close: jest.fn().mockResolvedValue(undefined),
-    };
     const nostr = {
-      subscribe: jest.fn((_filters, subscribeParams) => {
-        params = subscribeParams;
-        return Promise.resolve(sub);
-      }),
+      fetchWithStatus: jest.fn(async () => ({
+        events: [relayProduct, invalidProduct],
+        complete: true,
+      })),
     } as any;
 
     global.fetch = jest
@@ -183,18 +175,12 @@ describe("fetchAllPostsAbortable", () => {
       editProductContext
     );
 
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    params!.onevent(relayProduct);
-    params!.onevent(invalidProduct);
-    params!.oneose();
-
     await expect(promise).resolves.toEqual({
       productEvents: [relayProduct],
       profileSetFromProducts: new Set(["seller"]),
     });
     expect(editProductContext).toHaveBeenLastCalledWith([relayProduct], false);
     expect(cacheEventsToDatabase).toHaveBeenCalledWith([relayProduct]);
-    expect(sub.close).toHaveBeenCalledTimes(1);
   });
 
   it("merges NIP-99 listings by pubkey and d tag across DB and relay events", async () => {
@@ -207,20 +193,11 @@ describe("fetchAllPostsAbortable", () => {
     const { fetchAllPostsAbortable } =
       await import("../fetch-all-posts-abortable");
 
-    let params:
-      | {
-          onevent: (event: any) => void;
-          oneose: () => void;
-        }
-      | undefined;
-    const sub = {
-      close: jest.fn().mockResolvedValue(undefined),
-    };
     const nostr = {
-      subscribe: jest.fn((_filters, subscribeParams) => {
-        params = subscribeParams;
-        return Promise.resolve(sub);
-      }),
+      fetchWithStatus: jest.fn(async () => ({
+        events: [relayUpdatedListing],
+        complete: true,
+      })),
     } as any;
 
     const cachedOlderListing = makeProductEvent({
@@ -258,22 +235,20 @@ describe("fetchAllPostsAbortable", () => {
       editProductContext
     );
 
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    params!.onevent(relayUpdatedListing);
-    params!.oneose();
-
     await expect(promise).resolves.toEqual({
       productEvents: [relayUpdatedListing, cachedSeparateListing],
       profileSetFromProducts: new Set(["seller"]),
     });
-    expect(nostr.subscribe).toHaveBeenCalledWith(
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
       expect.arrayContaining([
         expect.objectContaining({
           kinds: [30402],
         }),
       ]),
       expect.any(Object),
-      ["wss://relay.example"]
+      ["wss://relay.example"],
+      undefined,
+      { answerTimeout: 4_400 }
     );
     expect(editProductContext).toHaveBeenNthCalledWith(
       1,
@@ -285,7 +260,6 @@ describe("fetchAllPostsAbortable", () => {
       false
     );
     expect(cacheEventsToDatabase).toHaveBeenCalledWith([relayUpdatedListing]);
-    expect(sub.close).toHaveBeenCalledTimes(1);
   });
 
   describe("listing deletions", () => {
@@ -315,13 +289,12 @@ describe("fetchAllPostsAbortable", () => {
         .mockResolvedValueOnce(makeDbPayload(dbEvents)) as typeof global.fetch;
       const nostr = {
         // Only sends the kinds that were asked for, like a relay does.
-        subscribe: jest.fn(async (filters, params) => {
+        fetchWithStatus: jest.fn(async (filters) => {
           const kinds = filters.flatMap((filter: any) => filter.kinds);
-          relayEvents
-            .filter((event) => kinds.includes(event.kind))
-            .forEach((event) => params.onevent(event));
-          params.oneose();
-          return { close: jest.fn().mockResolvedValue(undefined) };
+          return {
+            events: relayEvents.filter((event) => kinds.includes(event.kind)),
+            complete: true,
+          };
         }),
       } as any;
       const editProductContext = jest.fn();

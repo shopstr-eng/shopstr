@@ -161,7 +161,8 @@ async function fetchHodlEvents(params: {
       [filter],
       undefined,
       undefined,
-      timeoutMs
+      timeoutMs,
+      { waitForAllRelays: true }
     );
     if (!result.complete) throw new Error("Incomplete relay lookup");
     return result.events;

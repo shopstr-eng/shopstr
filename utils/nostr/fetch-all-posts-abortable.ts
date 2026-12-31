@@ -7,11 +7,9 @@ import {
   isProductTombstoned,
 } from "@/utils/db/product-deletions";
 import { NostrEvent } from "@/utils/types/types";
-import {
-  NostrFilter,
-  NostrManager,
-  NostrSub,
-} from "@/utils/nostr/nostr-manager";
+import { NostrFilter, NostrManager } from "@/utils/nostr/nostr-manager";
+
+const RELAY_ANSWER_TIMEOUT_MS = 4_400;
 
 type EditProductContext = (
   productEvents: NostrEvent[],
@@ -46,76 +44,14 @@ async function fetchRelayEvents(
 ): Promise<NostrEvent[]> {
   if (signal?.aborted) return [];
 
-  return new Promise<NostrEvent[]>((resolve, reject) => {
-    const fetchedEvents: NostrEvent[] = [];
-    let sub: NostrSub | undefined;
-    let didCloseSub = false;
-    let didSettle = false;
-
-    const closeSubIfNeeded = async () => {
-      if (!sub || didCloseSub) return;
-      didCloseSub = true;
-      await sub.close();
-    };
-
-    const cleanup = () => {
-      clearTimeout(timeoutId);
-      signal?.removeEventListener("abort", handleAbort);
-    };
-
-    const resolveOnce = async () => {
-      if (didSettle) return;
-      didSettle = true;
-      cleanup();
-      await closeSubIfNeeded().catch(console.error);
-      resolve(fetchedEvents);
-    };
-
-    const rejectOnce = async (error: unknown) => {
-      if (didSettle) return;
-      didSettle = true;
-      cleanup();
-      await closeSubIfNeeded().catch(console.error);
-      reject(error instanceof Error ? error : new Error(String(error)));
-    };
-
-    function handleAbort() {
-      resolveOnce().catch(console.error);
-    }
-
-    const timeoutId = setTimeout(() => {
-      resolveOnce().catch(console.error);
-    }, 60000);
-
-    signal?.addEventListener("abort", handleAbort, { once: true });
-
-    nostr
-      .subscribe(
-        filters,
-        {
-          onevent: (event: NostrEvent) => {
-            fetchedEvents.push(event);
-          },
-          oneose: () => {
-            resolveOnce().catch(console.error);
-          },
-        },
-        relays
-      )
-      .then((createdSub) => {
-        sub = createdSub;
-        if (didSettle || signal?.aborted) {
-          closeSubIfNeeded().catch(console.error);
-        }
-      })
-      .catch((error) => {
-        if (signal?.aborted) {
-          resolveOnce().catch(console.error);
-          return;
-        }
-        rejectOnce(error).catch(console.error);
-      });
-  });
+  const { events } = await nostr.fetchWithStatus(
+    filters,
+    { abort: signal },
+    relays,
+    undefined,
+    { answerTimeout: RELAY_ANSWER_TIMEOUT_MS }
+  );
+  return events;
 }
 
 export const fetchAllPostsAbortable = async (

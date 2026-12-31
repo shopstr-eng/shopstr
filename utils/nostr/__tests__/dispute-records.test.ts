@@ -342,6 +342,13 @@ describe("fetchDisputeEvent", () => {
     });
 
     expect(result).toBe(legitimateOpen);
+    expect(nostr.fetch).toHaveBeenCalledWith(
+      [{ kinds: [30407], "#d": ["order-1"] }],
+      undefined,
+      undefined,
+      undefined,
+      { waitForAllRelays: true }
+    );
   });
 });
 

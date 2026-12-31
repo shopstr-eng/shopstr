@@ -69,7 +69,8 @@ const CommunityManagementPage = () => {
             [{ kinds: [34550], authors: [pubkey], "#d": [data.d] }],
             {},
             undefined,
-            LATEST_VERSION_TIMEOUT_MS
+            LATEST_VERSION_TIMEOUT_MS,
+            { waitForAllRelays: true }
           )
         : [];
       const latest = pickPreferredReplaceableEvent([...loaded, ...published]);

@@ -6311,6 +6311,9 @@ describe("fetchCashuWallet", () => {
             .fn()
             .mockResolvedValueOnce(relayed)
             .mockResolvedValueOnce([]),
+          fetchWithStatus: jest
+            .fn()
+            .mockResolvedValue({ events: relayed, complete: true }),
         } as unknown as NostrManager;
         const signer: NostrSigner = {
           connect: jest.fn(),
@@ -6512,6 +6515,9 @@ describe("fetchCashuWallet", () => {
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
     const nostr = {
       fetch: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]),
+      fetchWithStatus: jest
+        .fn()
+        .mockResolvedValue({ events: [], complete: true }),
     } as any;
     const editCashuWalletContext = jest.fn();
 
@@ -7717,6 +7723,9 @@ describe("fetchCashuWallet", () => {
             created_at: 100,
           }),
         ]),
+      fetchWithStatus: jest
+        .fn()
+        .mockResolvedValue({ events: [], complete: true }),
     } as any;
     const editCashuWalletContext = jest.fn();
 
