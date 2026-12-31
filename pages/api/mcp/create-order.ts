@@ -557,17 +557,19 @@ async function handleCreateOrder(
 
     let discountPercentage = 0;
 
-    if (discountCode) {
+    if (discountCode?.trim()) {
       const discountResult = await validateDiscountCode(
         discountCode,
-        product.pubkey
+        product.pubkey,
+        { rethrow: true }
       );
-      if (discountResult.valid && discountResult.discount_percentage) {
-        discountPercentage = discountResult.discount_percentage;
-        // Same discount rounding as the web checkout.
-        subtotal =
-          subtotal - computeDiscountAmount(subtotal, discountPercentage);
+      // Same rule as the web checkout: never charge full price for a bad code.
+      if (!discountResult.valid || !discountResult.discount_percentage) {
+        return res.status(400).json({ error: "Invalid discount code" });
       }
+      discountPercentage = discountResult.discount_percentage;
+      // Same discount rounding as the web checkout.
+      subtotal = subtotal - computeDiscountAmount(subtotal, discountPercentage);
     }
 
     const shopProfile = await getSellerProfile(product.pubkey, 30019);
