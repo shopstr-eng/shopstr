@@ -80,15 +80,22 @@ describe("OrderSummary recommendations", () => {
     ["hidden", listing("Excluded", [["visibility", "hidden"]])],
     ["sold", listing("Excluded", [["status", "sold"]])],
     ["expired", listing("Excluded", [["valid_until", "1700000001"]])],
-    [
-      "content-warning",
-      listing("Excluded", [["content-warning", "sensitive"]]),
-    ],
     ["below the minimum price", listing("Excluded", [], "0.5")],
   ])("leaves out a listing that is %s", async (_reason, excluded) => {
     renderSummary([listing("Public Tea"), excluded]);
 
     expect(await screen.findByText("Public Tea")).toBeInTheDocument();
     expect(screen.getAllByTestId("recommendation")).toHaveLength(1);
+  });
+
+  it("recommends a content-warning listing so it can be shown blurred", async () => {
+    renderSummary([
+      listing("Public Tea"),
+      listing("Excluded", [["content-warning", "sensitive"]]),
+    ]);
+
+    expect(await screen.findByText("Public Tea")).toBeInTheDocument();
+    expect(screen.getByText("Excluded")).toBeInTheDocument();
+    expect(screen.getAllByTestId("recommendation")).toHaveLength(2);
   });
 });

@@ -67,6 +67,8 @@ export type ProductResponse = {
   restrictions?: string;
   expiration?: number;
   contentWarning?: boolean;
+  /** Minimum buyer age when the listing is marked 18+ or 21+. */
+  ageRestriction?: 18 | 21;
   createdAt: number;
   pricing?: PricingBlock;
   subscription: {
@@ -141,6 +143,71 @@ function getTagValues(tags: string[][], key: string, limit?: number): string[] {
     if (limit !== undefined && results.length >= limit) break;
   }
   return results;
+}
+
+const AGE_RESTRICTION_REASONS = new Set([
+  "age-restricted",
+  "nsfw",
+  "18",
+  "18+",
+  "21",
+  "21+",
+]);
+
+function parseAgeYears(value: string | undefined): 18 | 21 | undefined {
+  if (typeof value !== "string") return;
+  const normalized = value.trim().toLowerCase().replace(/\+$/, "");
+  if (normalized === "21") return 21;
+  if (normalized === "18") return 18;
+  return;
+}
+
+/**
+ * Age-restricted listings use NIP-36 `content-warning` plus
+ * `["age-restriction","18"]` or `["age-restriction","21"]`.
+ * A content warning without an age tag is treated as 18+.
+ */
+export function parseAgeRestriction(tags: string[][]): 18 | 21 | undefined {
+  let found: 18 | 21 | undefined;
+  for (const tag of tags) {
+    if (tag[0] === "age-restriction") {
+      const years = parseAgeYears(tag[1]);
+      if (years === 21) return 21;
+      if (years === 18) found = 18;
+    }
+    if (tag[0] === "content-warning") {
+      const years = parseAgeYears(tag[1]);
+      if (years === 21) return 21;
+      if (years === 18) found = 18;
+    }
+    if (tag[0] === "l" && tag[2] === "content-warning") {
+      const years = parseAgeYears(tag[1]);
+      if (years === 21) return 21;
+      if (years === 18) found = 18;
+    }
+  }
+  if (found) return found;
+  const hasBareOrNsfwWarning = tags.some((tag) => {
+    if (tag[0] !== "content-warning") return false;
+    const reason =
+      typeof tag[1] === "string" ? tag[1].trim().toLowerCase() : "";
+    return reason === "" || reason === "nsfw" || reason === "age-restricted";
+  });
+  return hasBareOrNsfwWarning ? 18 : undefined;
+}
+
+export function isAgeRelatedContentWarningTag(tag: string[]): boolean {
+  if (tag[0] === "age-restriction") return true;
+  if (tag[0] !== "content-warning") return false;
+  const reason = typeof tag[1] === "string" ? tag[1].trim().toLowerCase() : "";
+  return reason === "" || AGE_RESTRICTION_REASONS.has(reason);
+}
+
+export function ageRestrictionTags(years: 18 | 21): string[][] {
+  return [
+    ["content-warning", "age-restricted"],
+    ["age-restriction", String(years)],
+  ];
 }
 
 function parseCategoryTags(tags: string[][], limit?: number): string[] {
@@ -403,6 +470,7 @@ export function parseProductEventWithLimits(
     if (tag[0] === "L" && tag[1] === "content-warning") return true;
     return tag[0] === "l" && tag[2] === "content-warning";
   });
+  const ageRestriction = parseAgeRestriction(tags);
 
   const subscription = parseSubscription(tags, priceTag);
   const dTag = getTagValue(tags, "d");
@@ -448,7 +516,8 @@ export function parseProductEventWithLimits(
     }),
     ...(restrictions && { restrictions }),
     ...(expiration !== undefined && { expiration }),
-    ...(contentWarning && { contentWarning }),
+    ...((contentWarning || ageRestriction) && { contentWarning: true }),
+    ...(ageRestriction && { ageRestriction }),
     createdAt: event.created_at,
     ...(hasValidPrice && {
       pricing: buildPricingBlock(

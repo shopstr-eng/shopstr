@@ -126,7 +126,6 @@ describe("StorefrontOrderConfirmation", () => {
     ["hidden", ["visibility", "hidden"]],
     ["sold", ["status", "sold"]],
     ["expired", ["valid_until", "1700000001"]],
-    ["content-warning", ["content-warning", "sensitive"]],
   ])("does not recommend a listing that is %s", async (_reason, tag) => {
     sessionStorage.setItem(
       "orderSummary",
@@ -155,5 +154,39 @@ describe("StorefrontOrderConfirmation", () => {
 
     expect(await screen.findByText("Public Tea")).toBeInTheDocument();
     expect(screen.getAllByTestId("recommendation")).toHaveLength(1);
+  });
+
+  it("recommends a content-warning listing so it can be shown blurred", async () => {
+    sessionStorage.setItem(
+      "orderSummary",
+      JSON.stringify({
+        productTitle: "Coffee Beans",
+        productImage: "https://example.com/coffee.png",
+        amount: "2500",
+        currency: "sats",
+        paymentMethod: "lightning",
+        orderId: "order_12345678",
+      })
+    );
+
+    render(
+      <SignerContext.Provider value={signerContextValue as any}>
+        <ProductContext.Provider
+          value={{
+            ...productContextValue,
+            productEvents: [
+              listing("Public Tea"),
+              listing("Excluded", [["content-warning", "sensitive"]]),
+            ],
+          }}
+        >
+          <StorefrontOrderConfirmation {...baseProps} shopPubkey={shopPubkey} />
+        </ProductContext.Provider>
+      </SignerContext.Provider>
+    );
+
+    expect(await screen.findByText("Public Tea")).toBeInTheDocument();
+    expect(screen.getByText("Excluded")).toBeInTheDocument();
+    expect(screen.getAllByTestId("recommendation")).toHaveLength(2);
   });
 });

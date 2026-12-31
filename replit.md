@@ -80,6 +80,7 @@ The user-paid → claim-proofs path is hardened against network blips, mint outa
 
 - **Order Summary Page** (`/order-summary`): Confirmation with order ID, product details (single or cart, including sizes/volumes/bulk options), payment method, cost breakdown, delivery info. Data passed via sessionStorage. Includes "Continue Shopping", "Check Order Status", "Contact Merchant", and a "More From the Marketplace" recommendations section
 - **Bulk/Bundle Pricing**, **Size and Volume Options**, **Pickup Location Selection**
+- **Age-restricted listings**: sellers can mark a product 18+ or 21+. The listing event carries NIP-36 `["content-warning","age-restricted"]` and `["age-restriction","18"|"21"]`. A content warning without an age tag is treated as 18+. Images are blurred with a badge until the visitor confirms the required age (21+ also satisfies 18+). Confirmation is localStorage self-attestation with a 30-day expiry, not verification. Sellers always see their own listings unblurred.
 - **Order Status Persistence**: Database storage and API for tracking and updating
 - **Unread/Read Indicators**: For messages and new orders, with persistence
 - **SSR OpenGraph Meta Tags**: Product, shop, marketplace seller, and community pages use `getServerSideProps` to fetch entity data from the PostgreSQL cache and render `og:*` and Twitter Card meta server-side. Single-entity DB query functions in `utils/db/db-service.ts`. SSR OG flows from `getServerSideProps` → `pageProps.ogMeta` → `DynamicHead` (via `_app.tsx`). Shared types in `components/og-head.tsx`
@@ -108,6 +109,7 @@ Model Context Protocol server enabling AI agents to participate in the marketpla
 - **Read** (any key): `search_products`, `get_product_details`, `list_companies`, `get_company_details`, `get_reviews`, `check_discount_code`, `get_payment_methods`, `get_storefront`
 - **Purchase** (`read_write`+): `create_order`, `verify_payment`, `get_order_status`, `list_orders`, `list_seller_orders`, `get_notifications`
 - **Write** (`full_access` + stored nsec): `set_user_profile`, `set_shop_profile`, `register_shop_slug`, `create_product_listing`, `update_product_listing`, `delete_listing`, `publish_review`, `create_community_post`, `send_direct_message`, `set_relay_list`, `set_blossom_servers`, `upload_media`, `create_discount_code`, `delete_discount_code`, `list_discount_codes`, `get_cashu_balance`, `receive_cashu_tokens`, `set_cashu_mints`, `send_cashu_payment`, `update_order_address`, `send_shipping_update`, `update_order_status`, `list_messages`, `mark_messages_read`
+- Listing reads include `contentWarning` and `ageRestriction` (`18` or `21`) so agents can respect age-restricted products. Create/update listing tools accept `ageRestriction`.
 
 ### Payment Methods
 

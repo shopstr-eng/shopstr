@@ -57,7 +57,7 @@ describe("isRecommendableProduct", () => {
     ).toBe(false);
     expect(
       isRecommendableProduct(makeProduct({ contentWarning: true }), NOW)
-    ).toBe(false);
+    ).toBe(true);
     expect(isRecommendableProduct(makeProduct({ images: [] }), NOW)).toBe(
       false
     );

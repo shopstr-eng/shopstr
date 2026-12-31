@@ -32,6 +32,7 @@ export type ProductData = {
   totalCost: number;
   d?: string;
   contentWarning?: boolean;
+  ageRestriction?: 18 | 21;
   quantity?: number;
   stock?: number;
   sizes?: string[];
@@ -139,6 +140,7 @@ export const parseTags = (
     totalCost: 0,
     ...(product.d && { d: product.d }),
     ...(product.contentWarning && { contentWarning: product.contentWarning }),
+    ...(product.ageRestriction && { ageRestriction: product.ageRestriction }),
     ...(product.quantity !== undefined && { quantity: product.quantity }),
     ...(product.stock !== undefined && { stock: product.stock }),
     sizes: variantMaps.sizes,

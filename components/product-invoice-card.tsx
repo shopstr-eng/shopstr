@@ -136,6 +136,8 @@ import {
 } from "@/utils/types/types";
 import { Controller } from "react-hook-form";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
+import { getListingAgeThreshold } from "@/utils/age-restriction";
 
 type ListingMintQuoteResponse = {
   request: string;
@@ -316,6 +318,8 @@ export default function ProductInvoiceCard({
         storage.setSessionJson(STORAGE_KEYS.ORDER_SUMMARY, {
           productTitle: pendingOrderRef.current.productTitle,
           productImage: productData.images[0] || "",
+          ageRestriction: getListingAgeThreshold(productData),
+          contentWarning: productData.contentWarning,
           amount: pendingOrderRef.current.amount,
           currency: pendingOrderRef.current.currency,
           paymentMethod: pendingOrderRef.current.paymentMethod,
@@ -2709,11 +2713,13 @@ export default function ProductInvoiceCard({
               <h2 className="mb-6 text-2xl font-bold">Order Summary</h2>
 
               <div className="mb-6">
-                <Image
-                  src={productData.images[0]}
-                  alt={productData.title}
-                  className="mb-4 h-32 w-32 rounded-lg object-cover"
-                />
+                <RestrictedMedia product={productData}>
+                  <Image
+                    src={productData.images[0]}
+                    alt={productData.title}
+                    className="mb-4 h-32 w-32 rounded-lg object-cover"
+                  />
+                </RestrictedMedia>
 
                 <h3 className="mb-2 text-xl font-semibold">
                   {productData.title}
@@ -2933,11 +2939,13 @@ export default function ProductInvoiceCard({
             <h2 className="mb-6 text-2xl font-bold">Order Summary</h2>
 
             <div className="mb-6">
-              <Image
-                src={productData.images[0]}
-                alt={productData.title}
-                className="mb-4 h-32 w-32 rounded-lg object-cover"
-              />
+              <RestrictedMedia product={productData}>
+                <Image
+                  src={productData.images[0]}
+                  alt={productData.title}
+                  className="mb-4 h-32 w-32 rounded-lg object-cover"
+                />
+              </RestrictedMedia>
 
               <h3 className="mb-2 text-xl font-semibold">
                 {productData.title}

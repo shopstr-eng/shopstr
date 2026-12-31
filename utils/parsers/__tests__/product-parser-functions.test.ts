@@ -340,6 +340,19 @@ describe("parseTags", () => {
     expect(result.totalCost).toBe(50);
   });
 
+  it("copies ageRestriction from the canonical parser", () => {
+    const event = {
+      ...baseEvent,
+      tags: [
+        ...baseEvent.tags,
+        ["content-warning", "age-restricted"],
+        ["age-restriction", "21"],
+      ],
+    };
+    expect(parseTags(event)?.ageRestriction).toBe(21);
+    expect(parseTags(event)?.contentWarning).toBe(true);
+  });
+
   it("should parse various content-warning tags as true", () => {
     const event1 = { ...baseEvent, tags: [["content-warning"]] };
     expect(parseTags(event1)!.contentWarning).toBe(true);

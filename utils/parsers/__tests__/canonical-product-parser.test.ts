@@ -584,6 +584,37 @@ describe("canonical-product-parser", () => {
       });
     });
 
+    it("parses age-restriction tags and treats a bare content warning as 18+", () => {
+      expect(
+        parseProductEvent(
+          createNip99Event({
+            tags: [
+              ["content-warning", "age-restricted"],
+              ["age-restriction", "21"],
+            ],
+          })
+        )
+      ).toMatchObject({ contentWarning: true, ageRestriction: 21 });
+      expect(
+        parseProductEvent(
+          createNip99Event({ tags: [["age-restriction", "18"]] })
+        )
+      ).toMatchObject({ contentWarning: true, ageRestriction: 18 });
+      expect(
+        parseProductEvent(createNip99Event({ tags: [["content-warning"]] }))
+          .ageRestriction
+      ).toBe(18);
+      expect(
+        parseProductEvent(createNip99Event({ tags: [["title", "Mug"]] }))
+          .ageRestriction
+      ).toBeUndefined();
+      expect(
+        parseProductEvent(
+          createNip99Event({ tags: [["content-warning", "weapons"]] })
+        ).ageRestriction
+      ).toBeUndefined();
+    });
+
     it("detects direct and NIP-32 content-warning tags while ignoring unrelated labels", () => {
       expect(
         parseProductEvent(createNip99Event({ tags: [["content-warning"]] }))

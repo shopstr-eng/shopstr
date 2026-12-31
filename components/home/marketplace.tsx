@@ -35,6 +35,8 @@ import {
   ReportsContext,
 } from "@/utils/context/context";
 import DisplayProducts from "../display-products";
+import { AgeGateTrigger } from "@/components/age-restriction/age-gate-host";
+import { sellerAgeThreshold } from "@/utils/age-restriction";
 import LocationDropdown from "../utility-components/dropdowns/location-dropdown";
 import { ProfileWithDropdown } from "@/components/utility-components/profile/profile-dropdown";
 import { CATEGORIES, SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
@@ -464,6 +466,17 @@ function MarketplacePage({
 
   return (
     <div className="mx-auto w-full">
+      <AgeGateTrigger
+        enabled={Boolean(focusedPubkey)}
+        threshold={sellerAgeThreshold(
+          productEventContext.productEvents
+            .filter((event) => event.pubkey === focusedPubkey)
+            .map(parseTags)
+            .filter((product): product is ProductData => Boolean(product))
+        )}
+        sellerPubkey={focusedPubkey}
+        source="store"
+      />
       <div className="bg-light-bg dark:bg-dark-bg flex max-w-[100%] flex-col px-3 pb-2">
         {shopBannerURL != "" && focusedPubkey != "" ? (
           <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">

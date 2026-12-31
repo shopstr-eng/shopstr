@@ -1,9 +1,15 @@
 import { Html, Head, Main, NextScript } from "next/document";
+import { AGE_CONFIRMATION_BOOTSTRAP_SCRIPT } from "@/utils/age-restriction";
 
 export default function Document() {
   return (
     <Html lang="en">
       <Head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: AGE_CONFIRMATION_BOOTSTRAP_SCRIPT,
+          }}
+        />
         <link rel="favicon" href="/shopstr.ico" />
         <link rel="icon" href="/shopstr.ico" />
         <link rel="apple-icon" href="/shopstr.png" />

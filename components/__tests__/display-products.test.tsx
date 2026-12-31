@@ -357,7 +357,9 @@ describe("DisplayProducts search filtering", () => {
     ]);
 
     rerender(buildDisplayProducts(options));
-    await waitFor(() => expect(shown()).toEqual(["product-complete"]));
+    await waitFor(() =>
+      expect(shown()).toEqual(["product-complete", "product-warning"])
+    );
   });
 
   it("matches literal special characters in search queries", async () => {

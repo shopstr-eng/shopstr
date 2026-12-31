@@ -144,7 +144,6 @@ export const isRecommendableProduct = (
   if (!product.title) return false;
   if (!product.currency) return false;
   if (!product.images || product.images.length === 0) return false;
-  if (product.contentWarning) return false;
   if (product.status === "sold") return false;
   if (product.expiration && product.expiration < nowSeconds) return false;
   return true;

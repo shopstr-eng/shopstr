@@ -61,6 +61,7 @@ export const STORAGE_KEYS = {
   LAST_FILTERS_REF: "last-filters-ref",
   MARKETPLACE_PAGE_GENERAL: "marketplace-page-general",
   MARKETPLACE_SORT_GENERAL: "marketplace-sort-general",
+  AGE_CONFIRMATION: "shopstr.ageConfirmation",
 } as const;
 
 export const STORAGE_KEY_PREFIXES = {

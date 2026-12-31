@@ -6,6 +6,7 @@ import { Image } from "@heroui/react";
 import { buildSrcSet } from "@/utils/images";
 import { useRouter } from "next/router";
 import { PREVNEXTBUTTONSTYLES } from "@/utils/STATIC-VARIABLES";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
 
 interface ImageCarouselProps {
   images: string[];
@@ -14,6 +15,11 @@ interface ImageCarouselProps {
   showThumbs?: boolean;
   fixedHeight?: boolean;
   priority?: boolean;
+  restrictionProduct?: {
+    pubkey: string;
+    ageRestriction?: 18 | 21;
+    contentWarning?: boolean;
+  };
 }
 
 const NO_IMAGE_PLACEHOLDER = "/no-image-placeholder.png";
@@ -87,6 +93,7 @@ export default function ImageCarousel({
   showThumbs = false,
   fixedHeight = true,
   priority = false,
+  restrictionProduct,
 }: ImageCarouselProps) {
   const router = useRouter();
 
@@ -109,8 +116,8 @@ export default function ImageCarousel({
       ];
     }
 
-    return images.map((image, index) => (
-      <div className={containerClass} key={`image-${index}`}>
+    return images.map((image, index) => {
+      const imageNode = (
         <CarouselImage
           src={image}
           alt={
@@ -122,8 +129,22 @@ export default function ImageCarousel({
           eager={priority && index === 0}
           highPriority={priority && index === 0}
         />
-      </div>
-    ));
+      );
+      return (
+        <div className={containerClass} key={`image-${index}`}>
+          {restrictionProduct ? (
+            <RestrictedMedia
+              product={restrictionProduct}
+              className="h-full w-full"
+            >
+              {imageNode}
+            </RestrictedMedia>
+          ) : (
+            imageNode
+          )}
+        </div>
+      );
+    });
   };
 
   return (

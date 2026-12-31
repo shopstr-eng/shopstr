@@ -162,6 +162,7 @@ export default function DisplayProductModal({
                 showThumbs={productData.images.length > 1}
                 classname="max-h-[80vh]"
                 priority
+                restrictionProduct={productData}
               />
             ) : null}
             <Divider />

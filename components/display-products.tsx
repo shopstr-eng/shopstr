@@ -383,12 +383,7 @@ const DisplayProducts = ({
       )
         return false;
       // Sellers must see all their own listings to edit or delete them.
-      if (
-        !isMyListings &&
-        (!product.currency ||
-          product.images.length === 0 ||
-          product.contentWarning)
-      ) {
+      if (!isMyListings && (!product.currency || product.images.length === 0)) {
         return false;
       }
       if (
