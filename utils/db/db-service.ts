@@ -665,6 +665,39 @@ async function initializeTables(): Promise<void> {
       );
 
       CREATE INDEX IF NOT EXISTS idx_custom_domains_domain ON custom_domains(domain);
+
+      CREATE TABLE IF NOT EXISTS inventory_reservations (
+          id SERIAL PRIMARY KEY,
+          listing_address TEXT NOT NULL,
+          variant_key TEXT NOT NULL DEFAULT '',
+          source_type TEXT NOT NULL CHECK (source_type IN ('mint_quote', 'hodl', 'mcp_order')),
+          source_id TEXT NOT NULL,
+          quantity INTEGER NOT NULL CHECK (quantity > 0),
+          status TEXT NOT NULL DEFAULT 'reserved' CHECK (status IN ('reserved', 'consumed', 'released', 'expired')),
+          expires_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          consumed_at TIMESTAMPTZ,
+          released_at TIMESTAMPTZ,
+          UNIQUE (source_type, source_id, listing_address, variant_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_inventory_reservations_lookup
+          ON inventory_reservations (listing_address, variant_key, status);
+
+      CREATE INDEX IF NOT EXISTS idx_inventory_reservations_expires_at
+          ON inventory_reservations (expires_at)
+          WHERE status = 'reserved';
+
+      CREATE TABLE IF NOT EXISTS listing_inventory_state (
+          listing_address TEXT NOT NULL,
+          variant_key TEXT NOT NULL DEFAULT '',
+          last_published_stock INTEGER,
+          last_event_created_at BIGINT NOT NULL DEFAULT 0,
+          consumed_baseline INTEGER NOT NULL DEFAULT 0,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (listing_address, variant_key)
+      );
     `);
 
     // Migration: Add is_read, order_status, order_id columns to existing message_events tables
@@ -2486,15 +2519,30 @@ export async function markHodlEscrowOrderSettled(
 ): Promise<"settled" | "not-found"> {
   const dbPool = await getInitializedDbPool();
   const client = await dbPool.connect();
+  const normalizedHash = paymentHash.toLowerCase();
 
   try {
     const result = await client.query(
       `UPDATE hodl_escrow_orders
        SET status = 'settled'
        WHERE payment_hash = $1`,
-      [paymentHash.toLowerCase()]
+      [normalizedHash]
     );
-    return (result.rowCount ?? 0) > 0 ? "settled" : "not-found";
+    if ((result.rowCount ?? 0) > 0) {
+      await client.query(
+        `UPDATE inventory_reservations
+         SET status = 'consumed',
+             consumed_at = COALESCE(consumed_at, CURRENT_TIMESTAMP),
+             expires_at = NULL,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE source_type = 'hodl'
+           AND source_id = $1
+           AND status IN ('reserved', 'consumed', 'expired')`,
+        [normalizedHash]
+      );
+      return "settled";
+    }
+    return "not-found";
   } finally {
     client.release();
   }
@@ -2521,15 +2569,29 @@ export async function markHodlEscrowOrderCancelled(
 ): Promise<"cancelled" | "not-found"> {
   const dbPool = await getInitializedDbPool();
   const client = await dbPool.connect();
+  const normalizedHash = paymentHash.toLowerCase();
 
   try {
     const result = await client.query(
       `UPDATE hodl_escrow_orders
        SET status = 'cancelled'
        WHERE payment_hash = $1`,
-      [paymentHash.toLowerCase()]
+      [normalizedHash]
     );
-    return (result.rowCount ?? 0) > 0 ? "cancelled" : "not-found";
+    if ((result.rowCount ?? 0) > 0) {
+      await client.query(
+        `UPDATE inventory_reservations
+         SET status = 'released',
+             released_at = COALESCE(released_at, CURRENT_TIMESTAMP),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE source_type = 'hodl'
+           AND source_id = $1
+           AND status IN ('reserved', 'consumed')`,
+        [normalizedHash]
+      );
+      return "cancelled";
+    }
+    return "not-found";
   } finally {
     client.release();
   }
@@ -2662,6 +2724,30 @@ export async function updateHodlEscrowOrderStatusIfAdvancing(
          SET status = $2
          WHERE payment_hash = $1`,
         [normalizedHash, newStatus]
+      );
+    }
+    if (newStatus === "accepted" || newStatus === "settled") {
+      await client.query(
+        `UPDATE inventory_reservations
+         SET status = 'consumed',
+             consumed_at = COALESCE(consumed_at, CURRENT_TIMESTAMP),
+             expires_at = NULL,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE source_type = 'hodl'
+           AND source_id = $1
+           AND status IN ('reserved', 'consumed', 'expired')`,
+        [normalizedHash]
+      );
+    } else if (newStatus === "cancelled") {
+      await client.query(
+        `UPDATE inventory_reservations
+         SET status = 'released',
+             released_at = COALESCE(released_at, CURRENT_TIMESTAMP),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE source_type = 'hodl'
+           AND source_id = $1
+           AND status IN ('reserved', 'consumed')`,
+        [normalizedHash]
       );
     }
     await client.query("COMMIT");

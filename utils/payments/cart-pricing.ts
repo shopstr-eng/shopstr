@@ -33,6 +33,10 @@ import {
 import { toCashuMintAmountSats } from "@/utils/cashu/payment-amount";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
 import type { CartListingUpdate } from "@/utils/payments/cart-listing-updates";
+import {
+  buildInventoryItemFromProduct,
+  type InventoryItemInput,
+} from "@/utils/db/inventory-service";
 
 const MAX_CART_ITEMS = 50;
 const MAX_ITEM_QUANTITY = 10000;
@@ -158,6 +162,39 @@ export async function computeCartPricing(
   request: CartPricingRequest,
   { requireCurrentListings = false } = {}
 ): Promise<CartPricingResult> {
+  const { pricing } = await computeCartPricingWithInventory(request, {
+    requireCurrentListings,
+  });
+  return pricing;
+}
+
+function aggregateInventoryItems(
+  items: InventoryItemInput[]
+): InventoryItemInput[] {
+  const byKey = new Map<string, InventoryItemInput>();
+  for (const item of items) {
+    const key = `${item.listingAddress}\0${item.variantKey}`;
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.requestedUnits += item.requestedUnits;
+      if (item.eventCreatedAt > existing.eventCreatedAt) {
+        existing.eventCreatedAt = item.eventCreatedAt;
+        existing.publishedStock = item.publishedStock;
+      }
+    } else {
+      byKey.set(key, { ...item });
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+export async function computeCartPricingWithInventory(
+  request: CartPricingRequest,
+  { requireCurrentListings = false } = {}
+): Promise<{
+  pricing: CartPricingResult;
+  inventoryItems: InventoryItemInput[];
+}> {
   if (
     request.formType !== "shipping" &&
     request.formType !== "contact" &&
@@ -212,8 +249,21 @@ export async function computeCartPricing(
       quantity: item.quantity,
       unitPrice: unitPricing.unitPrice,
       currency: unitPricing.currency,
+      selectedSize: unitPricing.selectedSize,
+      selectedBulkOption: unitPricing.selectedBulkOption,
     };
   });
+
+  const inventoryItems = aggregateInventoryItems(
+    resolved.map((entry) =>
+      buildInventoryItemFromProduct(
+        entry.product,
+        entry.quantity,
+        entry.selectedSize,
+        entry.selectedBulkOption
+      )
+    )
+  );
 
   const sellerPubkeys = Array.from(
     new Set(resolved.map((entry) => entry.product.pubkey))
@@ -316,5 +366,8 @@ export async function computeCartPricing(
 
   const amount = toCashuMintAmountSats(sumProductTotalsInSats(breakdown));
 
-  return { amount, breakdown, appliedDiscounts };
+  return {
+    pricing: { amount, breakdown, appliedDiscounts },
+    inventoryItems,
+  };
 }

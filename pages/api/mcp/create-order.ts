@@ -53,6 +53,12 @@ import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
 import { assertMcpEncryptionConfigured } from "@/utils/mcp/secret-encryption";
+import {
+  buildInventoryItemFromProduct,
+  consumeInventoryReservation,
+  releaseInventoryReservation,
+  reserveInventory,
+} from "@/utils/db/inventory-service";
 
 // MCP create-order is on the payment critical path; the per-IP cap is
 // generous so a buyer cannot accidentally lock themselves out across
@@ -764,6 +770,7 @@ async function handleLightningPayment(
     throw error;
   }
 
+  let reserved = false;
   try {
     assertMcpEncryptionConfigured();
     const productAddress = await prepareSellerPayment(
@@ -774,6 +781,27 @@ async function handleLightningPayment(
       idempotencyContext
     );
     if (!productAddress) return;
+
+    const inventoryItem = buildInventoryItemFromProduct(
+      product,
+      quantity,
+      pricingBlock.selectedSpecs?.size
+    );
+    try {
+      const reservationResult = await reserveInventory({
+        sourceType: "mcp_order",
+        sourceId: orderId,
+        items: [inventoryItem],
+        ttlSeconds: 900,
+      });
+      reserved = reservationResult.reserved;
+    } catch (error) {
+      if (error instanceof PricingValidationError) {
+        await releaseIdempotencyAfterEarlyFailure(idempotencyContext);
+        return res.status(400).json({ error: error.message });
+      }
+      throw error;
+    }
 
     const cashuMint = new CashuMint(mint);
     const wallet = new CashuWallet(cashuMint);
@@ -836,6 +864,11 @@ async function handleLightningPayment(
       pricing: pricingBlock,
     });
   } catch (error) {
+    if (reserved) {
+      await releaseInventoryReservation("mcp_order", orderId).catch((err) =>
+        console.error("Failed to release MCP Lightning reservation:", err)
+      );
+    }
     console.error("Lightning invoice generation failed:", error);
     return res.status(500).json({
       error: "Failed to generate Lightning invoice",
@@ -939,21 +972,59 @@ async function handleCashuPayment(
     );
     if (!productAddress) return;
 
-    const settlement = await swapCashuPayment(
-      cashuToken,
-      tokenMintUrl,
-      requiredAmount
+    const inventoryItem = buildInventoryItemFromProduct(
+      product,
+      quantity,
+      pricingBlock.selectedSpecs?.size
     );
+    let reserved = false;
+    try {
+      const reservationResult = await reserveInventory({
+        sourceType: "mcp_order",
+        sourceId: orderId,
+        items: [inventoryItem],
+        ttlSeconds: 900,
+      });
+      reserved = reservationResult.reserved;
+    } catch (error) {
+      if (error instanceof PricingValidationError) {
+        await releaseIdempotencyAfterEarlyFailure(idempotencyContext);
+        return res.status(400).json({ error: error.message });
+      }
+      throw error;
+    }
+
+    let settlement;
+    try {
+      settlement = await swapCashuPayment(
+        cashuToken,
+        tokenMintUrl,
+        requiredAmount
+      );
+    } catch (error) {
+      if (reserved) {
+        await releaseInventoryReservation("mcp_order", orderId).catch((err) =>
+          console.error("Failed to release MCP Cashu reservation:", err)
+        );
+      }
+      throw error;
+    }
 
     // From here the buyer's token is spent. If the order cannot be finished,
     // the buyer gets everything back in `refundToken`.
-    const refund = (error: string) =>
-      res.status(502).json({
+    const refund = async (error: string) => {
+      if (reserved) {
+        await releaseInventoryReservation("mcp_order", orderId).catch((err) =>
+          console.error("Failed to release refunded MCP reservation:", err)
+        );
+      }
+      return res.status(502).json({
         error,
         refundToken: settlement.refundToken,
         refundAmount: settlement.refundAmount,
         currency: "sats",
       });
+    };
 
     let order;
     try {
@@ -972,7 +1043,7 @@ async function handleCashuPayment(
       );
     } catch (error) {
       console.error("Failed to record Cashu order:", error);
-      return refund(
+      return await refund(
         "Order could not be recorded. Use refundToken to recover your sats."
       );
     }
@@ -997,7 +1068,7 @@ async function handleCashuPayment(
         (updateError) =>
           console.error("Failed to mark order as failed:", updateError)
       );
-      return refund(
+      return await refund(
         "Payment could not be delivered to the seller. Use refundToken to recover your sats."
       );
     }
@@ -1008,6 +1079,12 @@ async function handleCashuPayment(
       await updateMcpOrderPayment(orderId, `paid_${orderId}`, "paid");
     } catch (error) {
       console.error("Failed to mark Cashu order as paid:", error);
+    }
+
+    if (reserved) {
+      await consumeInventoryReservation("mcp_order", orderId).catch((err) =>
+        console.error("Failed to consume MCP Cashu inventory:", err)
+      );
     }
 
     return res.status(201).json({
