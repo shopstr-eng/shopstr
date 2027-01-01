@@ -139,6 +139,8 @@ interface OrderData {
   buyerPubkey: string;
   productAddress: string;
   amount: number;
+  // False when `amount` is only the listing's current price.
+  hasReportedAmount?: boolean;
   hasSellerPayout?: boolean;
   sellerPayout?: SellerPayout;
   // Used to identify the latest message for status updates.
@@ -653,6 +655,14 @@ const OrdersDashboard = ({
             const hasAmount = isSellerPayment
               ? hasSellerPayout
               : Number.isFinite(amount) && amount > 0;
+            // Cart receipts have no payment tag and, like Lightning and escrow
+            // ones, carry sats. Single-item receipts carry the listing's
+            // currency.
+            const isSatsReceipt =
+              subject === "order-receipt" &&
+              ["", "lightning", "hodl"].includes(paymentType);
+            const isSatsAmount =
+              hasSellerPayout || (hasAmount && isSatsReceipt);
 
             const paymentMethod = resolveExplicitPaymentMethod(
               isFeeChange ? undefined : paymentType
@@ -679,6 +689,7 @@ const OrdersDashboard = ({
               buyerPubkey,
               productAddress,
               amount: hasAmount ? amount : productPrice * (quantity ?? 1),
+              hasReportedAmount: hasAmount,
               hasSellerPayout,
               sellerPayout,
               timestamp: messageEvent.created_at,
@@ -701,7 +712,7 @@ const OrdersDashboard = ({
               paymentProof,
               subject,
               isSale,
-              currency: hasSellerPayout ? "sats" : productCurrency,
+              currency: isSatsAmount ? "sats" : productCurrency,
               donationAmount,
               donationPercentage,
               sellerPubkey: merchantPubkey || undefined,
@@ -774,7 +785,9 @@ const OrdersDashboard = ({
           );
           const amountSource =
             order.hasSellerPayout ||
-            (!existing.hasSellerPayout && order.amount > 0)
+            (!existing.hasSellerPayout &&
+              order.amount > 0 &&
+              (order.hasReportedAmount || !existing.hasReportedAmount))
               ? order
               : existing;
 
@@ -807,6 +820,7 @@ const OrdersDashboard = ({
             quantity: Math.max(order.quantity ?? 1, existing.quantity ?? 1),
             amount: amountSource.amount,
             currency: amountSource.currency,
+            hasReportedAmount: amountSource.hasReportedAmount,
             hasSellerPayout: amountSource.hasSellerPayout,
             sellerPayout: mergeReportedPayouts(
               existing.sellerPayout,
