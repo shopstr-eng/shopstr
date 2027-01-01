@@ -22,6 +22,7 @@ import {
 import { recordRequest } from "@/utils/mcp/metrics";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { withMintRetry } from "@/utils/cashu/mint-retry-service";
+import { consumeInventoryReservation } from "@/utils/db/inventory-service";
 
 // Polled by clients waiting for invoice settlement; the cap is generous
 // because polling cadence + retries can stack, but bounded so an open
@@ -273,6 +274,9 @@ export default async function handler(
     }
 
     await updateMcpOrderPayment(orderId, `ln_${payment.quote_id}`, "paid");
+    await consumeInventoryReservation("mcp_order", orderId).catch((error) =>
+      console.error("Failed to consume MCP order inventory:", error)
+    );
     await setMcpLightningToken(orderId, null).catch((error) =>
       console.error("Failed to clear delivered payment token:", error)
     );

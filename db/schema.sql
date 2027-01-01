@@ -394,3 +394,40 @@ CREATE TABLE IF NOT EXISTS hodl_checkout_requests (
 CREATE INDEX IF NOT EXISTS idx_hodl_escrow_payouts_attention
   ON hodl_escrow_payouts(status)
   WHERE status IN ('failed', 'abandoned');
+
+-- Server-side inventory reservations and consumption per stable listing
+-- identity (30402:<seller_pubkey>:<d_tag>) and optional variant (size:<name>).
+CREATE TABLE IF NOT EXISTS inventory_reservations (
+    id SERIAL PRIMARY KEY,
+    listing_address TEXT NOT NULL,
+    variant_key TEXT NOT NULL DEFAULT '',
+    source_type TEXT NOT NULL CHECK (source_type IN ('mint_quote', 'hodl', 'mcp_order')),
+    source_id TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    status TEXT NOT NULL DEFAULT 'reserved' CHECK (status IN ('reserved', 'consumed', 'released', 'expired')),
+    expires_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    consumed_at TIMESTAMPTZ,
+    released_at TIMESTAMPTZ,
+    UNIQUE (source_type, source_id, listing_address, variant_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_inventory_reservations_lookup
+    ON inventory_reservations (listing_address, variant_key, status);
+
+CREATE INDEX IF NOT EXISTS idx_inventory_reservations_expires_at
+    ON inventory_reservations (expires_at)
+    WHERE status = 'reserved';
+
+-- Tracks seller listing stock revisions so edits don't double-count or
+-- forget prior sales, and restocking from 0 baselines prior consumed units.
+CREATE TABLE IF NOT EXISTS listing_inventory_state (
+    listing_address TEXT NOT NULL,
+    variant_key TEXT NOT NULL DEFAULT '',
+    last_published_stock INTEGER,
+    last_event_created_at BIGINT NOT NULL DEFAULT 0,
+    consumed_baseline INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (listing_address, variant_key)
+);

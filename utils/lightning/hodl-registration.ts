@@ -34,6 +34,12 @@ import {
   PricingValidationError,
 } from "@/utils/payments/listing-pricing";
 import { ListingNotFoundError } from "@/utils/payments/listing-resolution";
+import {
+  assertInventoryAvailable,
+  buildInventoryItemFromProduct,
+  releaseInventoryReservation,
+  reserveInventory,
+} from "@/utils/db/inventory-service";
 
 const HEX_32_BYTE = /^[0-9a-f]{64}$/i;
 const PREIMAGE_BYTES = 32;
@@ -328,6 +334,7 @@ export async function createHodlOrder(
   // the checkout UI and posts an arbitrary amount is rejected exactly like one
   // that tampered with the UI's value.
   let details: HodlOrderDetails;
+  let inventoryItem: ReturnType<typeof buildInventoryItemFromProduct>;
   try {
     const authoritative = await quoteHodlOrder(body);
     details = {
@@ -341,6 +348,12 @@ export async function createHodlOrder(
       selectedBulkOption: authoritative.pricing.selectedBulkOption,
       fulfillment: body.fulfillment,
     };
+    inventoryItem = buildInventoryItemFromProduct(
+      authoritative.product,
+      body.quantity ?? 1,
+      authoritative.pricing.selectedSize,
+      authoritative.pricing.selectedBulkOption
+    );
     assertClientAmountMatchesAuthoritative({
       requestedAmountSats: body.amountSats,
       authoritativeAmountSats: authoritative.amountSats,
@@ -377,6 +390,20 @@ export async function createHodlOrder(
   const preimage = randomBytes(PREIMAGE_BYTES).toString("hex");
   const paymentHash = paymentHashFromPreimage(preimage);
 
+  let reserved = false;
+  try {
+    const res = await reserveInventory({
+      sourceType: "hodl",
+      sourceId: paymentHash,
+      items: [inventoryItem],
+      ttlSeconds: INVOICE_EXPIRY_SECONDS,
+      client: transactionClient,
+    });
+    reserved = res.reserved;
+  } catch (error) {
+    return respondForPricingError(error);
+  }
+
   let invoice: string;
   try {
     const created = await provider.createHoldInvoice({
@@ -387,6 +414,15 @@ export async function createHodlOrder(
     });
     invoice = created.invoice;
   } catch (error) {
+    if (reserved) {
+      await releaseInventoryReservation(
+        "hodl",
+        paymentHash,
+        transactionClient
+      ).catch((err) =>
+        console.error("Failed to release hodl inventory reservation:", err)
+      );
+    }
     // Nothing has been written yet, and nothing will be: the row is a record
     // of an invoice that exists. The buyer retries and gets a fresh preimage.
     console.error("Failed to create hold invoice:", error);
@@ -409,6 +445,15 @@ export async function createHodlOrder(
     );
 
     if (result === "conflict") {
+      if (reserved) {
+        await releaseInventoryReservation(
+          "hodl",
+          paymentHash,
+          transactionClient
+        ).catch((err) =>
+          console.error("Failed to release hodl inventory reservation:", err)
+        );
+      }
       return respond(409, {
         error: "Hodl escrow order is already registered with different details",
       });
@@ -419,6 +464,15 @@ export async function createHodlOrder(
     // whole thing the hold invoice exists to prevent.
     return respond(result === "created" ? 201 : 200, { invoice, paymentHash });
   } catch {
+    if (reserved) {
+      await releaseInventoryReservation(
+        "hodl",
+        paymentHash,
+        transactionClient
+      ).catch((err) =>
+        console.error("Failed to release hodl inventory reservation:", err)
+      );
+    }
     // The invoice outlives the failed write, but it is `open`, unpaid, and
     // its payment request was never returned to anyone — nobody can pay into
     // it, and it expires on its own.
@@ -461,5 +515,13 @@ export async function quoteHodlOrder(body: HodlOrderRequestBody) {
     });
     authoritative.amountSats = priced.amount;
   }
+  await assertInventoryAvailable([
+    buildInventoryItemFromProduct(
+      authoritative.product,
+      body.quantity ?? 1,
+      authoritative.pricing.selectedSize,
+      authoritative.pricing.selectedBulkOption
+    ),
+  ]);
   return authoritative;
 }

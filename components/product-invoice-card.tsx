@@ -246,9 +246,17 @@ export default function ProductInvoiceCard({
     state.cancelled = true;
     const quoteId = state.activeQuoteId;
     if (!quoteId) return;
+    state.activeQuoteId = null;
     const existing = getPendingMintQuotes().find((q) => q.quoteId === quoteId);
     if (existing && existing.status === "awaiting_payment") {
       removePendingMintQuote(quoteId);
+      void Promise.resolve(
+        fetch("/api/payments/release-mint-quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ quoteId }),
+        })
+      ).catch(() => {});
     }
   }, []);
 
@@ -1556,6 +1564,13 @@ export default function ProductInvoiceCard({
             invoice: existing?.invoice ?? "",
             status: "paid_unclaimed",
           });
+          void Promise.resolve(
+            fetch("/api/payments/confirm-mint-quote", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ quoteId: hash }),
+            })
+          ).catch(() => {});
           try {
             const proofs = await withMintRetry(
               () => wallet.mintProofsBolt11(newPrice, hash),
