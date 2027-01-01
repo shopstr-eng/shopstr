@@ -512,6 +512,42 @@ describe("form validity (useEffect)", () => {
 
     await waitFor(() => expect(payButton).toBeEnabled());
   });
+
+  it("does not show Pickup Details for N/A or non-pickup contact orders", () => {
+    for (const shippingType of ["N/A", undefined] as const) {
+      const view = renderProductInvoiceCard({
+        shippingType,
+        pickupLocations: [],
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+
+      expect(screen.queryByText("Pickup Details")).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/This listing supports pickup/i)
+      ).not.toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it("shows Pickup Details for Pickup and Free/Pickup orders without pickup locations", () => {
+    const pickupOnly = renderProductInvoiceCard({
+      shippingType: "Pickup",
+      pickupLocations: [],
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+    expect(screen.getByText("Pickup Details")).toBeInTheDocument();
+    expect(
+      screen.getByText(/This listing supports pickup/i)
+    ).toBeInTheDocument();
+    pickupOnly.unmount();
+
+    renderProductInvoiceCard({
+      shippingType: "Free/Pickup",
+      pickupLocations: [],
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Pickup/i }));
+    expect(screen.getByText("Pickup Details")).toBeInTheDocument();
+  });
 });
 
 describe("onFormSubmit — payment method dispatch", () => {
@@ -1778,6 +1814,64 @@ describe("payment-confirmed session summary", () => {
     expect(summary.paymentMethod).toBe("lightning");
     expect(summary.orderId).toBeTruthy();
   }, 10000);
+
+  it.each([
+    ["the shipping cost of a sats listing", "SATS", 1000, 100, 1100, "100"],
+    ["a USD shipping cost in sats", "USD", 10, 2, 12000, "2000"],
+    ["no shipping cost when it was waived", "USD", 10, 0, 10000, undefined],
+  ])(
+    "saves %s in the order summary",
+    async (_case, currency, price, shippingCost, amount, expected) => {
+      const { setInvoiceIsPaid } = renderProductInvoiceCard({
+        shippingType: "Added Cost",
+        currency,
+        price,
+        shippingCost: shippingCost || 2,
+      });
+      const quote = makeMintQuoteResponse({
+        amount,
+        pricing: {
+          currency,
+          unitPrice: price,
+          subtotal: price,
+          shippingCost,
+          total: price + shippingCost,
+        },
+      });
+      mockFetchJsonOnce(quote);
+      selectShipping();
+      fillShippingForm({
+        Name: "Ada Lovelace",
+        Address: "123 Main St",
+        City: "Metropolis",
+        "Postal Code": "12345",
+        "State/Province": "NY",
+        Country: "USA",
+      });
+      const payButton = screen.getByRole("button", {
+        name: /Pay with Lightning/,
+      });
+      await waitFor(() => expect(payButton).toBeEnabled());
+
+      mockGetSatoshiValue.mockResolvedValue(amount);
+      mockFetchJsonOnce(quote);
+      stubPaidWallet();
+      fireEvent.click(payButton);
+
+      await waitFor(() => expect(setInvoiceIsPaid).toHaveBeenCalledWith(true), {
+        timeout: 8000,
+      });
+      await waitFor(() =>
+        expect(sessionStorage.getItem("orderSummary")).not.toBeNull()
+      );
+
+      const summary = JSON.parse(sessionStorage.getItem("orderSummary")!);
+      expect(summary.amount).toBe(String(amount));
+      expect(summary.currency).toBe("sats");
+      expect(summary.shippingCost).toBe(expected);
+    },
+    10000
+  );
 
   it("sends the order/contact message via ChatsContext.addNewlyCreatedMessageEvent", async () => {
     mockGetLocalStorageData.mockReturnValue({ ...DEFAULT_LOCAL_STORAGE_DATA });

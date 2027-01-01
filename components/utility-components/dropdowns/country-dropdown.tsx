@@ -2,7 +2,14 @@ import { useMemo } from "react";
 import { Select, SelectItem, SelectSection } from "@heroui/react";
 import locations from "../../../public/locationSelection.json";
 
-const CountryDropdown = ({ _value, ...props }: { [x: string]: any }) => {
+const CountryDropdown = ({ value, ...props }: { [x: string]: any }) => {
+  // Saved addresses can hold a country typed as free text (e.g. "USA"). List it
+  // too, so the field shows the country the order will use.
+  const unlistedCountry =
+    value && !locations.countries.some(({ country }) => country === value)
+      ? value
+      : undefined;
+
   const countryOptions = useMemo(() => {
     const headingClasses =
       "flex w-full py-1.5 px-2 dark:bg-dark-bg bg-light-bg shadow-small rounded-small";
@@ -15,7 +22,10 @@ const CountryDropdown = ({ _value, ...props }: { [x: string]: any }) => {
         }}
         className="text-light-text dark:text-dark-text"
       >
-        {locations.countries.map((country) => {
+        {[
+          ...(unlistedCountry ? [{ country: unlistedCountry }] : []),
+          ...locations.countries,
+        ].map((country) => {
           return (
             <SelectItem
               key={country.country}
@@ -30,10 +40,14 @@ const CountryDropdown = ({ _value, ...props }: { [x: string]: any }) => {
       </SelectSection>
     );
     return [countryOptions];
-  }, []);
+  }, [unlistedCountry]);
 
   return (
-    <Select {...props} className="text-light-text dark:text-dark-text mt-2">
+    <Select
+      {...props}
+      selectedKeys={value ? [value] : []}
+      className="text-light-text dark:text-dark-text mt-2"
+    >
       {countryOptions}
     </Select>
   );

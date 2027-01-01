@@ -427,6 +427,15 @@ describe("pricing passthrough to ProductInvoiceCard", () => {
     expect(props.productData.price).toBe(800);
   });
 
+  it("does not mark a Buy Now order as a bundle when no bundle is selected", () => {
+    renderCheckoutCard({ price: 1000, currency: "SATS" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Buy Now" }));
+
+    const props = latestCallProps(mockProductInvoiceCard);
+    expect(props.selectedBulkOption).toBeUndefined();
+  });
+
   it("resolves volumePrice/weightPrice/bulkPrice from the matching productData map when a selection is active", () => {
     renderCheckoutCard(
       makeVariantProduct({
@@ -456,6 +465,27 @@ describe("pricing passthrough to ProductInvoiceCard", () => {
     renderCheckoutCard(makeVariantProduct());
 
     fireEvent.click(screen.getByRole("button", { name: "S" }));
+    fireEvent.click(screen.getByRole("button", { name: "500ml" }));
+    fireEvent.click(screen.getByRole("button", { name: "1kg" }));
+    fireEvent.click(screen.getByRole("button", { name: "bulk-5" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Buy Now" }));
+
+    const props = latestCallProps(mockProductInvoiceCard);
+    expect(props.productData.selectedBulkOption).toBeUndefined();
+    expect(props.productData.bulkPrice).toBeUndefined();
+  });
+
+  it("drops a bundle with more units than the listing's Gamma stock tag", () => {
+    renderCheckoutCard(
+      makeVariantProduct({
+        sizes: [],
+        sizeQuantities: new Map(),
+        stock: 2,
+        quantity: 10,
+      })
+    );
+
     fireEvent.click(screen.getByRole("button", { name: "500ml" }));
     fireEvent.click(screen.getByRole("button", { name: "1kg" }));
     fireEvent.click(screen.getByRole("button", { name: "bulk-5" }));

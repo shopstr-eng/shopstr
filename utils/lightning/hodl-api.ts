@@ -1,5 +1,5 @@
 import { NostrManager } from "@/utils/nostr/nostr-manager";
-import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
+import { getDefaultRelays } from "@/utils/nostr/relay-config";
 import type {
   AuthorizedHodlConfirmation,
   AuthorizedHodlRelease,
@@ -43,7 +43,7 @@ export function parseRequestBody(body: unknown): HodlPaymentHashBody | null {
 }
 
 export function createServerNostrManager(): NostrManager {
-  return new NostrManager(withBlastr(getDefaultRelays()), {
+  return new NostrManager(getDefaultRelays(), {
     connectionTimeout: 10_000,
     keepAliveTime: 60_000,
     gcInterval: 60_000,

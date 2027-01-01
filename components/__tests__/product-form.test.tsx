@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import ProductForm from "../product-form";
 import {
   makeProductData,
@@ -9,7 +9,10 @@ import {
   finalizeAndSendNostrEvent,
   PostListing,
 } from "@/utils/nostr/nostr-helper-functions";
-import { parseTags } from "@/utils/parsers/product-parser-functions";
+import {
+  parseTags,
+  type ProductData,
+} from "@/utils/parsers/product-parser-functions";
 import { requireAvailableListing } from "@/utils/payments/listing-pricing";
 import type { NostrEvent } from "@/utils/types/types";
 
@@ -52,7 +55,21 @@ jest.mock("@heroui/react", () => {
         {errorMessage && <span role="alert">{errorMessage}</span>}
       </>
     ),
-    Select: () => null,
+    Select: ({
+      "aria-label": label,
+      selectedKeys,
+      defaultSelectedKeys,
+      onChange,
+    }: ComponentProps<"input"> & {
+      selectedKeys?: Iterable<string>;
+      defaultSelectedKeys?: Iterable<string>;
+    }) => (
+      <input
+        aria-label={label}
+        value={[...(selectedKeys ?? defaultSelectedKeys ?? [])].join()}
+        onChange={onChange}
+      />
+    ),
     SelectSection: content,
     SelectItem: () => null,
     Textarea: ({
@@ -90,14 +107,25 @@ jest.mock("react-responsive-carousel", () => ({
 }));
 jest.mock(
   "../utility-components/dropdowns/location-dropdown",
-  () => () => null
+  () =>
+    ({ onChange, value }: ComponentProps<"input">) => (
+      <input aria-label="Location" value={value ?? ""} onChange={onChange} />
+    )
 );
 jest.mock(
   "../utility-components/modals/confirm-action-modal",
   () => () => null
 );
 jest.mock("../utility-components/file-uploader", () => ({
-  FileUploaderButton: () => null,
+  FileUploaderButton: ({
+    imgCallbackOnUpload,
+  }: {
+    imgCallbackOnUpload: (url: string) => void;
+  }) => (
+    <button type="button" onClick={() => imgCallbackOnUpload("new.jpg")}>
+      Upload
+    </button>
+  ),
 }));
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   getStoredRelays: () => ["wss://relay.example"],
@@ -115,7 +143,11 @@ const previousEvent: NostrEvent = {
   sig: "sig",
 };
 
-function renderEdit(event: NostrEvent, d?: string) {
+function renderEdit(
+  event: NostrEvent,
+  d?: string,
+  overrides?: Partial<ProductData>
+) {
   const handleDelete = jest.fn();
   const addNewlyCreatedProductEvent = jest.fn();
   const removeDeletedProductEvent = jest.fn();
@@ -138,6 +170,7 @@ function renderEdit(event: NostrEvent, d?: string) {
         weightPrices: parseTags(event)?.weightPrices,
         bulkPrices: parseTags(event)?.bulkPrices,
         rawEvent: event,
+        ...overrides,
       })}
       handleModalToggle={jest.fn()}
       handleDelete={handleDelete}
@@ -238,6 +271,40 @@ it("turns off flash sale broadcasting when the seller hides a listing", async ()
   expect(finalizeAndSendNostrEvent).not.toHaveBeenCalled();
 });
 
+it("gives separate listings with the same name different addresses", async () => {
+  jest.mocked(PostListing).mockResolvedValue(previousEvent);
+  renderWithCheckoutContext(
+    <ProductForm showModal handleModalToggle={jest.fn()} />,
+    { signer: { pubkey: previousEvent.pubkey } }
+  );
+  for (const description of ["Blue ceramic mug", "Green ceramic mug"]) {
+    fireEvent.click(screen.getAllByRole("button", { name: "Upload" })[0]!);
+    for (const [field, value] of Object.entries({
+      "Product name": "Mug",
+      Description: description,
+      Price: "500",
+      Location: "USA",
+      Category: "Art",
+    })) {
+      fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "List Product" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Product name")).toHaveValue("")
+    );
+  }
+
+  const addresses = jest.mocked(PostListing).mock.calls.map(([tags]) => {
+    const d = tags.find(([key]) => key === "d")?.[1];
+    expect(d).toBeTruthy();
+    expect(tags.find(([key]) => key === "client")?.[2]).toBe(
+      `31990:${previousEvent.pubkey}:${d}`
+    );
+    return d;
+  });
+  expect(new Set(addresses).size).toBe(2);
+});
+
 it("publishes an edit at the same address and only removes the old card locally", async () => {
   const { handleDelete, removeDeletedProductEvent } = await saveEdit(
     previousEvent,
@@ -290,6 +357,97 @@ it.each(["0", "0.5"])(
     expect(PostListing).not.toHaveBeenCalled();
   }
 );
+
+describe("listings without a valid price or currency", () => {
+  function renderPriceEdit(priceTag?: string[]) {
+    const event = {
+      ...previousEvent,
+      tags: [...previousEvent.tags, ...(priceTag ? [priceTag] : [])],
+    };
+    const parsed = parseTags(event)!;
+    renderEdit(event, "my-listing", {
+      price: parsed.price,
+      currency: parsed.currency,
+    });
+  }
+  const priceInput = () => screen.getByRole("spinbutton", { name: "Price" });
+
+  it("edits a listing with no currency in the default currency", async () => {
+    renderPriceEdit(["price", "25"]);
+    expect(priceInput()).toHaveValue(25);
+    expect(screen.getByRole("combobox")).toHaveValue("SAT");
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+      "price",
+      "25",
+      "SAT",
+    ]);
+  });
+
+  it.each([
+    ["no price tag", undefined, "SAT"],
+    ["an invalid price", ["price", "ask me", "USD"], "USD"],
+  ])(
+    "asks for a price when the listing has %s",
+    async (_case, priceTag, currency) => {
+      renderPriceEdit(priceTag);
+      expect(priceInput()).toHaveValue(null);
+      submitEdit();
+      expect(
+        await screen.findByText("A price is required.")
+      ).toBeInTheDocument();
+      expect(PostListing).not.toHaveBeenCalled();
+
+      fireEvent.change(priceInput(), { target: { value: "40" } });
+      submitEdit();
+      await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+      expect(
+        jest
+          .mocked(PostListing)
+          .mock.calls[0]![0].filter(([name]) => name === "price")
+      ).toEqual([["price", "40", currency]]);
+    }
+  );
+
+  it.each([
+    ["BTC", ["price", "0.5", "BTC"]],
+    ["usd", ["price", "25", "usd"]],
+  ])(
+    "shows and publishes the unlisted currency %s",
+    async (currency, priceTag) => {
+      renderPriceEdit(priceTag);
+      expect(screen.getByRole("combobox")).toHaveValue(currency);
+
+      fireEvent.change(priceInput(), { target: { value: "50000" } });
+      submitEdit();
+      await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+      expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+        "price",
+        "50000",
+        currency,
+      ]);
+    }
+  );
+
+  it("lets the seller switch from an unlisted currency", async () => {
+    renderPriceEdit(["price", "0.5", "BTC"]);
+    fireEvent.change(priceInput(), { target: { value: "50000" } });
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "SAT" },
+    });
+    expect(screen.getByRole("combobox")).toHaveValue("SAT");
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+      "price",
+      "50000",
+      "SAT",
+    ]);
+  });
+});
 
 it("keeps a listing sold out after a description edit", async () => {
   renderEdit(
@@ -524,5 +682,170 @@ describe("bulk tiers", () => {
       "Each bulk tier needs a different number of units."
     );
     expect(PostListing).not.toHaveBeenCalled();
+  });
+});
+
+describe("saved tags", () => {
+  // In the order the form writes them.
+  const formTags = [
+    ["d", "my-listing"],
+    ["alt", "Product listing: Knife"],
+    [
+      "client",
+      "Shopstr",
+      "31990:seller_pubkey:my-listing",
+      "wss://relay.example",
+    ],
+    ["title", "Knife"],
+    ["summary", "A knife"],
+    ["price", "50", "USD"],
+    ["location", "Online"],
+    ["shipping", "Pickup", "0", "USD"],
+    ["visibility", "hidden"],
+    ["image", "https://example.com/a.jpg"],
+    ["t", "Art"],
+    ["t", "shopstr"],
+    ["quantity", "5"],
+    ["size", "SM", "3"],
+    ["size", "MD", "0"],
+    ["volume", "Pint", "10"],
+    ["weight", "1kg", "20"],
+    ["bulk", "2", "18"],
+    ["condition", "New"],
+    ["status", "active"],
+    ["required", "Name"],
+    ["restrictions", "US only"],
+    ["valid_until", "1899999960"],
+    ["pickup_location", "Market"],
+  ];
+  const otherTags = [
+    ["content-warning", "weapons"],
+    ["L", "content-warning"],
+    ["l", "weapons", "content-warning"],
+    ["shipping_option", "30406:seller_pubkey:eu", "5"],
+    ["shipping_option", "30406:seller_pubkey:us"],
+    ["subscription_frequency", "weekly", "monthly"],
+    ["a", "30405:seller_pubkey:knives"],
+    ["stock", "5"],
+    ["g", "u33"],
+    ["expiration", "1899999960"],
+  ];
+  const replacedTags = [
+    ["alt", "Product listing: Old title"],
+    ["client", "Other client"],
+    ["required_customer_info", "Name"],
+    ["published_at", "1700000000"],
+  ];
+
+  function renderFullEdit() {
+    const event = {
+      ...previousEvent,
+      tags: [...otherTags, ...replacedTags, ...formTags],
+    };
+    renderEdit(event, "my-listing", parseTags(event));
+    toggleAdditionalOptions();
+  }
+
+  const change = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+  async function savedTags() {
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    return jest.mocked(PostListing).mock.calls[0]![0];
+  }
+
+  it("keeps the tags the form does not know and writes its own once", async () => {
+    renderFullEdit();
+    submitEdit();
+
+    const tags = await savedTags();
+    expect(tags).toEqual([...formTags, ...otherTags]);
+    expect(parseTags({ ...previousEvent, tags })?.contentWarning).toBe(true);
+  });
+
+  it("removes every field the seller clears and the tags that repeat it", async () => {
+    renderFullEdit();
+    change("Location", "Berlin");
+    change("Shipping Option", "Free");
+    for (const label of [
+      "Quantity",
+      "Sizes",
+      "Volumes",
+      "Weights",
+      "Condition",
+      "Status",
+      "Required Customer Information",
+      "Restrictions",
+      "Valid Until (Optional)",
+    ]) {
+      change(label, "");
+    }
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide listing" }));
+    // The bulk pricing switch has no label.
+    fireEvent.click(screen.getByRole("checkbox", { name: "" }));
+    submitEdit();
+
+    expect((await savedTags()).map(([name]) => name).join(" ")).toBe(
+      "d alt client title summary price location shipping image t t " +
+        "content-warning L l shipping_option shipping_option " +
+        "subscription_frequency a"
+    );
+  });
+
+  it("starts Quantity from Gamma stock and drops stale stock when restocking to the old quantity value", async () => {
+    const event = {
+      ...previousEvent,
+      tags: [...formTags, ["stock", "0"]],
+    };
+    renderEdit(event, "my-listing", parseTags(event));
+    toggleAdditionalOptions();
+
+    expect(screen.getByLabelText("Quantity")).toHaveValue(0);
+
+    change("Quantity", "5");
+    submitEdit();
+
+    const tags = await savedTags();
+    expect(tags.some(([name]) => name === "stock")).toBe(false);
+    expect(tags).toEqual(expect.arrayContaining([["quantity", "5"]]));
+    expect(parseTags({ ...previousEvent, tags })?.stock).toBe(5);
+  });
+
+  it("writes the same tags as before for a new listing", async () => {
+    jest.mocked(PostListing).mockResolvedValue(previousEvent);
+    renderWithCheckoutContext(
+      <ProductForm showModal handleModalToggle={jest.fn()} />,
+      { product: { addNewlyCreatedProductEvent: jest.fn() } }
+    );
+    toggleAdditionalOptions();
+    fireEvent.click(screen.getAllByRole("button", { name: "Upload" })[0]!);
+    change("Product name", "Shirt");
+    change("Description", "A shirt");
+    change("Price", "50");
+    change("Location", "Online");
+    change("Category", "Art");
+    change("Sizes", "SM,MD");
+    fireEvent.change(
+      within(screen.getByText("SM:").parentElement!).getByRole("spinbutton"),
+      { target: { value: "3" } }
+    );
+    fireEvent.click(screen.getByRole("button", { name: "List Product" }));
+
+    expect(await savedTags()).toEqual([
+      ["d", expect.any(String)],
+      ["alt", "Product listing: Shirt"],
+      ["client", "Shopstr", expect.any(String), "wss://relay.example"],
+      ["title", "Shirt"],
+      ["summary", "A shirt"],
+      ["price", "50", "SAT"],
+      ["location", "Online"],
+      ["shipping", "N/A", "0", "SAT"],
+      ["image", "new.jpg"],
+      ["t", "Art"],
+      ["t", "shopstr"],
+      ["size", "SM", "3"],
+      ["size", "MD", "0"],
+      ["status", "active"],
+    ]);
   });
 });

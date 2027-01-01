@@ -1,4 +1,5 @@
-import { useState, useEffect, useContext, useMemo } from "react";
+import { useState, useEffect, useContext, useMemo, useRef } from "react";
+import { getSatoshiValue } from "@getalby/lightning-tools";
 import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { NostrEvent } from "../utils/types/types";
 import {
@@ -28,9 +29,15 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { getListingSlug } from "@/utils/url-slugs";
 import {
+  countMyListingsByStatus,
   getNip19SearchType,
   isProductDiscoverable,
+  MyListingStatusCounts,
+  MyListingStatusFilter,
+  productMatchesStatusFilter,
   productSatisfiesAllFilters,
+  ProductSortOption,
+  sortProducts,
 } from "@/utils/parsers/product-filter-helpers";
 import { fetchNip50ProductSearch } from "@/utils/nostr/fetch-service";
 import {
@@ -50,25 +57,37 @@ import {
 } from "@/utils/storage";
 import { nip19 } from "nostr-tools";
 
+const FIAT_RATE_QUOTE_AMOUNT = 1_000_000;
+
 const DisplayProducts = ({
   focusedPubkey,
   selectedCategories,
   selectedLocation,
   selectedSearch,
+  sortBy,
+  isSortReady = true,
+  statusFilter,
   wotFilter,
   isMyListings,
   setCategories,
   onFilteredProductsChange,
+  onMyListingsCountsChange,
+  onClearFilters,
   searchBarRef,
 }: {
   focusedPubkey?: string;
   selectedCategories: Set<string>;
   selectedLocation: string;
   selectedSearch: string;
+  sortBy?: ProductSortOption;
+  isSortReady?: boolean;
+  statusFilter?: MyListingStatusFilter;
   wotFilter?: boolean;
   isMyListings?: boolean;
   setCategories?: (categories: string[]) => void;
   onFilteredProductsChange?: (products: ProductData[]) => void;
+  onMyListingsCountsChange?: (counts: MyListingStatusCounts) => void;
+  onClearFilters?: () => void;
   searchBarRef?: React.RefObject<HTMLDivElement | null>;
 }) => {
   const [productEvents, setProductEvents] = useState<ProductData[]>([]);
@@ -103,6 +122,17 @@ const DisplayProducts = ({
   const [filteredFrom, setFilteredFrom] = useState<ProductData[] | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   const [isInitialized, setIsInitialized] = useState(false);
+  const currencyRatesRef = useRef<Record<string, number>>({});
+  const inFlightCurrenciesRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+  const [satsPerUnitByCurrency, setSatsPerUnitByCurrency] = useState<
+    Record<string, number>
+  >({});
+  const prevSortByRef = useRef<ProductSortOption | undefined>(sortBy);
+  const wasSortReadyRef = useRef(isSortReady);
+  const prevStatusFilterRef = useRef<MyListingStatusFilter | undefined>(
+    statusFilter
+  );
 
   const router = useRouter();
 
@@ -135,23 +165,85 @@ const DisplayProducts = ({
     .filter(Boolean)
     .join("|");
 
-  // Load saved page from session storage on mount
+  // Load saved page from session storage
   useEffect(() => {
     if (typeof window !== "undefined") {
       const storageKey = focusedPubkey
         ? createStorageKey(STORAGE_KEY_PREFIXES.MARKETPLACE_PAGE, focusedPubkey)
         : STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL;
-      const savedPage = storage.getSessionItem(storageKey);
-      if (savedPage) {
-        const pageNum = parseInt(savedPage, 10);
-        if (!isNaN(pageNum) && pageNum > 0) {
-          setCurrentPage(pageNum);
-        }
-      }
+      const savedPage = parseInt(storage.getSessionItem(storageKey) ?? "", 10);
+      // Without a saved page, start at 1 and not at the previous shop's page
+      setCurrentPage(savedPage > 0 ? savedPage : 1);
       setIsInitialized(true);
     }
   }, [focusedPubkey]);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sortBy !== "price-asc" && sortBy !== "price-desc") return;
+    if (!productEvents || productEvents.length === 0) return;
+
+    const currenciesToFetch = Array.from(
+      new Set(
+        productEvents
+          .map((product) => (product.currency || "").trim().toUpperCase())
+          .filter(
+            (currency) =>
+              currency !== "" &&
+              currency !== "SAT" &&
+              currency !== "SATS" &&
+              currency !== "BTC" &&
+              currencyRatesRef.current[currency] === undefined &&
+              !inFlightCurrenciesRef.current.has(currency)
+          )
+      )
+    );
+
+    if (currenciesToFetch.length === 0) return;
+
+    currenciesToFetch.forEach((currency) => {
+      inFlightCurrenciesRef.current.add(currency);
+    });
+
+    Promise.all(
+      currenciesToFetch.map(async (currency) => {
+        try {
+          const sats = await getSatoshiValue({
+            amount: FIAT_RATE_QUOTE_AMOUNT,
+            currency,
+          });
+          const ratePerUnit =
+            typeof sats === "number" && Number.isFinite(sats) && sats > 0
+              ? sats / FIAT_RATE_QUOTE_AMOUNT
+              : null;
+          return ratePerUnit !== null && ratePerUnit > 0
+            ? ([currency, ratePerUnit] as const)
+            : null;
+        } catch {
+          return null;
+        } finally {
+          inFlightCurrenciesRef.current.delete(currency);
+        }
+      })
+    ).then((entries) => {
+      const nextRates: Record<string, number> = {};
+      for (const entry of entries) {
+        if (entry) {
+          currencyRatesRef.current[entry[0]] = entry[1];
+          nextRates[entry[0]] = entry[1];
+        }
+      }
+      if (isMountedRef.current && Object.keys(nextRates).length > 0) {
+        setSatsPerUnitByCurrency((prev) => ({ ...prev, ...nextRates }));
+      }
+    });
+  }, [productEvents, sortBy]);
   useEffect(() => {
     const normalizedSearch = selectedSearch.trim();
 
@@ -281,8 +373,16 @@ const DisplayProducts = ({
 
   useEffect(() => {
     if (!productEvents || !isInitialized) return;
+    if (!isSortReady) {
+      wasSortReadyRef.current = false;
+      return;
+    }
+    if (!wasSortReadyRef.current) {
+      wasSortReadyRef.current = true;
+      prevSortByRef.current = sortBy;
+    }
 
-    const filtered = productEvents.filter((product) => {
+    const baseFiltered = productEvents.filter((product) => {
       if (!isMyListings && !isProductDiscoverable(product)) return false;
       if (focusedPubkey && product.pubkey !== focusedPubkey) return false;
       if (
@@ -290,13 +390,20 @@ const DisplayProducts = ({
           selectedCategories,
           selectedLocation,
           selectedSearch,
-          sellerContext: sellerSearchContext,
+          sellerContext: isMyListings ? undefined : sellerSearchContext,
+          includeInvalidPrices: isMyListings,
         })
       )
         return false;
-      if (!product.currency) return false;
-      if (product.images.length === 0) return false;
-      if (product.contentWarning) return false;
+      // Sellers must see all their own listings to edit or delete them.
+      if (
+        !isMyListings &&
+        (!product.currency ||
+          product.images.length === 0 ||
+          product.contentWarning)
+      ) {
+        return false;
+      }
       if (
         product.pubkey === HIDDEN_LISTINGS_PUBKEY &&
         userPubkey !== product.pubkey
@@ -306,24 +413,45 @@ const DisplayProducts = ({
       return true;
     });
 
-    setFilteredProducts(filtered);
+    if (isMyListings) {
+      onMyListingsCountsChange?.(countMyListingsByStatus(baseFiltered));
+    }
+
+    const filtered =
+      isMyListings && statusFilter && statusFilter !== "all"
+        ? baseFiltered.filter((product) =>
+            productMatchesStatusFilter(product, statusFilter)
+          )
+        : baseFiltered;
+
+    const sorted = sortBy
+      ? sortProducts(filtered, sortBy, satsPerUnitByCurrency)
+      : filtered;
+
+    setFilteredProducts(sorted);
     setFilteredFrom(productEvents);
-    const newTotalPages = Math.max(
-      1,
-      Math.ceil(filtered.length / itemsPerPage)
-    );
+    const newTotalPages = Math.max(1, Math.ceil(sorted.length / itemsPerPage));
     setTotalPages(newTotalPages);
 
     // Check if filter actually changed (not just from initialization)
+    const lastFiltersStorageKey = isMyListings
+      ? STORAGE_KEYS.MY_LISTINGS_LAST_FILTERS_REF
+      : STORAGE_KEYS.LAST_FILTERS_REF;
     const prevFiltersRef = `${selectedSearch}-${selectedLocation}-${Array.from(
       selectedCategories
     ).join(",")}`;
-    const currentFiltersRef = storage.getSessionItem(
-      STORAGE_KEYS.LAST_FILTERS_REF
-    );
+    const currentFiltersRef = storage.getSessionItem(lastFiltersStorageKey);
+    const sortChanged = prevSortByRef.current !== sortBy;
+    prevSortByRef.current = sortBy;
+    const statusFilterChanged = prevStatusFilterRef.current !== statusFilter;
+    prevStatusFilterRef.current = statusFilter;
 
-    if (currentFiltersRef && currentFiltersRef !== prevFiltersRef) {
-      // Filters changed, reset to page 1
+    if (
+      (currentFiltersRef && currentFiltersRef !== prevFiltersRef) ||
+      sortChanged ||
+      statusFilterChanged
+    ) {
+      // Filters or sort changed, reset to page 1
       setCurrentPage(1);
       if (typeof window !== "undefined") {
         const storageKey = focusedPubkey
@@ -334,19 +462,23 @@ const DisplayProducts = ({
           : STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL;
         storage.setSessionItem(storageKey, "1");
       }
-    } else if (currentPage > newTotalPages) {
+    } else {
       // Current page exceeds total pages, go to last page
-      setCurrentPage(newTotalPages);
+      setCurrentPage((page) => Math.min(page, newTotalPages));
     }
 
-    storage.setSessionItem(STORAGE_KEYS.LAST_FILTERS_REF, prevFiltersRef);
+    storage.setSessionItem(lastFiltersStorageKey, prevFiltersRef);
 
-    onFilteredProductsChange?.(filtered);
+    onFilteredProductsChange?.(sorted);
   }, [
     productEvents,
     selectedSearch,
     selectedLocation,
     selectedCategories,
+    sortBy,
+    statusFilter,
+    isSortReady,
+    satsPerUnitByCurrency,
     focusedPubkey,
     isMyListings,
     isInitialized,
@@ -398,6 +530,7 @@ const DisplayProducts = ({
           : []
       );
       productEventContext.removeDeletedProductEvent(productId);
+      setNip50ProductEvents((prev) => prev.filter((e) => e.id !== productId));
     } catch {
       return;
     }
@@ -406,6 +539,19 @@ const DisplayProducts = ({
   const handleToggleModal = () => {
     setShowModal(!showModal);
   };
+
+  // With the trust filter on, productEvents only holds followed sellers.
+  // Listing links need every seller's listings to tell apart two listings
+  // with the same title.
+  const allListings = useMemo(() => {
+    if (!wotFilter) return productEvents;
+    return (productEventContext.productEvents || [])
+      .filter((event: NostrEvent) => event.kind !== 1)
+      .map((event: NostrEvent) => parseTags(event))
+      .filter(
+        (product: ProductData | undefined): product is ProductData => !!product
+      );
+  }, [wotFilter, productEvents, productEventContext.productEvents]);
 
   const getProductHref = (product: ProductData) => {
     if (product.pubkey === userPubkey) {
@@ -440,7 +586,7 @@ const DisplayProducts = ({
       }
     }
 
-    const allParsed = productEvents.filter(
+    const allParsed = allListings.filter(
       (productData) =>
         productData.d !== "zapsnag" &&
         !productData.categories?.includes("zapsnag")
@@ -495,6 +641,11 @@ const DisplayProducts = ({
     isProductsLoading ||
     isNip50SearchLoading ||
     (isFilteringPending && filteredProducts.length === 0);
+  const hasActiveFilter =
+    selectedSearch.trim() !== "" ||
+    selectedCategories.size > 0 ||
+    selectedLocation.trim() !== "" ||
+    (Boolean(statusFilter) && statusFilter !== "all");
 
   return (
     <>
@@ -557,6 +708,29 @@ const DisplayProducts = ({
                 <p className="text-light-text dark:text-dark-text mt-4 text-lg">
                   Try changing your search or clearing some filters.
                 </p>
+              </div>
+            </div>
+          )}
+        {isMyListings &&
+          !isLoadingProducts &&
+          filteredProducts.length === 0 &&
+          hasActiveFilter && (
+            <div className="mt-20 flex flex-grow items-center justify-center py-10">
+              <div className="bg-light-fg dark:bg-dark-fg w-full max-w-lg rounded-lg p-8 text-center shadow-lg">
+                <p className="text-light-text dark:text-dark-text text-3xl font-semibold">
+                  No listings match your filter.
+                </p>
+                <p className="text-light-text dark:text-dark-text mt-4 text-lg">
+                  Try adjusting your search or status filter.
+                </p>
+                {onClearFilters && (
+                  <Button
+                    className={`${SHOPSTRBUTTONCLASSNAMES} mt-6`}
+                    onClick={onClearFilters}
+                  >
+                    Clear filters
+                  </Button>
+                )}
               </div>
             </div>
           )}

@@ -1,9 +1,18 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { Button, Input, Card, CardBody, CardHeader, Chip } from "@heroui/react";
-import { TrashIcon } from "@heroicons/react/24/outline";
+import {
+  CheckIcon,
+  ClipboardIcon,
+  PencilIcon,
+  TrashIcon,
+} from "@heroicons/react/24/outline";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
-import { formatCurrentDateTimeLocalValue } from "@/utils/datetime-local";
+import {
+  formatCurrentDateTimeLocalValue,
+  formatUnixTimestampAsDateTimeLocalValue,
+} from "@/utils/datetime-local";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
+import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 import {
   buildDiscountCodeCreateProof,
   buildDiscountCodeDeleteProof,
@@ -19,12 +28,36 @@ interface DiscountCode {
   expiration: number | null;
 }
 
+type CodeStatusFilter = "all" | "active" | "expired";
+
+function CopyCodeButton({ code }: { code: string }) {
+  const { copied, copy } = useCopyToClipboard();
+
+  return (
+    <Button
+      isIconOnly
+      variant="light"
+      size="sm"
+      aria-label={copied ? `Copied ${code}` : `Copy ${code}`}
+      onClick={() => copy(code)}
+    >
+      {copied ? (
+        <CheckIcon className="h-4 w-4 text-green-500" />
+      ) : (
+        <ClipboardIcon className="h-4 w-4" />
+      )}
+    </Button>
+  );
+}
+
 export default function DiscountCodes() {
   const { pubkey, signer } = useContext(SignerContext);
   const [codes, setCodes] = useState<DiscountCode[]>([]);
   const [newCode, setNewCode] = useState("");
   const [newDiscount, setNewDiscount] = useState("");
   const [newExpiration, setNewExpiration] = useState("");
+  const [editingCode, setEditingCode] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<CodeStatusFilter>("all");
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -58,21 +91,50 @@ export default function DiscountCodes() {
     }
   };
 
+  const resetForm = () => {
+    setNewCode("");
+    setNewDiscount("");
+    setNewExpiration("");
+    setEditingCode(null);
+  };
+
+  const handleEditCode = (code: DiscountCode) => {
+    setEditingCode(code.code);
+    setNewCode(code.code);
+    setNewDiscount(String(code.discount_percentage));
+    setNewExpiration(
+      code.expiration
+        ? formatUnixTimestampAsDateTimeLocalValue(code.expiration)
+        : ""
+    );
+  };
+
   const handleAddCode = async () => {
     const normalizedCode = newCode.trim().toUpperCase();
     if (!pubkey || !signer || !normalizedCode || !newDiscount) return;
 
     const discount = parseFloat(newDiscount);
-    if (discount <= 0 || discount > 100) {
+    if (!Number.isFinite(discount) || discount <= 0 || discount > 100) {
       alert("Discount must be between 0 and 100");
       return;
     }
 
+    let expiration: number | undefined;
+    if (newExpiration) {
+      const parsedMs = new Date(newExpiration).getTime();
+      if (!Number.isFinite(parsedMs)) {
+        alert("Please enter a valid expiration date");
+        return;
+      }
+      expiration = Math.floor(parsedMs / 1000);
+      if (expiration <= Math.floor(Date.now() / 1000)) {
+        alert("Expiration date must be in the future");
+        return;
+      }
+    }
+
     setIsSaving(true);
     try {
-      const expiration = newExpiration
-        ? Math.floor(new Date(newExpiration).getTime() / 1000)
-        : undefined;
       const signedEvent = await signer.sign(
         buildSignedHttpRequestProofTemplate(
           buildDiscountCodeCreateProof({
@@ -99,12 +161,11 @@ export default function DiscountCodes() {
       });
 
       if (response.ok) {
-        setNewCode("");
-        setNewDiscount("");
-        setNewExpiration("");
+        resetForm();
         await fetchCodes();
       } else {
-        alert("Failed to add discount code");
+        const errorBody = await response.json().catch(() => null);
+        alert(errorBody?.error || "Failed to add discount code");
       }
     } catch (error) {
       console.error("Failed to add discount code:", error);
@@ -133,6 +194,9 @@ export default function DiscountCodes() {
       });
 
       if (response.ok) {
+        if (editingCode === code) {
+          resetForm();
+        }
         await fetchCodes();
       } else {
         alert("Failed to delete discount code");
@@ -147,6 +211,41 @@ export default function DiscountCodes() {
     if (!expiration) return false;
     return Date.now() / 1000 > expiration;
   };
+
+  const normalizedInputCode = newCode.trim().toUpperCase();
+  const willOverwriteExisting =
+    !editingCode &&
+    normalizedInputCode.length > 0 &&
+    codes.some((c) => c.code === normalizedInputCode);
+
+  const { activeCount, expiredCount, filteredCodes } = useMemo(() => {
+    let active = 0;
+    let expired = 0;
+    const filtered: DiscountCode[] = [];
+
+    for (const item of codes) {
+      const itemExpired = isExpired(item.expiration);
+      if (itemExpired) {
+        expired += 1;
+      } else {
+        active += 1;
+      }
+
+      if (
+        statusFilter === "all" ||
+        (statusFilter === "active" && !itemExpired) ||
+        (statusFilter === "expired" && itemExpired)
+      ) {
+        filtered.push(item);
+      }
+    }
+
+    return {
+      activeCount: active,
+      expiredCount: expired,
+      filteredCodes: filtered,
+    };
+  }, [codes, statusFilter]);
 
   return (
     <div className="w-full space-y-6 p-4">
@@ -163,7 +262,9 @@ export default function DiscountCodes() {
       <Card className="bg-light-fg dark:bg-dark-fg">
         <CardHeader>
           <h3 className="text-light-text dark:text-dark-text text-lg font-semibold">
-            Add New Discount Code
+            {editingCode
+              ? `Edit Discount Code: ${editingCode}`
+              : "Add New Discount Code"}
           </h3>
         </CardHeader>
         <CardBody className="space-y-4">
@@ -171,9 +272,16 @@ export default function DiscountCodes() {
             label="Code"
             placeholder="SUMMER2024"
             value={newCode}
+            isReadOnly={editingCode !== null}
             onChange={(e) => setNewCode(e.target.value.toUpperCase())}
             className="text-light-text dark:text-dark-text"
           />
+          {willOverwriteExisting && (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              Code {normalizedInputCode} already exists — saving will overwrite
+              it.
+            </p>
+          )}
           <Input
             type="number"
             label="Discount Percentage"
@@ -195,21 +303,63 @@ export default function DiscountCodes() {
             min={formatCurrentDateTimeLocalValue()}
             className="text-light-text dark:text-dark-text"
           />
-          <Button
-            className={SHOPSTRBUTTONCLASSNAMES}
-            onClick={handleAddCode}
-            isDisabled={!newCode || !newDiscount || isSaving}
-            isLoading={isSaving}
-          >
-            Add Code
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              className={SHOPSTRBUTTONCLASSNAMES}
+              onClick={handleAddCode}
+              isDisabled={!normalizedInputCode || !newDiscount || isSaving}
+              isLoading={isSaving}
+            >
+              {editingCode ? "Update Code" : "Add Code"}
+            </Button>
+            {editingCode && (
+              <Button variant="light" onClick={resetForm} isDisabled={isSaving}>
+                Cancel
+              </Button>
+            )}
+          </div>
         </CardBody>
       </Card>
 
       <div className="space-y-3">
-        <h3 className="text-light-text dark:text-dark-text text-lg font-semibold">
-          Active Codes
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-light-text dark:text-dark-text text-lg font-semibold">
+            Saved Codes
+          </h3>
+          {codes.length > 0 && (
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="Filter discount codes by status"
+            >
+              <Button
+                size="sm"
+                variant={statusFilter === "all" ? "solid" : "flat"}
+                aria-pressed={statusFilter === "all"}
+                onClick={() => setStatusFilter("all")}
+              >
+                All ({codes.length})
+              </Button>
+              <Button
+                size="sm"
+                variant={statusFilter === "active" ? "solid" : "flat"}
+                aria-pressed={statusFilter === "active"}
+                onClick={() => setStatusFilter("active")}
+              >
+                Active ({activeCount})
+              </Button>
+              <Button
+                size="sm"
+                variant={statusFilter === "expired" ? "solid" : "flat"}
+                aria-pressed={statusFilter === "expired"}
+                onClick={() => setStatusFilter("expired")}
+              >
+                Expired ({expiredCount})
+              </Button>
+            </div>
+          )}
+        </div>
+
         {isLoading ? (
           <p className="text-light-text dark:text-dark-text">Loading...</p>
         ) : codes.length === 0 ? (
@@ -220,8 +370,16 @@ export default function DiscountCodes() {
               </p>
             </CardBody>
           </Card>
+        ) : filteredCodes.length === 0 ? (
+          <Card className="bg-light-fg dark:bg-dark-fg">
+            <CardBody>
+              <p className="text-center text-gray-500">
+                No {statusFilter} discount codes.
+              </p>
+            </CardBody>
+          </Card>
         ) : (
-          codes.map((code) => (
+          filteredCodes.map((code) => (
             <Card key={code.code} className="bg-light-fg dark:bg-dark-fg">
               <CardBody>
                 <div className="flex items-center justify-between">
@@ -230,9 +388,13 @@ export default function DiscountCodes() {
                       <span className="text-light-text dark:text-dark-text font-mono text-lg font-bold">
                         {code.code}
                       </span>
-                      {isExpired(code.expiration) && (
+                      {isExpired(code.expiration) ? (
                         <Chip color="warning" size="sm">
                           Expired
+                        </Chip>
+                      ) : (
+                        <Chip color="success" size="sm">
+                          Active
                         </Chip>
                       )}
                     </div>
@@ -248,15 +410,33 @@ export default function DiscountCodes() {
                       </p>
                     )}
                   </div>
-                  <ConfirmActionModal
-                    helpText="Are you sure you want to delete this discount code?"
-                    buttonLabel="Delete Code"
-                    onConfirm={() => handleDeleteCode(code.code)}
-                  >
-                    <Button isIconOnly color="danger" variant="light" size="sm">
-                      <TrashIcon className="h-5 w-5" />
+                  <div className="flex items-center gap-1">
+                    <CopyCodeButton code={code.code} />
+                    <Button
+                      isIconOnly
+                      variant="light"
+                      size="sm"
+                      aria-label={`Edit ${code.code}`}
+                      onClick={() => handleEditCode(code)}
+                    >
+                      <PencilIcon className="h-5 w-5" />
                     </Button>
-                  </ConfirmActionModal>
+                    <ConfirmActionModal
+                      helpText="Are you sure you want to delete this discount code?"
+                      buttonLabel="Delete Code"
+                      onConfirm={() => handleDeleteCode(code.code)}
+                    >
+                      <Button
+                        isIconOnly
+                        color="danger"
+                        variant="light"
+                        size="sm"
+                        aria-label={`Delete ${code.code}`}
+                      >
+                        <TrashIcon className="h-5 w-5" />
+                      </Button>
+                    </ConfirmActionModal>
+                  </div>
                 </div>
               </CardBody>
             </Card>

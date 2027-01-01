@@ -26,6 +26,13 @@ import {
   DEFAULT_NIP50_SEARCH_RELAYS,
   NIP50_SEARCH_TIMEOUT_MS,
 } from "@/utils/nostr/fetch-service";
+import type {
+  MyListingStatusCounts,
+  MyListingStatusFilter,
+  ProductSortOption,
+} from "@/utils/parsers/product-filter-helpers";
+import { getSatoshiValue } from "@getalby/lightning-tools";
+import { STORAGE_KEYS } from "@/utils/storage";
 
 jest.mock("next/router", () => ({
   __esModule: true,
@@ -104,9 +111,15 @@ jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
 jest.mock("@/utils/db/db-client", () => ({
   cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
 }));
-jest.mock("@/utils/url-slugs", () => ({
-  getListingSlug: jest.fn((product: { id: string; title?: string }) =>
-    product.title ? product.title.replace(/\s+/g, "-") : product.id
+jest.mock("@getalby/lightning-tools", () => ({
+  getSatoshiValue: jest.fn(
+    async ({ amount, currency }: { amount: number; currency: string }) => {
+      const normalized = currency.toUpperCase();
+      if (normalized === "USD") return Math.floor(amount * 1000);
+      if (normalized === "VND") return Math.floor(amount * 0.04);
+      if (normalized === "EUR") return Math.floor(amount * 1100);
+      return Math.floor(amount);
+    }
   ),
 }));
 
@@ -124,8 +137,13 @@ const buildDisplayProducts = ({
   addNewlyCreatedProductEvent = jest.fn(),
   removeDeletedProductEvent = jest.fn(),
   isMyListings = false,
+  statusFilter,
+  onMyListingsCountsChange,
+  onClearFilters,
   wotFilter,
   followsLoading = false,
+  sortBy,
+  isSortReady = true,
 }: {
   focusedPubkey?: string;
   nostr: { fetch: jest.Mock };
@@ -140,8 +158,13 @@ const buildDisplayProducts = ({
   addNewlyCreatedProductEvent?: jest.Mock;
   removeDeletedProductEvent?: jest.Mock;
   isMyListings?: boolean;
+  statusFilter?: MyListingStatusFilter;
+  onMyListingsCountsChange?: (counts: MyListingStatusCounts) => void;
+  onClearFilters?: () => void;
   wotFilter?: boolean;
   followsLoading?: boolean;
+  sortBy?: ProductSortOption;
+  isSortReady?: boolean;
 }) => (
   <SignerContext.Provider value={{ pubkey: "viewer-pubkey", isLoggedIn: true }}>
     <NostrContext.Provider value={{ nostr: nostr as unknown as NostrManager }}>
@@ -197,6 +220,11 @@ const buildDisplayProducts = ({
                     selectedCategories={new Set()}
                     selectedLocation=""
                     selectedSearch={selectedSearch}
+                    sortBy={sortBy}
+                    isSortReady={isSortReady}
+                    statusFilter={statusFilter}
+                    onMyListingsCountsChange={onMyListingsCountsChange}
+                    onClearFilters={onClearFilters}
                     isMyListings={isMyListings}
                     wotFilter={wotFilter}
                   />
@@ -296,6 +324,53 @@ describe("DisplayProducts search filtering", () => {
     expect(
       await screen.findByTestId("product-preorder-coffee")
     ).toBeInTheDocument();
+  });
+
+  it("shows sellers every listing of their own but keeps the public list filtered", async () => {
+    const seller = "a".repeat(64);
+    const makeListing = (d: string, tags: string[][]): NostrEvent => ({
+      id: d,
+      pubkey: seller,
+      created_at: 1_700_000_000,
+      kind: 30402,
+      content: "",
+      sig: "sig",
+      tags: [["d", d], ["title", d], ...tags],
+    });
+    const image = ["image", "https://example.com/a.jpg"];
+    const price = ["price", "10", "USD"];
+    const options = {
+      nostr: { fetch: jest.fn().mockResolvedValue([]) },
+      focusedPubkey: seller,
+      selectedSearch: "",
+      productEvents: [
+        makeListing("complete", [price, image]),
+        makeListing("warning", [price, image, ["content-warning", "nsfw"]]),
+        makeListing("no-image", [price]),
+        makeListing("low-price", [["price", "0.5", "BTC"], image]),
+        makeListing("no-price", [image]),
+      ],
+    };
+    const shown = () =>
+      screen
+        .getAllByTestId(/^product-/)
+        .map((card) => card.getAttribute("data-testid"))
+        .sort();
+
+    const { rerender } = render(
+      buildDisplayProducts({ ...options, isMyListings: true })
+    );
+    await screen.findByTestId("product-complete");
+    expect(shown()).toEqual([
+      "product-complete",
+      "product-low-price",
+      "product-no-image",
+      "product-no-price",
+      "product-warning",
+    ]);
+
+    rerender(buildDisplayProducts(options));
+    await waitFor(() => expect(shown()).toEqual(["product-complete"]));
   });
 
   it("matches literal special characters in search queries", async () => {
@@ -1078,6 +1153,56 @@ describe("DisplayProducts search filtering", () => {
   });
 });
 
+describe("DisplayProducts pages", () => {
+  const buildListings = (pubkey: string, count: number): NostrEvent[] =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `${pubkey}-${index}`,
+      pubkey,
+      created_at: index + 1,
+      kind: 30402,
+      tags: [
+        ["d", `${pubkey}-${index}`],
+        ["title", `Listing ${index}`],
+        ["price", "10", "USD"],
+        ["image", "https://example.com/listing.png"],
+      ],
+      content: "",
+      sig: "sig",
+    }));
+
+  beforeEach(() => sessionStorage.clear());
+
+  it("opens another shop on its first page and keeps the page of the previous one", async () => {
+    const productEvents = [
+      ...buildListings("large-shop", 100),
+      ...buildListings("small-shop", 50),
+    ];
+    const buildShop = (focusedPubkey: string) =>
+      buildDisplayProducts({
+        focusedPubkey,
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        productEvents,
+        selectedSearch: "",
+      });
+
+    const { rerender } = render(buildShop("large-shop"));
+    fireEvent.click(await screen.findByLabelText("pagination item 3"));
+    expect(
+      await screen.findByText("Showing 85 to 100 of 100 products")
+    ).toBeInTheDocument();
+
+    rerender(buildShop("small-shop"));
+    expect(
+      await screen.findByText("Showing 1 to 42 of 50 products")
+    ).toBeInTheDocument();
+
+    rerender(buildShop("large-shop"));
+    expect(
+      await screen.findByText("Showing 85 to 100 of 100 products")
+    ).toBeInTheDocument();
+  });
+});
+
 describe("DisplayProducts deletion", () => {
   const deleteOwnProduct = async (productEvent: NostrEvent) => {
     const nostr = { fetch: jest.fn().mockResolvedValue([]) };
@@ -1314,6 +1439,25 @@ describe("DisplayProducts empty state", () => {
     expect(screen.queryByText("No products found...")).not.toBeInTheDocument();
   });
 
+  it("links to the trusted listing when an untrusted seller uses the same title", async () => {
+    renderDisplayProducts({
+      nostr: { fetch: jest.fn().mockResolvedValue([]) },
+      selectedSearch: "",
+      productEvents: [
+        { ...listing, id: "untrusted", pubkey: "untrusted-seller" },
+        { ...listing, id: "trusted", pubkey: "trusted-seller" },
+      ],
+      wotFilter: true,
+      followList: ["trusted-seller"],
+      firstDegreeFollowsLength: 1,
+    });
+
+    expect(await screen.findByRole("link")).toHaveAttribute(
+      "href",
+      "/listing/Coffee-Beans-trusted-"
+    );
+  });
+
   it("still shows no products found when there are no products", async () => {
     renderDisplayProducts({
       nostr: { fetch: jest.fn().mockResolvedValue([]) },
@@ -1322,5 +1466,511 @@ describe("DisplayProducts empty state", () => {
     });
 
     expect(await screen.findByText("No products found...")).toBeInTheDocument();
+  });
+
+  it("sorts mixed-currency products using scaled FX rates (1M units) per currency", async () => {
+    jest.mocked(getSatoshiValue).mockClear();
+
+    const usd50 = {
+      ...listing,
+      id: "product-usd-50",
+      created_at: 20,
+      tags: [
+        ["d", "usd-50"],
+        ["title", "Fifty USD Item"],
+        ["price", "50", "USD"],
+        ["image", "https://example.com/a.png"],
+      ],
+    } as NostrEvent;
+    const sats100k = {
+      ...listing,
+      id: "product-sats-100k",
+      created_at: 10,
+      tags: [
+        ["d", "sats-100k"],
+        ["title", "Hundred Thousand Sats Item"],
+        ["price", "100000", "sats"],
+        ["image", "https://example.com/b.png"],
+      ],
+    } as NostrEvent;
+    const vnd50k = {
+      ...listing,
+      id: "product-vnd-50k",
+      created_at: 15,
+      tags: [
+        ["d", "vnd-50k"],
+        ["title", "Fifty Thousand VND Item"],
+        ["price", "50000", "VND"],
+        ["image", "https://example.com/v.png"],
+      ],
+    } as NostrEvent;
+    const usd200 = {
+      ...listing,
+      id: "product-usd-200",
+      created_at: 30,
+      tags: [
+        ["d", "usd-200"],
+        ["title", "Two Hundred USD Item"],
+        ["price", "200", "USD"],
+        ["image", "https://example.com/c.png"],
+      ],
+    } as NostrEvent;
+
+    render(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        selectedSearch: "",
+        productEvents: [usd200, sats100k, usd50, vnd50k],
+        sortBy: "price-asc",
+      })
+    );
+
+    await waitFor(() => {
+      const links = screen.getAllByRole("link");
+      expect(links.map((el) => el.textContent)).toEqual([
+        "Fifty Thousand VND Item",
+        "Fifty USD Item",
+        "Hundred Thousand Sats Item",
+        "Two Hundred USD Item",
+      ]);
+    });
+
+    expect(getSatoshiValue).toHaveBeenCalledTimes(2);
+    expect(getSatoshiValue).toHaveBeenCalledWith({
+      amount: 1_000_000,
+      currency: "USD",
+    });
+    expect(getSatoshiValue).toHaveBeenCalledWith({
+      amount: 1_000_000,
+      currency: "VND",
+    });
+  });
+
+  it("preserves the saved Marketplace page after visiting My Listings", async () => {
+    window.sessionStorage.clear();
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+
+    const manyProducts: NostrEvent[] = Array.from({ length: 85 }, (_, i) => {
+      const num = String(i + 1).padStart(2, "0");
+      return {
+        ...listing,
+        id: `product-${num}`,
+        created_at: 1000 + i,
+        tags: [
+          ["d", `item-${num}`],
+          ["title", `Listing ${num}`],
+          ["price", "1000", "sats"],
+          ["image", "https://example.com/item.png"],
+        ],
+      } as NostrEvent;
+    });
+
+    const firstMount = render(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+        sortBy: "newest",
+      })
+    );
+
+    expect(
+      await screen.findByText("Showing 1 to 42 of 85 products")
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("3"));
+
+    expect(
+      await screen.findByText("Showing 85 to 85 of 85 products")
+    ).toBeInTheDocument();
+    expect(
+      window.sessionStorage.getItem(STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL)
+    ).toBe("3");
+
+    firstMount.unmount();
+
+    // Visit My Listings (no sortBy prop)
+    const myListingsMount = render(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: [{ ...listing, pubkey: "viewer-pubkey" }],
+        isMyListings: true,
+      })
+    );
+    expect(await screen.findByText("Coffee Beans")).toBeInTheDocument();
+    myListingsMount.unmount();
+
+    // Return to Marketplace and verify page 3 is restored
+    render(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+        sortBy: "newest",
+      })
+    );
+
+    expect(
+      await screen.findByText("Showing 85 to 85 of 85 products")
+    ).toBeInTheDocument();
+    expect(
+      window.sessionStorage.getItem(STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL)
+    ).toBe("3");
+  });
+
+  it("keeps saved page 3 when returning with a restored session sort", async () => {
+    window.sessionStorage.clear();
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+
+    const manyProducts: NostrEvent[] = Array.from({ length: 85 }, (_, i) => {
+      const num = String(i + 1).padStart(2, "0");
+      return {
+        ...listing,
+        id: `product-${num}`,
+        created_at: 1000 + i,
+        tags: [
+          ["d", `item-${num}`],
+          ["title", `Listing ${num}`],
+          ["price", String(100 + i), "sats"],
+          ["image", "https://example.com/item.png"],
+        ],
+      } as NostrEvent;
+    });
+
+    window.sessionStorage.setItem(STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL, "3");
+
+    const { rerender } = render(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+        sortBy: "newest",
+        isSortReady: false,
+      })
+    );
+
+    rerender(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+        sortBy: "price-asc",
+        isSortReady: true,
+      })
+    );
+
+    expect(
+      await screen.findByText("Showing 85 to 85 of 85 products")
+    ).toBeInTheDocument();
+    expect(
+      window.sessionStorage.getItem(STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL)
+    ).toBe("3");
+  });
+
+  it("filters My Listings by statusFilter, reports counts, and shows Clear filters when none match", async () => {
+    const onMyListingsCountsChange = jest.fn();
+    const onClearFilters = jest.fn();
+
+    const activeEvent: NostrEvent = {
+      ...listing,
+      pubkey: "viewer-pubkey",
+      id: "seller-active",
+      created_at: 20,
+      tags: [
+        ["d", "active-mug"],
+        ["title", "Active Mug"],
+        ["price", "15", "USD"],
+        ["status", "active"],
+        ["image", "https://example.com/active.png"],
+      ],
+    };
+    const hiddenEvent: NostrEvent = {
+      ...listing,
+      pubkey: "viewer-pubkey",
+      id: "seller-hidden",
+      created_at: 10,
+      tags: [
+        ["d", "hidden-mug"],
+        ["title", "Hidden Mug"],
+        ["price", "20", "USD"],
+        ["visibility", "hidden"],
+        ["image", "https://example.com/hidden.png"],
+      ],
+    };
+
+    const { rerender } = render(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "",
+        productEvents: [activeEvent, hiddenEvent],
+        isMyListings: true,
+        statusFilter: "hidden",
+        onMyListingsCountsChange,
+        onClearFilters,
+      })
+    );
+
+    expect(await screen.findByText("Hidden Mug")).toBeInTheDocument();
+    expect(screen.queryByText("Active Mug")).not.toBeInTheDocument();
+    expect(onMyListingsCountsChange).toHaveBeenCalledWith({
+      all: 2,
+      active: 1,
+      sold: 0,
+      hidden: 1,
+      outdated: 0,
+    });
+
+    rerender(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "",
+        productEvents: [activeEvent, hiddenEvent],
+        isMyListings: true,
+        statusFilter: "sold",
+        onMyListingsCountsChange,
+        onClearFilters,
+      })
+    );
+
+    expect(
+      await screen.findByText("No listings match your filter.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No products found...")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(onClearFilters).toHaveBeenCalledTimes(1);
+  });
+
+  it("never shows the Add Listing empty card while the seller has listings or after clearing filters", async () => {
+    const activeEvent: NostrEvent = {
+      ...listing,
+      pubkey: "viewer-pubkey",
+      id: "seller-active-only",
+      created_at: 20,
+      tags: [
+        ["d", "active-shirt"],
+        ["title", "Active Shirt"],
+        ["price", "25", "USD"],
+        ["status", "active"],
+        ["image", "https://example.com/shirt.png"],
+      ],
+    };
+
+    const { rerender } = render(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "nonexistent",
+        productEvents: [activeEvent],
+        isMyListings: true,
+        statusFilter: "all",
+      })
+    );
+
+    expect(
+      await screen.findByText("No listings match your filter.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No products found...")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add Listing" })
+    ).not.toBeInTheDocument();
+
+    // Clearing filters returns directly to the seller's listing without flashing the empty card
+    rerender(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "",
+        productEvents: [activeEvent],
+        isMyListings: true,
+        statusFilter: "all",
+      })
+    );
+
+    expect(await screen.findByText("Active Shirt")).toBeInTheDocument();
+    expect(screen.queryByText("No products found...")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add Listing" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps content-warning listings visible in My Listings without showing an empty filter state", async () => {
+    const cwOnly: NostrEvent = {
+      ...listing,
+      pubkey: "viewer-pubkey",
+      id: "cw-only",
+      tags: [
+        ["d", "cw-item"],
+        ["title", "Warned Item"],
+        ["price", "15", "USD"],
+        ["image", "https://example.com/cw.png"],
+        ["content-warning", "nsfw"],
+      ],
+    };
+
+    render(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "",
+        productEvents: [cwOnly],
+        isMyListings: true,
+        statusFilter: "all",
+        onClearFilters: jest.fn(),
+      })
+    );
+
+    expect(await screen.findByText("Warned Item")).toBeInTheDocument();
+    expect(
+      screen.queryByText("No listings match your filter.")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("No products found...")).not.toBeInTheDocument();
+  });
+
+  it("does not match seller shop name when searching in My Listings", async () => {
+    const mug: NostrEvent = {
+      ...listing,
+      pubkey: "viewer-pubkey",
+      id: "seller-mug",
+      created_at: 20,
+      tags: [
+        ["d", "mug-item"],
+        ["title", "Ceramic Mug"],
+        ["price", "15", "USD"],
+        ["image", "https://example.com/mug.png"],
+      ],
+    };
+    const shirt: NostrEvent = {
+      ...listing,
+      pubkey: "viewer-pubkey",
+      id: "seller-shirt",
+      created_at: 10,
+      tags: [
+        ["d", "shirt-item"],
+        ["title", "Cotton Shirt"],
+        ["price", "20", "USD"],
+        ["image", "https://example.com/shirt.png"],
+      ],
+    };
+
+    render(
+      buildDisplayProducts({
+        nostr: { fetch: jest.fn().mockResolvedValue([]) },
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "mug",
+        productEvents: [mug, shirt],
+        shopData: new Map([
+          ["viewer-pubkey", { content: { name: "Mug House" } } as ShopProfile],
+        ]),
+        isMyListings: true,
+      })
+    );
+
+    expect(await screen.findByText("Ceramic Mug")).toBeInTheDocument();
+    expect(screen.queryByText("Cotton Shirt")).not.toBeInTheDocument();
+  });
+
+  it("removes a deleted NIP-50 search result immediately in My Listings without changing selectedSearch", async () => {
+    jest.mocked(deleteEvent).mockClear();
+    const relayProduct = {
+      id: "relay-listing",
+      pubkey: "viewer-pubkey",
+      created_at: 10,
+      kind: 30402,
+      tags: [
+        ["d", "coffee"],
+        ["title", "Relay Coffee Beans"],
+        ["price", "12", "USD"],
+        ["image", "https://example.com/coffee.png"],
+      ],
+      content: "Fresh coffee",
+      sig: "relay-sig",
+    } as NostrEvent;
+    const nostr = { fetch: jest.fn().mockResolvedValue([relayProduct]) };
+
+    render(
+      buildDisplayProducts({
+        nostr,
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "coffee",
+        productEvents: [],
+        isMyListings: true,
+      })
+    );
+
+    fireEvent.click(await screen.findByTestId("product-relay-listing"));
+    fireEvent.click(screen.getByText("Delete listing"));
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("product-relay-listing")
+      ).not.toBeInTheDocument()
+    );
+    expect(deleteEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Marketplace saved page 3 after searching in My Listings", async () => {
+    window.sessionStorage.clear();
+    const nostr = { fetch: jest.fn().mockResolvedValue([]) };
+
+    const manyProducts: NostrEvent[] = Array.from({ length: 85 }, (_, i) => {
+      const num = String(i + 1).padStart(2, "0");
+      return {
+        ...listing,
+        id: `product-${num}`,
+        created_at: 1000 + i,
+        tags: [
+          ["d", `item-${num}`],
+          ["title", `Listing ${num}`],
+          ["price", "1000", "sats"],
+          ["image", "https://example.com/item.png"],
+        ],
+      } as NostrEvent;
+    });
+
+    const marketplaceFirst = render(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+      })
+    );
+
+    expect(
+      await screen.findByText("Showing 1 to 42 of 85 products")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText("3"));
+    expect(
+      await screen.findByText("Showing 85 to 85 of 85 products")
+    ).toBeInTheDocument();
+    marketplaceFirst.unmount();
+
+    const myListingsMount = render(
+      buildDisplayProducts({
+        nostr,
+        focusedPubkey: "viewer-pubkey",
+        selectedSearch: "beans",
+        productEvents: [{ ...listing, pubkey: "viewer-pubkey" }],
+        isMyListings: true,
+      })
+    );
+    expect(await screen.findByText("Coffee Beans")).toBeInTheDocument();
+    myListingsMount.unmount();
+
+    render(
+      buildDisplayProducts({
+        nostr,
+        selectedSearch: "",
+        productEvents: manyProducts,
+      })
+    );
+    expect(
+      await screen.findByText("Showing 85 to 85 of 85 products")
+    ).toBeInTheDocument();
+    expect(
+      window.sessionStorage.getItem(STORAGE_KEYS.MARKETPLACE_PAGE_GENERAL)
+    ).toBe("3");
   });
 });

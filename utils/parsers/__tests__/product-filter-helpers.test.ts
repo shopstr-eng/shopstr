@@ -4,6 +4,10 @@ import {
   productSatisfiesPriceFilter,
   productSatisfiesSearchFilter,
   productSatisfiesAllFilters,
+  sortProducts,
+  getMyListingStatus,
+  countMyListingsByStatus,
+  productMatchesStatusFilter,
 } from "../product-filter-helpers";
 import { ProductData } from "../product-parser-functions";
 import { nip19 } from "nostr-tools";
@@ -448,6 +452,137 @@ describe("product-filter-helpers", () => {
           sellerContext,
         })
       ).toBe(true);
+    });
+  });
+
+  describe("sortProducts", () => {
+    const items: ProductData[] = [
+      {
+        ...mockProduct,
+        id: "a",
+        title: "Zebra Mug",
+        price: 50,
+        createdAt: 100,
+      },
+      {
+        ...mockProduct,
+        id: "b",
+        title: "Alpha Hat",
+        price: 10,
+        createdAt: 300,
+      },
+      {
+        ...mockProduct,
+        id: "c",
+        title: "Mango Tee",
+        price: 50,
+        createdAt: 200,
+      },
+    ];
+
+    it("sorts by newest and oldest without mutating the input array", () => {
+      const originalIds = items.map((i) => i.id);
+      expect(sortProducts(items, "newest").map((i) => i.id)).toEqual([
+        "b",
+        "c",
+        "a",
+      ]);
+      expect(sortProducts(items, "oldest").map((i) => i.id)).toEqual([
+        "a",
+        "c",
+        "b",
+      ]);
+      expect(items.map((i) => i.id)).toEqual(originalIds);
+    });
+
+    it("sorts by price-asc, price-desc (breaking ties by newest), and title-asc", () => {
+      expect(sortProducts(items, "price-asc").map((i) => i.id)).toEqual([
+        "b",
+        "c",
+        "a",
+      ]);
+      expect(sortProducts(items, "price-desc").map((i) => i.id)).toEqual([
+        "c",
+        "a",
+        "b",
+      ]);
+      expect(sortProducts(items, "title-asc").map((i) => i.id)).toEqual([
+        "b",
+        "c",
+        "a",
+      ]);
+    });
+
+    it("normalizes mixed currencies to satoshis before comparing prices", () => {
+      const mixedCurrencyItems: ProductData[] = [
+        { ...mockProduct, id: "usd", price: 50, currency: "USD" }, // 50,000 sats at 1000 sats/USD
+        { ...mockProduct, id: "sats", price: 1000, currency: "sats" }, // 1,000 sats
+        { ...mockProduct, id: "btc", price: 0.002, currency: "BTC" }, // 200,000 sats
+      ];
+
+      expect(
+        sortProducts(mixedCurrencyItems, "price-asc", { USD: 1000 }).map(
+          (i) => i.id
+        )
+      ).toEqual(["sats", "usd", "btc"]);
+      expect(
+        sortProducts(mixedCurrencyItems, "price-desc", { USD: 1000 }).map(
+          (i) => i.id
+        )
+      ).toEqual(["btc", "usd", "sats"]);
+    });
+  });
+
+  describe("my-listings status helpers", () => {
+    const NOW = 1_750_000_000;
+    const activeItem: ProductData = {
+      ...mockProduct,
+      id: "active-1",
+      status: "active",
+      visibility: "on-sale",
+      expiration: NOW + 3600,
+    };
+    const soldItem: ProductData = {
+      ...mockProduct,
+      id: "sold-1",
+      status: "sold",
+      visibility: "on-sale",
+      expiration: NOW - 10,
+    };
+    const hiddenItem: ProductData = {
+      ...mockProduct,
+      id: "hidden-1",
+      status: "active",
+      visibility: "hidden",
+    };
+    const outdatedItem: ProductData = {
+      ...mockProduct,
+      id: "outdated-1",
+      status: "active",
+      visibility: "on-sale",
+      expiration: NOW - 10,
+    };
+
+    it("classifies listings and counts mutually exclusive status buckets", () => {
+      const catalog = [activeItem, soldItem, hiddenItem, outdatedItem];
+      expect(getMyListingStatus(activeItem, NOW)).toBe("active");
+      expect(getMyListingStatus(soldItem, NOW)).toBe("sold");
+      expect(getMyListingStatus(hiddenItem, NOW)).toBe("hidden");
+      expect(getMyListingStatus(outdatedItem, NOW)).toBe("outdated");
+
+      expect(countMyListingsByStatus(catalog, NOW)).toEqual({
+        all: 4,
+        active: 1,
+        sold: 1,
+        hidden: 1,
+        outdated: 1,
+      });
+
+      expect(productMatchesStatusFilter(activeItem, "all", NOW)).toBe(true);
+      expect(productMatchesStatusFilter(outdatedItem, "outdated", NOW)).toBe(
+        true
+      );
+      expect(productMatchesStatusFilter(hiddenItem, "active", NOW)).toBe(false);
     });
   });
 });

@@ -1009,7 +1009,9 @@ export default function CheckoutCard({
               selectedVolume={selectedVolume}
               selectedWeight={selectedWeight}
               selectedBulkOption={
-                selectedBulkOption ? parseInt(selectedBulkOption) : undefined
+                selectedBulkOption && selectedBulkOption !== "1"
+                  ? parseInt(selectedBulkOption)
+                  : undefined
               }
               discountCode={appliedDiscount > 0 ? discountCode : undefined}
               discountPercentage={

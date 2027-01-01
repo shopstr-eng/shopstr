@@ -1,19 +1,19 @@
-import { useContext, useEffect, useRef } from "react";
-import {
-  Mint as CashuMint,
-  Wallet as CashuWallet,
-  Proof,
-} from "@cashu/cashu-ts";
+import { useContext, useEffect, useRef, useState } from "react";
+import type { Proof } from "@cashu/cashu-ts";
 import {
   PendingMintQuote,
   recoverPendingMintQuotes,
   getPendingMintQuotes,
+  markMintQuoteClaimed,
+  onMintRecoveryRequest,
 } from "@/utils/cashu/pending-mint-operations";
 import { publishProofEvent } from "@/utils/nostr/nostr-helper-functions";
 import {
   NostrContext,
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
+import { createCashuWallet } from "@/utils/cashu/wallet-seed";
+import { CashuWalletContext } from "@/utils/context/context";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
 
@@ -30,13 +30,29 @@ import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
 export function MintRecoveryBoot(): null {
   const { signer, isAuthStateResolved, isLoggedIn } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
+  const { isLoading: isWalletLoading, cashuPrivkey } =
+    useContext(CashuWalletContext);
   const ranOnceRef = useRef(false);
+  const [requests, setRequests] = useState(0);
+
+  useEffect(
+    () =>
+      onMintRecoveryRequest(() => {
+        ranOnceRef.current = false;
+        setRequests((count) => count + 1);
+      }),
+    []
+  );
 
   useEffect(() => {
     if (ranOnceRef.current) return;
     if (!isAuthStateResolved || !isLoggedIn) return;
     if (!signer || !nostr) return;
     if (typeof window === "undefined") return;
+
+    // The wallet key arrives with the wallet, and the claim needs it. A quote
+    // that is paid while the wallet loads is claimed here as well.
+    if (isWalletLoading) return;
 
     // Cheap pre-check before doing any wallet construction work.
     const pending = getPendingMintQuotes();
@@ -51,10 +67,11 @@ export function MintRecoveryBoot(): null {
       try {
         const result = await recoverPendingMintQuotes({
           buildWallet: async (mintUrl: string) => {
-            const wallet = new CashuWallet(new CashuMint(mintUrl));
+            const wallet = createCashuWallet(mintUrl, cashuPrivkey);
             await wallet.loadMint();
             return wallet;
           },
+          cashuPrivkey,
           onProofsClaimed: async (quote: PendingMintQuote, proofs: Proof[]) => {
             // Once wallet.mintProofsBolt11 has returned bearer proofs, they
             // must always be persisted even if this effect has already cleaned
@@ -89,6 +106,7 @@ export function MintRecoveryBoot(): null {
               },
               ...history,
             ]);
+            markMintQuoteClaimed(quote.quoteId);
 
             try {
               await publishProofEvent(
@@ -118,7 +136,15 @@ export function MintRecoveryBoot(): null {
         console.warn("[mint-recovery] boot pass failed:", err);
       }
     })();
-  }, [signer, nostr, isAuthStateResolved, isLoggedIn]);
+  }, [
+    signer,
+    nostr,
+    isAuthStateResolved,
+    isLoggedIn,
+    isWalletLoading,
+    cashuPrivkey,
+    requests,
+  ]);
 
   return null;
 }

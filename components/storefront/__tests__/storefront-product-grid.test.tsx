@@ -1,5 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { ProductContext } from "@/utils/context/context";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
+import type { NostrEvent } from "@/utils/types/types";
 import StorefrontProductGrid from "../storefront-product-grid";
 
 jest.mock("@/components/utility-components/product-card", () => ({
@@ -16,7 +18,15 @@ jest.mock("@/components/utility-components/product-card", () => ({
 function renderGrid(
   layout: "featured" | "grid" | "list",
   count: number,
-  { firstHidden = false, limit }: { firstHidden?: boolean; limit?: number } = {}
+  {
+    firstHidden = false,
+    limit,
+    productEvents = [],
+  }: {
+    firstHidden?: boolean;
+    limit?: number;
+    productEvents?: NostrEvent[];
+  } = {}
 ) {
   const products: ProductData[] = Array.from({ length: count }, (_, index) => ({
     id: String(index + 1),
@@ -46,7 +56,21 @@ function renderGrid(
         background: "#ffffff",
         text: "#000000",
       }}
-    />
+    />,
+    {
+      wrapper: ({ children }) => (
+        <ProductContext.Provider
+          value={{
+            productEvents,
+            isLoading: false,
+            addNewlyCreatedProductEvent: jest.fn(),
+            removeDeletedProductEvent: jest.fn(),
+          }}
+        >
+          {children}
+        </ProductContext.Provider>
+      ),
+    }
   );
 }
 
@@ -55,6 +79,28 @@ function listingLinks() {
 }
 
 describe("StorefrontProductGrid", () => {
+  it.each(["grid", "featured"] as const)(
+    "links to this shop's listing in %s layout when another seller uses the same title",
+    (layout) => {
+      const listing = (id: string, pubkey: string) =>
+        ({
+          id,
+          pubkey,
+          kind: 30402,
+          tags: [
+            ["title", "Product 1"],
+            ["price", "100", "sats"],
+          ],
+        }) as NostrEvent;
+
+      renderGrid(layout, 1, {
+        productEvents: [listing("2", "another-seller"), listing("1", "seller")],
+      });
+
+      expect(listingLinks()).toEqual(["/listing/Product-1-seller"]);
+    }
+  );
+
   it("applies the featured limit after excluding hidden products", () => {
     renderGrid("featured", 3, { firstHidden: true, limit: 1 });
     expect(listingLinks()).toEqual(["/listing/Product-2"]);

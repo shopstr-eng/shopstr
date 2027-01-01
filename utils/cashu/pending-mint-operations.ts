@@ -1,9 +1,20 @@
 import { Wallet as CashuWallet, Proof } from "@cashu/cashu-ts";
 import { withMintRetry } from "./mint-retry-service";
+import type { MintRetryOptions } from "./mint-retry-service";
+import { claimMintQuote, MintQuoteIssuedError } from "./claim-mint-quote";
+import { withLock } from "./with-lock";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 
 export type PendingMintQuoteStatus =
   "awaiting_payment" | "paid_unclaimed" | "claimed" | "failed_terminal";
+
+/** Seed counters (NUT-13) that outputs for a mint quote were made from. */
+export interface MintQuoteOutputs {
+  seedId: string;
+  keysetId: string;
+  start: number;
+  count: number;
+}
 
 export interface PendingMintQuote {
   quoteId: string;
@@ -15,6 +26,8 @@ export interface PendingMintQuote {
   attempts: number;
   status: PendingMintQuoteStatus;
   lastErrorMessage?: string;
+  /** Every set of outputs that was sent for this quote, oldest first. */
+  outputs?: MintQuoteOutputs[];
 }
 
 /**
@@ -103,12 +116,62 @@ export function getPendingMintQuotes(filter?: {
   return quotes;
 }
 
+/**
+ * Claim a paid quote, hand the proofs to `persist` and drop the record.
+ * The button and the recovery on page load can both get here for the same quote,
+ * so only one of them runs at a time and the other finds it already claimed.
+ *
+ * `persist` should call markMintQuoteClaimed as soon as the proofs are saved.
+ * If the record outlives that, a later restore could bring back proofs that
+ * were sent to someone in the meantime.
+ */
+export function claimPendingMintQuote({
+  wallet,
+  quoteId,
+  amount,
+  cashuPrivkey,
+  retry,
+  persist,
+}: {
+  wallet: CashuWallet;
+  quoteId: string;
+  amount: number;
+  cashuPrivkey?: string;
+  retry: MintRetryOptions;
+  persist: (proofs: Proof[]) => Promise<void>;
+}): Promise<void> {
+  return withLock(`shopstr.mintQuote.${quoteId}`, async () => {
+    if (!readAll().some((quote) => quote.quoteId === quoteId)) {
+      const { state } = await withMintRetry(
+        () => wallet.checkMintQuoteBolt11(quoteId),
+        { maxAttempts: 3, perAttemptTimeoutMs: 10000, totalTimeoutMs: 25000 }
+      );
+      if (state === "ISSUED") return;
+    }
+    // Saved before the claim: once it is issued, only this tells the next
+    // visit that there is something to restore.
+    markMintQuotePaid(quoteId);
+    const proofs = await claimMintQuote(
+      wallet,
+      quoteId,
+      amount,
+      cashuPrivkey,
+      retry
+    );
+    if (proofs.length === 0) throw new Error("Mint returned empty proofs");
+    await persist(proofs);
+    markMintQuoteClaimed(quoteId);
+  });
+}
+
 export interface RecoveryDeps {
   /**
    * Build a `loadMint`-ready CashuWallet bound to the given mint URL.
    * Caller is responsible for the v3+ `await wallet.loadMint()` call.
    */
   buildWallet: (mintUrl: string) => Promise<CashuWallet>;
+  /** Cashu wallet key the seed comes from. Without it secrets are random. */
+  cashuPrivkey?: string;
   /**
    * Persist newly-recovered proofs (typically: append to local tokens,
    * publish a kind-7375 wallet event). Throwing aborts the recovery so the
@@ -125,6 +188,20 @@ export interface RecoveryResult {
   failed: number;
   stillPending: number;
   abandoned: number;
+}
+
+const recoveryListeners = new Set<() => void>();
+
+/** Ask MintRecoveryBoot, which is always mounted, for another pass. */
+export function requestMintRecovery(): void {
+  recoveryListeners.forEach((listener) => listener());
+}
+
+export function onMintRecoveryRequest(listener: () => void): () => void {
+  recoveryListeners.add(listener);
+  return () => {
+    recoveryListeners.delete(listener);
+  };
 }
 
 let inFlightRecovery: Promise<RecoveryResult> | null = null;
@@ -172,7 +249,11 @@ async function runRecoverPendingMintQuotes(
     if (quote.status === "claimed" || quote.status === "failed_terminal") {
       continue;
     }
-    if (Date.now() - quote.createdAt > PAID_UNCLAIMED_MAX_AGE_MS) {
+    // Saved outputs can be restored at any age, so those are never given up.
+    if (
+      Date.now() - quote.createdAt > PAID_UNCLAIMED_MAX_AGE_MS &&
+      !quote.outputs?.length
+    ) {
       updatePendingMintQuote(quote.quoteId, {
         status: "failed_terminal",
         lastErrorMessage: "Pending quote exceeded maximum recovery age",
@@ -193,7 +274,11 @@ async function runRecoverPendingMintQuotes(
         continue;
       }
 
-      if (state.state === "ISSUED" && quote.status !== "paid_unclaimed") {
+      if (
+        state.state === "ISSUED" &&
+        quote.status !== "paid_unclaimed" &&
+        !quote.outputs?.length
+      ) {
         // Mint already issued these proofs and we never marked them locally,
         // but we also have no record of needing to claim. Most likely a
         // duplicate record from another device — drop it.
@@ -202,29 +287,23 @@ async function runRecoverPendingMintQuotes(
       }
 
       try {
-        const proofs = await withMintRetry(
-          () => wallet.mintProofsBolt11(quote.amount, quote.quoteId),
-          { maxAttempts: 4, perAttemptTimeoutMs: 15000, totalTimeoutMs: 90000 }
-        );
-        if (proofs && proofs.length > 0) {
-          await deps.onProofsClaimed(quote, proofs);
-          markMintQuoteClaimed(quote.quoteId);
-          result.recovered++;
-        } else {
-          updatePendingMintQuote(quote.quoteId, {
-            attempts: quote.attempts + 1,
-            lastAttemptAt: Date.now(),
-            lastErrorMessage: "Mint returned empty proofs",
-          });
-          result.failed++;
-        }
+        await claimPendingMintQuote({
+          wallet,
+          quoteId: quote.quoteId,
+          amount: quote.amount,
+          cashuPrivkey: deps.cashuPrivkey,
+          retry: {
+            maxAttempts: 4,
+            perAttemptTimeoutMs: 15000,
+            totalTimeoutMs: 90000,
+          },
+          persist: (proofs) => deps.onProofsClaimed(quote, proofs),
+        });
+        result.recovered++;
       } catch (mintError) {
         const message =
           mintError instanceof Error ? mintError.message : String(mintError);
-        if (
-          message.toLowerCase().includes("issued") ||
-          message.toLowerCase().includes("already")
-        ) {
+        if (mintError instanceof MintQuoteIssuedError) {
           updatePendingMintQuote(quote.quoteId, {
             status: "failed_terminal",
             lastErrorMessage:

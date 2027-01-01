@@ -4,6 +4,7 @@ import {
   tokenizeForRelatedProducts,
 } from "../related-products";
 import { ProductData } from "../product-parser-functions";
+import { requireAvailableListing } from "@/utils/payments/listing-pricing";
 
 const NOW = 1_800_000_000;
 
@@ -64,6 +65,48 @@ describe("isRecommendableProduct", () => {
     expect(isRecommendableProduct(makeProduct({ currency: "" }), NOW)).toBe(
       false
     );
+  });
+
+  it("rejects listings that checkout refuses as sold out", () => {
+    const soldOut: Partial<ProductData>[] = [
+      { status: "Sold" },
+      { stock: 0 },
+      { quantity: 0 },
+      // Gamma stock wins over the legacy quantity.
+      { stock: 0, quantity: 5 },
+      {
+        sizes: ["S", "M"],
+        sizeQuantities: new Map([
+          ["S", 0],
+          ["M", 0],
+        ]),
+      },
+    ];
+    for (const overrides of soldOut) {
+      const product = makeProduct(overrides);
+      expect(isRecommendableProduct(product, NOW)).toBe(false);
+      expect(() => requireAvailableListing(product)).toThrow(
+        "Listing is sold out"
+      );
+    }
+  });
+
+  it("keeps listings that still have stock", () => {
+    const inStock: Partial<ProductData>[] = [
+      { stock: 1 },
+      { quantity: 3 },
+      { stock: 2, quantity: 0 },
+      {
+        sizes: ["S", "M"],
+        sizeQuantities: new Map([
+          ["S", 0],
+          ["M", 2],
+        ]),
+      },
+    ];
+    for (const overrides of inStock) {
+      expect(isRecommendableProduct(makeProduct(overrides), NOW)).toBe(true);
+    }
   });
 });
 

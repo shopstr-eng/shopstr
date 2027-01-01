@@ -4,9 +4,10 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import type { InputHTMLAttributes, ReactNode } from "react";
 import CartInvoiceCard from "@/components/cart-invoice-card";
 import CartPage from "@/pages/cart";
 import { parseTags } from "@/utils/parsers/product-parser-functions";
@@ -29,11 +30,25 @@ jest.mock("@heroui/react", () => ({
       {children}
     </button>
   ),
-  Input: () => null,
-  Modal: () => null,
-  ModalContent: () => null,
-  ModalHeader: () => null,
-  ModalBody: () => null,
+  Input: ({
+    label,
+    value,
+    onChange,
+  }: InputHTMLAttributes<HTMLInputElement> & { label: string }) => (
+    <input aria-label={label} value={value} onChange={onChange} />
+  ),
+  Modal: ({ isOpen, children }: { isOpen?: boolean; children?: ReactNode }) =>
+    isOpen ? <div role="dialog">{children}</div> : null,
+  ModalContent: ({ children }: { children?: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  ModalHeader: ({ children }: { children?: ReactNode }) => (
+    <div>{children}</div>
+  ),
+  ModalBody: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ModalFooter: ({ children }: { children?: ReactNode }) => (
+    <div>{children}</div>
+  ),
 }));
 
 jest.mock("@/components/utility-components/protected-route", () => ({
@@ -87,6 +102,47 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   mockInvoiceCard.mockClear();
+});
+
+it("remembers the last committed quantity and subtotal after reopening the cart", async () => {
+  storeListing([["quantity", "10"]]);
+  const cart = render(<CartPage />);
+  const input = await screen.findByRole("spinbutton");
+  fireEvent.change(input, { target: { value: "5" } });
+  fireEvent.blur(input);
+  cart.unmount();
+
+  render(<CartPage />);
+  expect(await screen.findByRole("spinbutton")).toHaveValue(5);
+  const checkout = await openCheckout();
+  expect(checkout.quantities.shirt).toBe(5);
+  expect(checkout.subtotalCost).toBe(500);
+});
+
+it("updates only the selected storefront item in the latest stored cart", async () => {
+  const shirt = storeListing([["size", "M", "3"]], "M");
+  storage.setSessionItem(STORAGE_KEYS.SF_SELLER_PUBKEY, shirt.pubkey);
+  render(<CartPage />);
+  const increase = await screen.findByRole("button", {
+    name: "Increase quantity",
+  });
+  const other = { id: "hat", pubkey: "another-seller", selectedQuantity: 4 };
+  const saved = storage.getJson(STORAGE_KEYS.CART, []);
+  storage.setJson(STORAGE_KEYS.CART, [...saved, other]);
+  fireEvent.click(increase);
+  expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual([
+    expect.objectContaining({
+      id: "shirt",
+      selectedSize: "M",
+      selectedQuantity: 2,
+    }),
+    other,
+  ]);
+
+  // Another tab removed the shirt while this page was open.
+  storage.setJson(STORAGE_KEYS.CART, [other]);
+  fireEvent.click(screen.getByRole("button", { name: "Decrease quantity" }));
+  expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual([other]);
 });
 
 it("lets a buyer order two shirts when only the selected size has a stock count", async () => {
@@ -366,4 +422,265 @@ it("shows a bundle with more units than the stock as out of stock", async () => 
 
   expect(await screen.findByText("Out of stock")).toBeInTheDocument();
   expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["leaves out a rejected discount code", { valid: false }, undefined],
+  [
+    "sends an applied discount code",
+    { valid: true, discount_percentage: 10 },
+    "SAVE10",
+  ],
+  ["leaves out a discount code that was never applied", null, undefined],
+])("%s at checkout", async (_, codeCheck, expected) => {
+  const { pubkey } = storeListing([]);
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => codeCheck,
+  });
+  render(<CartPage />);
+
+  fireEvent.change(await screen.findByLabelText("Discount Code"), {
+    target: { value: "SAVE10" },
+  });
+  if (codeCheck) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    });
+  }
+
+  expect((await openCheckout()).discountCodes?.[pubkey]).toBe(expected);
+});
+
+it("shows stock limits and out-of-stock state for listings using Gamma stock tags", async () => {
+  storeListing([
+    ["stock", "0"],
+    ["quantity", "5"],
+  ]);
+  const soldOutView = render(<CartPage />);
+  expect(await screen.findByText("Out of stock")).toBeInTheDocument();
+  soldOutView.unmount();
+
+  localStorage.clear();
+  storeListing([["stock", "2"]]);
+  render(<CartPage />);
+  expect(await screen.findByText("2 in stock")).toBeInTheDocument();
+});
+
+it("flags a cart item for review when a listing revision drops its Gamma stock below cart quantity", async () => {
+  storeListing([["stock", "5"]]);
+  render(<CartPage />);
+
+  const input = await screen.findByRole("spinbutton");
+  fireEvent.change(input, { target: { value: "3" } });
+  fireEvent.blur(input);
+
+  const checkout = await openCheckout();
+  const updated = {
+    ...listing([["stock", "2"]]),
+    id: "updated-shirt",
+    created_at: 2,
+  };
+  act(() =>
+    checkout.onListingsChanged?.([{ productId: "shirt", event: updated }])
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Review listing updates" })
+  );
+
+  expect(
+    await screen.findByText(/The quantity is no longer available/i)
+  ).toBeInTheDocument();
+});
+
+it("renders per-seller headers with subtotals and clears cart only after confirmation", async () => {
+  const sellerAEvent = listing([]);
+  const sellerBEvent: NostrEvent = {
+    ...listing([]),
+    id: "mug",
+    pubkey: "b".repeat(64),
+    tags: [
+      ["d", "mug"],
+      ["title", "Mug"],
+      ["price", "250", "SAT"],
+    ],
+  };
+
+  storage.setJson(STORAGE_KEYS.CART, [
+    parseTags(sellerAEvent)!,
+    parseTags(sellerBEvent)!,
+  ]);
+  storage.setJson(STORAGE_KEYS.CART_DISCOUNTS, {
+    ["a".repeat(64)]: { code: "SAVE10" },
+  });
+
+  render(<CartPage />);
+
+  expect(await screen.findByText("1 item · 100 sats")).toBeInTheDocument();
+  expect(screen.getByText("1 item · 250 sats")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Clear Cart" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText("Clear shopping cart?")).toBeInTheDocument();
+
+  // Cancelling preserves the cart
+  fireEvent.click(within(dialog).getByRole("button", { name: "Keep Items" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(storage.getJson(STORAGE_KEYS.CART, [])).toHaveLength(2);
+
+  // Confirming clears cart items and discounts
+  fireEvent.click(screen.getByRole("button", { name: "Clear Cart" }));
+  const confirmDialog = screen.getByRole("dialog");
+  fireEvent.click(
+    within(confirmDialog).getByRole("button", { name: "Clear Cart" })
+  );
+
+  expect(
+    await screen.findByText("Your cart is empty . . .")
+  ).toBeInTheDocument();
+  expect(storage.getJson(STORAGE_KEYS.CART, [])).toEqual([]);
+  expect(storage.getItem(STORAGE_KEYS.CART_DISCOUNTS)).toBeNull();
+});
+
+it("shows itemCount rather than unitCount in the per-seller header", async () => {
+  const product = parseTags(listing([["quantity", "10"]]))!;
+  storage.setJson(STORAGE_KEYS.CART, [{ ...product, selectedQuantity: 3 }]);
+
+  render(<CartPage />);
+
+  expect(await screen.findByText("1 item · 300 sats")).toBeInTheDocument();
+  expect(screen.getByText("Subtotal (1 item): 300 sats")).toBeInTheDocument();
+});
+
+it("does not restore cleared discounts when loadCart or handleApplyDiscount finishes after Clear Cart", async () => {
+  const sellerA = "a".repeat(64);
+  let resolveLoadValidation!: (res: {
+    ok: boolean;
+    json: () => Promise<unknown>;
+  }) => void;
+  let resolveApplyValidation!: (res: {
+    ok: boolean;
+    json: () => Promise<unknown>;
+  }) => void;
+
+  global.fetch = jest
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLoadValidation = resolve;
+        })
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveApplyValidation = resolve;
+        })
+    );
+
+  storage.setJson(STORAGE_KEYS.CART, [parseTags(listing([]))!]);
+  storage.setJson(STORAGE_KEYS.CART_DISCOUNTS, {
+    [sellerA]: { code: "SAVED10" },
+  });
+
+  render(<CartPage />);
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1));
+
+  // Clear while loadCart's discount validation is still in-flight
+  fireEvent.click(screen.getByRole("button", { name: "Clear Cart" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Clear Cart",
+    })
+  );
+
+  await act(async () => {
+    resolveLoadValidation({
+      ok: true,
+      json: async () => ({ valid: true, discount_percentage: 10 }),
+    });
+  });
+
+  expect(storage.getItem(STORAGE_KEYS.CART_DISCOUNTS)).toBeNull();
+
+  // Re-add item, click Apply, then clear before Apply resolves
+  localStorage.clear();
+  storage.setJson(STORAGE_KEYS.CART, [parseTags(listing([]))!]);
+  const secondCart = render(<CartPage />);
+
+  fireEvent.change(await screen.findByLabelText("Discount Code"), {
+    target: { value: "LIVE20" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(2));
+
+  fireEvent.click(screen.getByRole("button", { name: "Clear Cart" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Clear Cart",
+    })
+  );
+
+  await act(async () => {
+    resolveApplyValidation({
+      ok: true,
+      json: async () => ({ valid: true, discount_percentage: 20 }),
+    });
+  });
+
+  expect(storage.getItem(STORAGE_KEYS.CART_DISCOUNTS)).toBeNull();
+  secondCart.unmount();
+});
+
+it("warns and clears only the active storefront seller's items and discount", async () => {
+  const storefrontSeller = "a".repeat(64);
+  const otherSeller = "b".repeat(64);
+
+  const storefrontItem = parseTags(listing([]))!;
+  const otherItem = parseTags({
+    ...listing([]),
+    id: "mug",
+    pubkey: otherSeller,
+    tags: [
+      ["d", "mug"],
+      ["title", "Mug"],
+      ["price", "250", "SAT"],
+    ],
+  })!;
+
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ valid: true, discount_percentage: 10 }),
+  });
+
+  storage.setItem(STORAGE_KEYS.SF_SELLER_PUBKEY, storefrontSeller);
+  storage.setJson(STORAGE_KEYS.CART, [storefrontItem, otherItem]);
+  storage.setJson(STORAGE_KEYS.CART_DISCOUNTS, {
+    [storefrontSeller]: { code: "SF10" },
+    [otherSeller]: { code: "OTHER10" },
+  });
+
+  render(<CartPage />);
+
+  expect(await screen.findByText("1 item · 100 sats")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Clear Cart" }));
+  const dialog = screen.getByRole("dialog");
+  expect(
+    within(dialog).getByText(/Items from other shops will be kept\./i)
+  ).toBeInTheDocument();
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Clear Cart" }));
+
+  expect(
+    await screen.findByText("Your cart is empty . . .")
+  ).toBeInTheDocument();
+
+  const remainingCart = storage.getJson(STORAGE_KEYS.CART, []) as Array<{
+    id: string;
+  }>;
+  expect(remainingCart.map((p) => p.id)).toEqual(["mug"]);
+  expect(storage.getJson(STORAGE_KEYS.CART_DISCOUNTS, {})).toEqual({
+    [otherSeller]: { code: "OTHER10" },
+  });
 });

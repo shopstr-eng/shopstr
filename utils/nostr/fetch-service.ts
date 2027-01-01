@@ -34,6 +34,7 @@ import {
 } from "@/utils/parsers/product-parser-functions";
 import { productSatisfiesSearchFilter } from "@/utils/parsers/product-filter-helpers";
 import { parseCommunityEvent } from "../parsers/community-parser-functions";
+import { addLatestCommunity } from "@/utils/nostr/community";
 import {
   getCountedRatings,
   getReviewScore,
@@ -42,17 +43,18 @@ import { hashToCurve } from "@cashu/cashu-ts";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
-import { RETURN_REQUEST_SUBJECT } from "@/utils/messages/order-message-utils";
+import {
+  ADDRESS_CHANGE_SUBJECT,
+  RETURN_REQUEST_SUBJECT,
+} from "@/utils/messages/order-message-utils";
 import {
   cacheEventsToDatabase,
   cacheEventToDatabase,
 } from "@/utils/db/db-client";
 import { mapWithConcurrency } from "@/utils/concurrency";
 import {
-  buildProductAddress,
-  extractProductDeletionTargets,
+  buildProductTombstones,
   isProductTombstoned,
-  type ProductTombstone,
 } from "@/utils/db/product-deletions";
 import {
   applyWalletConfigContent,
@@ -631,25 +633,7 @@ export const fetchAllPosts = async (
       const fetchedDeletions = allFetchedEvents.filter(
         (event): event is NostrEvent => event?.kind === 5
       );
-      const tombstones: ProductTombstone[] = fetchedDeletions.flatMap(
-        (deletion) => {
-          const { eventIds, dTags } = extractProductDeletionTargets(deletion);
-          return [
-            ...eventIds.map((target) => ({
-              pubkey: deletion.pubkey,
-              targetType: "event" as const,
-              target,
-              deletedAt: deletion.created_at,
-            })),
-            ...dTags.map((dTag) => ({
-              pubkey: deletion.pubkey,
-              targetType: "address" as const,
-              target: buildProductAddress(deletion.pubkey, dTag),
-              deletedAt: deletion.created_at,
-            })),
-          ];
-        }
-      );
+      const tombstones = buildProductTombstones(fetchedDeletions);
       // Listings the author deleted must not come back from relays that
       // still hold them.
       const fetchedEvents = allFetchedEvents.filter(
@@ -1405,6 +1389,7 @@ export const fetchGiftWrappedChatsAndMessages = async (
             subject !== "order-receipt" &&
             subject !== "shipping-info" &&
             subject !== RETURN_REQUEST_SUBJECT &&
+            subject !== ADDRESS_CHANGE_SUBJECT &&
             subject !== "zapsnag-order"
           ) {
             continue;
@@ -1822,6 +1807,30 @@ export const fetchAllFollows = async (
   };
 };
 
+const uniqueTagValues = (tags: string[][]) => [
+  ...new Set(tags.flatMap((tag) => (tag[1] ? [tag[1]] : []))),
+];
+
+// Relay and Blossom server lists are replaceable events: the newest one is the
+// whole list. Merging in older copies would bring back entries the user removed.
+const parseLatestRelayList = (events: NostrEvent[]) => {
+  const tags = (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
+    (tag) => tag[0] === "r"
+  );
+  return {
+    relayList: uniqueTagValues(tags.filter((tag) => !tag[2])),
+    readRelayList: uniqueTagValues(tags.filter((tag) => tag[2] === "read")),
+    writeRelayList: uniqueTagValues(tags.filter((tag) => tag[2] === "write")),
+  };
+};
+
+const parseLatestBlossomServers = (events: NostrEvent[]) =>
+  uniqueTagValues(
+    (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
+      (tag) => tag[0] === "server"
+    )
+  );
+
 export const fetchAllRelays = async (
   nostr: NostrManager,
   signer: NostrSigner | undefined,
@@ -1839,13 +1848,6 @@ export const fetchAllRelays = async (
 }> => {
   return new Promise(async function (resolve, reject) {
     try {
-      const relayList: string[] = [];
-      const relaySet: Set<string> = new Set();
-      const readRelayList: string[] = [];
-      const readRelaySet: Set<string> = new Set();
-      const writeRelayList: string[] = [];
-      const writeRelaySet: Set<string> = new Set();
-
       const userPubkey = await signer?.getPubKey?.();
       if (!userPubkey) {
         resolve({
@@ -1857,49 +1859,21 @@ export const fetchAllRelays = async (
       }
 
       // Load from database first
+      let relayEventsFromDb: NostrEvent[] = [];
       try {
         const response = await fetch(
           `/api/db/fetch-relays?pubkey=${userPubkey}`
         );
         if (!response.ok) throw new Error("Failed to fetch relay config");
-        const relayEventsFromDb = await response.json();
+        relayEventsFromDb = await response.json();
 
-        for (const event of relayEventsFromDb) {
-          const validRelays = event.tags.filter(
-            (tag: string[]) => tag[0] === "r" && !tag[2]
-          );
-          const validReadRelays = event.tags.filter(
-            (tag: string[]) => tag[0] === "r" && tag[2] === "read"
-          );
-          const validWriteRelays = event.tags.filter(
-            (tag: string[]) => tag[0] === "r" && tag[2] === "write"
-          );
-
-          validRelays.forEach((tag: string[]) => relaySet.add(tag[1]!));
-          relayList.push(
-            ...validRelays
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-
-          validReadRelays.forEach((tag: string[]) => readRelaySet.add(tag[1]!));
-          readRelayList.push(
-            ...validReadRelays
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-
-          validWriteRelays.forEach((tag: string[]) =>
-            writeRelaySet.add(tag[1]!)
-          );
-          writeRelayList.push(
-            ...validWriteRelays
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-        }
-
-        if (relayList.length > 0) {
+        const { relayList, readRelayList, writeRelayList } =
+          parseLatestRelayList(relayEventsFromDb);
+        if (
+          relayList.length > 0 ||
+          readRelayList.length > 0 ||
+          writeRelayList.length > 0
+        ) {
           editRelaysContext(relayList, readRelayList, writeRelayList, false);
         }
       } catch (error) {
@@ -1926,46 +1900,17 @@ export const fetchAllRelays = async (
         );
       }
 
-      for (const event of fetchedEvents) {
-        const validRelays = event.tags.filter(
-          (tag) => tag[0] === "r" && !tag[2]
-        );
-
-        const validReadRelays = event.tags.filter(
-          (tag) => tag[0] === "r" && tag[2] === "read"
-        );
-
-        const validWriteRelays = event.tags.filter(
-          (tag) => tag[0] === "r" && tag[2] === "write"
-        );
-
-        validRelays.forEach((tag) => {
-          if (tag[1] && !relaySet.has(tag[1])) {
-            relaySet.add(tag[1]);
-            relayList.push(tag[1]);
-          }
-        });
-
-        validReadRelays.forEach((tag) => {
-          if (tag[1] && !readRelaySet.has(tag[1])) {
-            readRelaySet.add(tag[1]);
-            readRelayList.push(tag[1]);
-          }
-        });
-
-        validWriteRelays.forEach((tag) => {
-          if (tag[1] && !writeRelaySet.has(tag[1])) {
-            writeRelaySet.add(tag[1]);
-            writeRelayList.push(tag[1]);
-          }
-        });
-      }
-      editRelaysContext(relayList, readRelayList, writeRelayList, false);
-      resolve({
-        relayList: relayList,
-        readRelayList: readRelayList,
-        writeRelayList: writeRelayList,
-      });
+      const latest = parseLatestRelayList([
+        ...relayEventsFromDb,
+        ...fetchedEvents,
+      ]);
+      editRelaysContext(
+        latest.relayList,
+        latest.readRelayList,
+        latest.writeRelayList,
+        false
+      );
+      resolve(latest);
     } catch (error) {
       reject(error);
     }
@@ -1982,9 +1927,6 @@ export const fetchAllBlossomServers = async (
 }> => {
   return new Promise(async function (resolve, reject) {
     try {
-      const blossomServers: string[] = [];
-      const blossomSet: Set<string> = new Set();
-
       const userPubkey = await signer?.getPubKey?.();
       if (!userPubkey) {
         resolve({
@@ -1994,27 +1936,15 @@ export const fetchAllBlossomServers = async (
       }
 
       // Load from database first
+      let blossomEventsFromDb: NostrEvent[] = [];
       try {
         const response = await fetch(
           `/api/db/fetch-blossom?pubkey=${userPubkey}`
         );
         if (!response.ok) throw new Error("Failed to fetch blossom config");
-        const blossomEventsFromDb = await response.json();
+        blossomEventsFromDb = await response.json();
 
-        for (const event of blossomEventsFromDb) {
-          const validBlossomServers = event.tags.filter(
-            (tag: string[]) => tag[0] === "server"
-          );
-          validBlossomServers.forEach((tag: string[]) =>
-            blossomSet.add(tag[1]!)
-          );
-          blossomServers.push(
-            ...validBlossomServers
-              .map((tag: string[]) => tag[1]!)
-              .filter((tag: string[]) => tag !== undefined)
-          );
-        }
-
+        const blossomServers = parseLatestBlossomServers(blossomEventsFromDb);
         if (blossomServers.length > 0) {
           editBlossomContext(blossomServers, false);
         }
@@ -2046,22 +1976,12 @@ export const fetchAllBlossomServers = async (
         );
       }
 
-      for (const event of fetchedEvents) {
-        const validBlossomServers = event.tags.filter(
-          (tag) => tag[0] === "server"
-        );
-
-        validBlossomServers.forEach((tag) => {
-          if (tag[1] && !blossomSet.has(tag[1])) {
-            blossomSet.add(tag[1]);
-            blossomServers.push(tag[1]);
-          }
-        });
-      }
+      const blossomServers = parseLatestBlossomServers([
+        ...blossomEventsFromDb,
+        ...fetchedEvents,
+      ]);
       editBlossomContext(blossomServers, false);
-      resolve({
-        blossomServers: blossomServers,
-      });
+      resolve({ blossomServers });
     } catch (error) {
       reject(error);
     }
@@ -2151,6 +2071,7 @@ export const fetchCashuWallet = async (
   proofEvents: any[];
   cashuMints: string[];
   cashuProofs: Proof[];
+  spentProofSecrets?: Set<string>;
   cashuPubkey?: string;
   cashuPrivkey?: string;
 }> => {
@@ -2523,6 +2444,7 @@ export const fetchCashuWallet = async (
 
       // Remove spent proofs and handle spending history
       const eventsToDelete: string[] = [];
+      const spentProofSecrets = new Set<string>();
 
       for (const mint of cashuMints) {
         try {
@@ -2531,11 +2453,12 @@ export const fetchCashuWallet = async (
 
           // Filter proofs for this specific mint
           const mintProofs = cashuProofs.filter((proof) => {
-            // Check if this proof belongs to this mint by checking keyset compatibility
+            // Match by secret: another mint can copy a keyset ID, and must not
+            // be able to report proofs it did not issue as spent
             return proofEvents.some(
               (pe) =>
                 pe.mint === mint &&
-                pe.proofs.some((p: Proof) => p.id === proof.id)
+                pe.proofs.some((p: Proof) => p.secret === proof.secret)
             );
           });
 
@@ -2552,16 +2475,14 @@ export const fetchCashuWallet = async (
                 .map((state) => state.Y)
             );
 
-            // Remove spent proofs (compare by secret, not reference)
-            cashuProofs = cashuProofs.filter((proof) => {
-              const mintProofIndex = mintProofs.findIndex(
-                (mp) => mp.secret === proof.secret
-              );
-              if (mintProofIndex !== -1) {
-                return !spentYs.has(Ys[mintProofIndex]!);
-              }
-              return true;
+            mintProofs.forEach((proof, index) => {
+              if (spentYs.has(Ys[index]!)) spentProofSecrets.add(proof.secret);
             });
+
+            // Remove spent proofs (compare by secret, not reference)
+            cashuProofs = cashuProofs.filter(
+              (proof) => !spentProofSecrets.has(proof.secret)
+            );
 
             // Mark fully spent proof events for deletion
             for (const proofEvent of proofEvents) {
@@ -2621,14 +2542,16 @@ export const fetchCashuWallet = async (
             )
         );
 
-        // Add back proofs that were created but not spent
+        // Add back proofs that were created but not spent. History can miss a
+        // spend, so the mint's answer wins.
         const proofIdsToAddBack = inProofIds.filter(
           (id) => !outProofIds.includes(id)
         );
 
         const proofsToAddBack = proofEvents
           .filter((event) => proofIdsToAddBack.includes(event.id))
-          .flatMap((event) => event.proofs);
+          .flatMap((event) => event.proofs)
+          .filter((proof: Proof) => !spentProofSecrets.has(proof.secret));
 
         cashuProofs = getUniqueProofs([...cashuProofs, ...proofsToAddBack]);
 
@@ -2672,6 +2595,7 @@ export const fetchCashuWallet = async (
         proofEvents: proofEvents,
         cashuMints: cashuMints,
         cashuProofs: cashuProofs,
+        spentProofSecrets,
         ...(latestKeypair?.cashuPubkey !== undefined &&
         latestKeypair?.cashuPrivkey !== undefined
           ? {
@@ -2707,7 +2631,7 @@ export const fetchAllCommunities = async (
             for (const event of communitiesFromDb) {
               const community = parseCommunityEvent(event);
               if (community) {
-                dbCommunityMap.set(community.id, community);
+                addLatestCommunity(dbCommunityMap, community);
               }
             }
             if (dbCommunityMap.size > 0) {
@@ -2731,10 +2655,7 @@ export const fetchAllCommunities = async (
       for (const event of fetchedEvents) {
         const community = parseCommunityEvent(event);
         if (community) {
-          const existing = communityMap.get(community.id);
-          if (!existing || community.createdAt >= existing.createdAt) {
-            communityMap.set(community.id, community);
-          }
+          addLatestCommunity(communityMap, community);
         }
       }
 
