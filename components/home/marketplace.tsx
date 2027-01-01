@@ -130,6 +130,27 @@ function MarketplacePage({
     new Set<string>([])
   );
   const [categorySearch, setCategorySearch] = useState("");
+  const prevCategoryQueryRef = useRef<string | string[] | undefined>(undefined);
+
+  useEffect(() => {
+    const rawCategory = router?.query?.category;
+    const prevCategory = prevCategoryQueryRef.current;
+    prevCategoryQueryRef.current = rawCategory;
+
+    const categoryList = Array.isArray(rawCategory)
+      ? rawCategory
+      : typeof rawCategory === "string" && rawCategory.trim() !== ""
+        ? rawCategory.split(",")
+        : [];
+    const validCategories = categoryList.filter((cat) =>
+      CATEGORIES.includes(cat)
+    );
+    if (validCategories.length > 0) {
+      setSelectedCategories(new Set(validCategories));
+    } else if (prevCategory !== undefined) {
+      setSelectedCategories(new Set([]));
+    }
+  }, [router?.query?.category]);
   const [selectedLocation, setSelectedLocation] = useState("");
   const [selectedSearch, setSelectedSearch] = useState("");
   const [sortBy, setSortBy] = useState<ProductSortOption>("newest");

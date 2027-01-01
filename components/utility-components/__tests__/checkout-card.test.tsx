@@ -26,7 +26,10 @@ jest.mock("@/utils/cashu/p2pk-checkout", () => ({
   isP2pkEscrowFeatureEnabled: jest.fn().mockReturnValue(false),
 }));
 
-jest.mock("next/router", () => ({ useRouter: () => ({ push: jest.fn() }) }));
+const mockRouterPush = jest.fn();
+jest.mock("next/router", () => ({
+  useRouter: () => ({ push: mockRouterPush }),
+}));
 
 // The rating summary asks for verified reviewers; keep it pending so it never
 // uses the fetch mock the discount tests rely on.
@@ -948,5 +951,30 @@ describe("rating summary near the title", () => {
     expect(
       screen.queryByRole("button", { name: /Go to reviews/ })
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("listing category chips", () => {
+  beforeEach(() => {
+    mockRouterPush.mockClear();
+  });
+
+  it("renders valid category chips, deduplicates them, excludes unknown tags, and routes to filtered marketplace", () => {
+    renderCheckoutCard({
+      categories: ["Clothing", "Clothing", "custom-ignored-tag"],
+    });
+
+    const clothingBtns = screen.getAllByRole("button", {
+      name: "Filter marketplace by category Clothing",
+    });
+    expect(clothingBtns).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: /custom-ignored-tag/i })
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(clothingBtns[0]!);
+    expect(mockRouterPush).toHaveBeenCalledWith(
+      "/marketplace?category=Clothing"
+    );
   });
 });
