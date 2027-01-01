@@ -13,7 +13,9 @@ const getMcpLightningPaymentMock = jest.fn();
 const claimMcpLightningMintMock = jest.fn();
 const releaseMcpLightningClaimMock = jest.fn();
 const setMcpLightningTokenMock = jest.fn();
+const saveMcpLightningMintOutputsMock = jest.fn();
 const mintPaidQuoteMock = jest.fn();
+const restoreMintedQuoteMock = jest.fn();
 const sendOrderPaymentDmMock = jest.fn();
 
 const walletLoadMintMock = jest.fn();
@@ -46,10 +48,13 @@ jest.mock("@/mcp/tools/purchase-tools", () => ({
     releaseMcpLightningClaimMock(...args),
   setMcpLightningToken: (...args: unknown[]) =>
     setMcpLightningTokenMock(...args),
+  saveMcpLightningMintOutputs: (...args: unknown[]) =>
+    saveMcpLightningMintOutputsMock(...args),
 }));
 
 jest.mock("@/utils/mcp/order-payment", () => ({
   mintPaidQuote: (...args: unknown[]) => mintPaidQuoteMock(...args),
+  restoreMintedQuote: (...args: unknown[]) => restoreMintedQuoteMock(...args),
   sendOrderPaymentDm: (...args: unknown[]) => sendOrderPaymentDmMock(...args),
 }));
 
@@ -92,6 +97,7 @@ function makePayment(overrides: Record<string, unknown> = {}) {
     product_address: `30402:${SELLER_PUBKEY}:listing-1`,
     selected_specs: { size: "L" },
     seller_token: null,
+    mint_outputs: null,
     claim_age_seconds: null,
     ...overrides,
   };
@@ -215,7 +221,9 @@ describe("POST /api/mcp/verify-payment", () => {
     claimMcpLightningMintMock.mockResolvedValue(true);
     releaseMcpLightningClaimMock.mockResolvedValue(undefined);
     setMcpLightningTokenMock.mockResolvedValue(undefined);
+    saveMcpLightningMintOutputsMock.mockResolvedValue(undefined);
     mintPaidQuoteMock.mockResolvedValue("cashuBminted");
+    restoreMintedQuoteMock.mockResolvedValue("cashuBrestored");
     sendOrderPaymentDmMock.mockResolvedValue(undefined);
 
     const mod = await import("@/pages/api/mcp/verify-payment");
@@ -381,6 +389,50 @@ describe("POST /api/mcp/verify-payment", () => {
   });
 
   describe("Lightning settlement", () => {
+    it("reads outputs again after claiming when an overlapping request saved them", async () => {
+      const saved = { keysetId: "keyset", outputs: [{ secret: "original" }] };
+      getMcpLightningPaymentMock
+        .mockResolvedValueOnce(makePayment())
+        .mockResolvedValueOnce(makePayment({ mint_outputs: saved }));
+      claimMcpLightningMintMock.mockImplementationOnce(async () => true);
+
+      const res = await verify();
+
+      expect(res.statusCode).toBe(200);
+      expect(getMcpLightningPaymentMock).toHaveBeenCalledTimes(2);
+      expect(
+        getMcpLightningPaymentMock.mock.invocationCallOrder[1]
+      ).toBeGreaterThan(claimMcpLightningMintMock.mock.invocationCallOrder[0]!);
+      expect(mintPaidQuoteMock).toHaveBeenCalledWith(
+        DEFAULT_MINT,
+        "quote_abc",
+        1000,
+        expect.any(Function),
+        saved
+      );
+    });
+
+    it("recovers an issued quote with saved outputs after a released claim", async () => {
+      getMcpLightningPaymentMock.mockResolvedValue(
+        makePayment({
+          claim_age_seconds: null,
+          mint_outputs: { keysetId: "keyset", outputs: [{ secret: "saved" }] },
+        })
+      );
+      walletCheckMintQuoteBolt11Mock.mockResolvedValue({ state: "ISSUED" });
+
+      const res = await verify();
+
+      expect(res.jsonBody).toMatchObject({ status: "paid" });
+      expect(restoreMintedQuoteMock).toHaveBeenCalledWith(
+        DEFAULT_MINT,
+        "keyset",
+        [{ secret: "saved" }],
+        1000
+      );
+      expect(mintPaidQuoteMock).not.toHaveBeenCalled();
+      expect(sendOrderPaymentDmMock).toHaveBeenCalledTimes(1);
+    });
     async function verify() {
       const req = createMockRequest();
       const res = createMockResponse();
@@ -426,7 +478,9 @@ describe("POST /api/mcp/verify-payment", () => {
       expect(mintPaidQuoteMock).toHaveBeenCalledWith(
         DEFAULT_MINT,
         "quote_abc",
-        1000
+        1000,
+        expect.any(Function),
+        null
       );
       expect(setMcpLightningTokenMock).toHaveBeenNthCalledWith(
         1,
@@ -485,6 +539,24 @@ describe("POST /api/mcp/verify-payment", () => {
       expect(sendOrderPaymentDmMock).not.toHaveBeenCalled();
     });
 
+    it("passes saved outputs into a retry while a lost mint reply still shows PAID", async () => {
+      getMcpLightningPaymentMock.mockResolvedValue(
+        makePayment({
+          mint_outputs: { keysetId: "keyset", outputs: [{ secret: "saved" }] },
+        })
+      );
+
+      await verify();
+
+      expect(mintPaidQuoteMock).toHaveBeenCalledWith(
+        DEFAULT_MINT,
+        "quote_abc",
+        1000,
+        expect.any(Function),
+        { keysetId: "keyset", outputs: [{ secret: "saved" }] }
+      );
+    });
+
     it("keeps the claim when the mint may have gone through", async () => {
       mintPaidQuoteMock.mockRejectedValue(new Error("response lost"));
       walletCheckMintQuoteBolt11Mock
@@ -497,15 +569,55 @@ describe("POST /api/mcp/verify-payment", () => {
       expect(releaseMcpLightningClaimMock).not.toHaveBeenCalled();
     });
 
-    it("still delivers the token when saving it fails", async () => {
+    it("does not deliver a token that was not stored durably", async () => {
       setMcpLightningTokenMock.mockRejectedValueOnce(new Error("db down"));
 
       const res = await verify();
 
-      expect(sendOrderPaymentDmMock).toHaveBeenCalledWith(
-        expect.objectContaining({ token: "cashuBminted" })
+      expect(res.statusCode).toBe(500);
+      expect(sendOrderPaymentDmMock).not.toHaveBeenCalled();
+      expect(updateMcpOrderPaymentMock).not.toHaveBeenCalled();
+    });
+
+    it("recovers on retry after a minted token could not be stored", async () => {
+      setMcpLightningTokenMock.mockRejectedValueOnce(new Error("db down"));
+      const first = await verify();
+      expect(first.statusCode).toBe(500);
+      expect(sendOrderPaymentDmMock).not.toHaveBeenCalled();
+
+      getMcpLightningPaymentMock.mockResolvedValue(
+        makePayment({
+          claim_age_seconds: 600,
+          mint_outputs: { keysetId: "keyset", outputs: [{ secret: "saved" }] },
+        })
       );
-      expect(res.jsonBody).toMatchObject({ status: "paid" });
+      quoteState("ISSUED");
+      const retried = await verify();
+
+      expect(retried.jsonBody).toMatchObject({ status: "paid" });
+      expect(mintPaidQuoteMock).toHaveBeenCalledTimes(1);
+      expect(restoreMintedQuoteMock).toHaveBeenCalledTimes(1);
+      expect(sendOrderPaymentDmMock).toHaveBeenCalledWith(
+        expect.objectContaining({ token: "cashuBrestored" })
+      );
+    });
+
+    it("does not mint if saving prepared outputs fails", async () => {
+      mintPaidQuoteMock.mockImplementation(
+        async (_mint, _quote, _amount, save) => {
+          await save("keyset", []);
+          return "cashuBminted";
+        }
+      );
+      saveMcpLightningMintOutputsMock.mockRejectedValueOnce(
+        new Error("db down")
+      );
+
+      const res = await verify();
+
+      expect(res.statusCode).toBe(500);
+      expect(sendOrderPaymentDmMock).not.toHaveBeenCalled();
+      expect(setMcpLightningTokenMock).not.toHaveBeenCalled();
     });
 
     it("keeps the order unpaid and the token saved when the seller cannot be reached", async () => {
@@ -539,15 +651,11 @@ describe("POST /api/mcp/verify-payment", () => {
     describe("invoice already minted", () => {
       beforeEach(() => quoteState("ISSUED"));
 
-      it("fails the order when someone else minted it", async () => {
+      it("leaves an issued legacy quote available for reconciliation", async () => {
         const res = await verify();
 
         expect(res.statusCode).toBe(409);
-        expect(updateMcpOrderPaymentMock).toHaveBeenCalledWith(
-          "order-123",
-          "failed_order-123",
-          "failed"
-        );
+        expect(updateMcpOrderPaymentMock).not.toHaveBeenCalled();
         expect(sendOrderPaymentDmMock).not.toHaveBeenCalled();
       });
 
@@ -562,19 +670,51 @@ describe("POST /api/mcp/verify-payment", () => {
         expect(updateMcpOrderPaymentMock).not.toHaveBeenCalled();
       });
 
-      it("fails the order when our own mint never finished", async () => {
+      it("restores an issued quote from saved outputs and sends its token", async () => {
         getMcpLightningPaymentMock.mockResolvedValue(
-          makePayment({ claim_age_seconds: 600 })
+          makePayment({
+            claim_age_seconds: 600,
+            mint_outputs: {
+              keysetId: "keyset",
+              outputs: [{ secret: "saved" }],
+            },
+          })
         );
 
         const res = await verify();
 
-        expect(res.statusCode).toBe(500);
-        expect(updateMcpOrderPaymentMock).toHaveBeenCalledWith(
-          "order-123",
-          "failed_order-123",
-          "failed"
+        expect(restoreMintedQuoteMock).toHaveBeenCalledWith(
+          DEFAULT_MINT,
+          "keyset",
+          [{ secret: "saved" }],
+          1000
         );
+        expect(setMcpLightningTokenMock).toHaveBeenCalledWith(
+          "order-123",
+          "cashuBrestored"
+        );
+        expect(sendOrderPaymentDmMock).toHaveBeenCalledWith(
+          expect.objectContaining({ token: "cashuBrestored" })
+        );
+        expect(res.jsonBody).toMatchObject({ status: "paid" });
+      });
+
+      it("keeps an issued quote for support when restoration fails", async () => {
+        getMcpLightningPaymentMock.mockResolvedValue(
+          makePayment({
+            claim_age_seconds: 600,
+            mint_outputs: { keysetId: "keyset", outputs: [] },
+          })
+        );
+        restoreMintedQuoteMock.mockRejectedValueOnce(
+          new Error("restore unavailable")
+        );
+
+        const res = await verify();
+
+        expect(res.statusCode).toBe(503);
+        expect(updateMcpOrderPaymentMock).not.toHaveBeenCalled();
+        expect(sendOrderPaymentDmMock).not.toHaveBeenCalled();
       });
 
       it("reports processing when claim_age_seconds is negative (clock skew)", async () => {
@@ -589,19 +729,15 @@ describe("POST /api/mcp/verify-payment", () => {
         expect(updateMcpOrderPaymentMock).not.toHaveBeenCalled();
       });
 
-      it("fails the order when claim_age_seconds is NaN", async () => {
+      it("requires reconciliation when claim_age_seconds is NaN", async () => {
         getMcpLightningPaymentMock.mockResolvedValueOnce(
           makePayment({ claim_age_seconds: Number.NaN })
         );
 
         const res = await verify();
 
-        expect(res.statusCode).toBe(500);
-        expect(updateMcpOrderPaymentMock).toHaveBeenCalledWith(
-          "order-123",
-          "failed_order-123",
-          "failed"
-        );
+        expect(res.statusCode).toBe(409);
+        expect(updateMcpOrderPaymentMock).not.toHaveBeenCalled();
       });
     });
   });

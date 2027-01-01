@@ -270,6 +270,7 @@ export default function ProductInvoiceCard({
     currency: string;
     paymentMethod: string;
     sellerPubkey: string;
+    shippingShare: number;
     shippingAddress?: string;
     pickupLocation?: string;
     selectedSize?: string;
@@ -314,6 +315,10 @@ export default function ProductInvoiceCard({
 
   useEffect(() => {
     if (paymentConfirmed && pendingOrderRef.current) {
+      const shippingCost = Math.round(
+        Number(pendingOrderRef.current.amount) *
+          pendingOrderRef.current.shippingShare
+      );
       try {
         storage.setSessionJson(STORAGE_KEYS.ORDER_SUMMARY, {
           productTitle: pendingOrderRef.current.productTitle,
@@ -324,9 +329,7 @@ export default function ProductInvoiceCard({
           currency: pendingOrderRef.current.currency,
           paymentMethod: pendingOrderRef.current.paymentMethod,
           orderId: pendingOrderRef.current.orderId,
-          shippingCost: productData.shippingCost
-            ? String(productData.shippingCost)
-            : undefined,
+          shippingCost: shippingCost > 0 ? String(shippingCost) : undefined,
           selectedSize,
           selectedVolume,
           selectedWeight,
@@ -914,6 +917,9 @@ export default function ProductInvoiceCard({
         currency: "sats",
         paymentMethod: paymentType || "lightning",
         sellerPubkey: productData.pubkey,
+        // The order amount is in sats, shipping is in the listing currency.
+        shippingShare:
+          discountedTotal > 0 ? shippingCostToAdd / discountedTotal : 0,
         shippingAddress: emailAddressTag,
         pickupLocation: selectedPickupLocation || undefined,
       };
@@ -2415,6 +2421,9 @@ export default function ProductInvoiceCard({
             </Select>
           </div>
         );
+      }
+      if (!supportsPickup) {
+        return null;
       }
       return (
         <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm dark:border-gray-700 dark:bg-gray-800">

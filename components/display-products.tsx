@@ -29,8 +29,12 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { getListingSlug } from "@/utils/url-slugs";
 import {
+  countMyListingsByStatus,
   getNip19SearchType,
   isProductDiscoverable,
+  MyListingStatusCounts,
+  MyListingStatusFilter,
+  productMatchesStatusFilter,
   productSatisfiesAllFilters,
   ProductSortOption,
   sortProducts,
@@ -62,10 +66,13 @@ const DisplayProducts = ({
   selectedSearch,
   sortBy,
   isSortReady = true,
+  statusFilter,
   wotFilter,
   isMyListings,
   setCategories,
   onFilteredProductsChange,
+  onMyListingsCountsChange,
+  onClearFilters,
   searchBarRef,
 }: {
   focusedPubkey?: string;
@@ -74,10 +81,13 @@ const DisplayProducts = ({
   selectedSearch: string;
   sortBy?: ProductSortOption;
   isSortReady?: boolean;
+  statusFilter?: MyListingStatusFilter;
   wotFilter?: boolean;
   isMyListings?: boolean;
   setCategories?: (categories: string[]) => void;
   onFilteredProductsChange?: (products: ProductData[]) => void;
+  onMyListingsCountsChange?: (counts: MyListingStatusCounts) => void;
+  onClearFilters?: () => void;
   searchBarRef?: React.RefObject<HTMLDivElement | null>;
 }) => {
   const [productEvents, setProductEvents] = useState<ProductData[]>([]);
@@ -120,6 +130,9 @@ const DisplayProducts = ({
   >({});
   const prevSortByRef = useRef<ProductSortOption | undefined>(sortBy);
   const wasSortReadyRef = useRef(isSortReady);
+  const prevStatusFilterRef = useRef<MyListingStatusFilter | undefined>(
+    statusFilter
+  );
 
   const router = useRouter();
 
@@ -369,7 +382,7 @@ const DisplayProducts = ({
       prevSortByRef.current = sortBy;
     }
 
-    const filtered = productEvents.filter((product) => {
+    const baseFiltered = productEvents.filter((product) => {
       if (!isMyListings && !isProductDiscoverable(product)) return false;
       if (focusedPubkey && product.pubkey !== focusedPubkey) return false;
       if (
@@ -377,7 +390,7 @@ const DisplayProducts = ({
           selectedCategories,
           selectedLocation,
           selectedSearch,
-          sellerContext: sellerSearchContext,
+          sellerContext: isMyListings ? undefined : sellerSearchContext,
           includeInvalidPrices: isMyListings,
         })
       )
@@ -395,6 +408,17 @@ const DisplayProducts = ({
       return true;
     });
 
+    if (isMyListings) {
+      onMyListingsCountsChange?.(countMyListingsByStatus(baseFiltered));
+    }
+
+    const filtered =
+      isMyListings && statusFilter && statusFilter !== "all"
+        ? baseFiltered.filter((product) =>
+            productMatchesStatusFilter(product, statusFilter)
+          )
+        : baseFiltered;
+
     const sorted = sortBy
       ? sortProducts(filtered, sortBy, satsPerUnitByCurrency)
       : filtered;
@@ -405,18 +429,22 @@ const DisplayProducts = ({
     setTotalPages(newTotalPages);
 
     // Check if filter actually changed (not just from initialization)
+    const lastFiltersStorageKey = isMyListings
+      ? STORAGE_KEYS.MY_LISTINGS_LAST_FILTERS_REF
+      : STORAGE_KEYS.LAST_FILTERS_REF;
     const prevFiltersRef = `${selectedSearch}-${selectedLocation}-${Array.from(
       selectedCategories
     ).join(",")}`;
-    const currentFiltersRef = storage.getSessionItem(
-      STORAGE_KEYS.LAST_FILTERS_REF
-    );
+    const currentFiltersRef = storage.getSessionItem(lastFiltersStorageKey);
     const sortChanged = prevSortByRef.current !== sortBy;
     prevSortByRef.current = sortBy;
+    const statusFilterChanged = prevStatusFilterRef.current !== statusFilter;
+    prevStatusFilterRef.current = statusFilter;
 
     if (
       (currentFiltersRef && currentFiltersRef !== prevFiltersRef) ||
-      sortChanged
+      sortChanged ||
+      statusFilterChanged
     ) {
       // Filters or sort changed, reset to page 1
       setCurrentPage(1);
@@ -434,7 +462,7 @@ const DisplayProducts = ({
       setCurrentPage((page) => Math.min(page, newTotalPages));
     }
 
-    storage.setSessionItem(STORAGE_KEYS.LAST_FILTERS_REF, prevFiltersRef);
+    storage.setSessionItem(lastFiltersStorageKey, prevFiltersRef);
 
     onFilteredProductsChange?.(sorted);
   }, [
@@ -443,6 +471,7 @@ const DisplayProducts = ({
     selectedLocation,
     selectedCategories,
     sortBy,
+    statusFilter,
     isSortReady,
     satsPerUnitByCurrency,
     focusedPubkey,
@@ -496,6 +525,7 @@ const DisplayProducts = ({
           : []
       );
       productEventContext.removeDeletedProductEvent(productId);
+      setNip50ProductEvents((prev) => prev.filter((e) => e.id !== productId));
     } catch {
       return;
     }
@@ -606,6 +636,11 @@ const DisplayProducts = ({
     isProductsLoading ||
     isNip50SearchLoading ||
     (isFilteringPending && filteredProducts.length === 0);
+  const hasActiveFilter =
+    selectedSearch.trim() !== "" ||
+    selectedCategories.size > 0 ||
+    selectedLocation.trim() !== "" ||
+    (Boolean(statusFilter) && statusFilter !== "all");
 
   return (
     <>
@@ -668,6 +703,29 @@ const DisplayProducts = ({
                 <p className="text-light-text dark:text-dark-text mt-4 text-lg">
                   Try changing your search or clearing some filters.
                 </p>
+              </div>
+            </div>
+          )}
+        {isMyListings &&
+          !isLoadingProducts &&
+          filteredProducts.length === 0 &&
+          hasActiveFilter && (
+            <div className="mt-20 flex flex-grow items-center justify-center py-10">
+              <div className="bg-light-fg dark:bg-dark-fg w-full max-w-lg rounded-lg p-8 text-center shadow-lg">
+                <p className="text-light-text dark:text-dark-text text-3xl font-semibold">
+                  No listings match your filter.
+                </p>
+                <p className="text-light-text dark:text-dark-text mt-4 text-lg">
+                  Try adjusting your search or status filter.
+                </p>
+                {onClearFilters && (
+                  <Button
+                    className={`${SHOPSTRBUTTONCLASSNAMES} mt-6`}
+                    onClick={onClearFilters}
+                  >
+                    Clear filters
+                  </Button>
+                )}
               </div>
             </div>
           )}

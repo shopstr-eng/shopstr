@@ -6,6 +6,7 @@ import {
 } from "../category-tags.js";
 import { mergeAndDeduplicateProducts } from "../dedup.js";
 import { createSuccessResponse, type ToolTextResponse } from "../errors.js";
+import { parseProductEvent } from "../parse-tags.js";
 import { fetchFromRelays } from "../relay-fetch.js";
 import type { RelayFetchMeta } from "../types.js";
 import { getCategoriesSchema } from "../validation.js";
@@ -22,6 +23,7 @@ import {
   observeProductEventsForCategories,
 } from "./utils/common.js";
 import type { CoreToolContext } from "./utils/context.js";
+import { isPublicProduct } from "./utils/seller.js";
 
 const CATEGORY_CACHE_KEY = "__category_summary__";
 const CATEGORY_SCAN_LIMIT = 500;
@@ -87,9 +89,14 @@ export async function handleGetCategories(
 
     const events = mergeAndDeduplicateProducts(relayResult.events);
     observeProductEventsForCategories(events);
-    categories = summarizeCategories(events);
+    // Drop hidden listings only after deduplication, so the newest revision
+    // decides visibility.
+    const publicEvents = events.filter((event) =>
+      isPublicProduct(parseProductEvent(event))
+    );
+    categories = summarizeCategories(publicEvents);
     dataFreshness = getDataFreshness(
-      events.map((event) => ({ createdAt: event.created_at }))
+      publicEvents.map((event) => ({ createdAt: event.created_at }))
     );
     // An empty summary from a degraded scan may be a false negative; caching
     // it would make the advertised retry return the same answer.
