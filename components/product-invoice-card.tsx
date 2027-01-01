@@ -2412,6 +2412,9 @@ export default function ProductInvoiceCard({
           </div>
         );
       }
+      if (!supportsPickup) {
+        return null;
+      }
       return (
         <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm dark:border-gray-700 dark:bg-gray-800">
           <h3 className="mb-2 text-base font-semibold">Pickup Details</h3>

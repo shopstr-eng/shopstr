@@ -512,6 +512,42 @@ describe("form validity (useEffect)", () => {
 
     await waitFor(() => expect(payButton).toBeEnabled());
   });
+
+  it("does not show Pickup Details for N/A or non-pickup contact orders", () => {
+    for (const shippingType of ["N/A", undefined] as const) {
+      const view = renderProductInvoiceCard({
+        shippingType,
+        pickupLocations: [],
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+
+      expect(screen.queryByText("Pickup Details")).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/This listing supports pickup/i)
+      ).not.toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it("shows Pickup Details for Pickup and Free/Pickup orders without pickup locations", () => {
+    const pickupOnly = renderProductInvoiceCard({
+      shippingType: "Pickup",
+      pickupLocations: [],
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+    expect(screen.getByText("Pickup Details")).toBeInTheDocument();
+    expect(
+      screen.getByText(/This listing supports pickup/i)
+    ).toBeInTheDocument();
+    pickupOnly.unmount();
+
+    renderProductInvoiceCard({
+      shippingType: "Free/Pickup",
+      pickupLocations: [],
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Pickup/i }));
+    expect(screen.getByText("Pickup Details")).toBeInTheDocument();
+  });
 });
 
 describe("onFormSubmit — payment method dispatch", () => {
