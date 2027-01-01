@@ -1236,6 +1236,7 @@ function Shopstr({ props }: { props: AppProps }) {
         <RelaysContext.Provider value={relaysContext}>
           <BlossomContext.Provider value={blossomContext}>
             <CashuWalletContext.Provider value={cashuWalletContext}>
+              <MintRecoveryBoot />
               <FollowsContext.Provider value={followsContext}>
                 <ProductContext.Provider value={productContext}>
                   <ReviewsContext.Provider value={reviewsContext}>
@@ -1312,7 +1313,6 @@ function App(props: AppProps) {
           <NostrContextProvider>
             <NWCContextProvider>
               <SignerContextProvider>
-                <MintRecoveryBoot />
                 <Shopstr props={props} />
               </SignerContextProvider>
             </NWCContextProvider>

@@ -155,6 +155,7 @@ export async function initializeApiKeysTable(): Promise<void> {
         product_address TEXT NOT NULL,
         selected_specs JSONB,
         seller_token TEXT,
+        mint_outputs TEXT,
         claimed_at TIMESTAMP,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
@@ -162,6 +163,9 @@ export async function initializeApiKeysTable(): Promise<void> {
 
     await client.query(
       `ALTER TABLE mcp_idempotency_requests ADD COLUMN IF NOT EXISTS order_id TEXT`
+    );
+    await client.query(
+      `ALTER TABLE mcp_lightning_payments ADD COLUMN IF NOT EXISTS mint_outputs TEXT`
     );
 
     try {

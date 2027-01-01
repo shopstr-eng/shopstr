@@ -159,6 +159,20 @@ export function getCheckoutOrderQuantity(
   return quantity;
 }
 
+const CUSTOMER_INFO_PREFIX = "Additional customer information: ";
+
+// Checkout sends the buyer's answer to the listing's required field only as
+// the text of an order-info message.
+export function readCustomerInfo(event: NostrMessageEvent): string | undefined {
+  if (
+    buildTagMap(event).get("subject") !== "order-info" ||
+    !event.content.startsWith(CUSTOMER_INFO_PREFIX)
+  ) {
+    return undefined;
+  }
+  return event.content.slice(CUSTOMER_INFO_PREFIX.length).trim() || undefined;
+}
+
 export const RETURN_REQUEST_SUBJECT = "return-request";
 
 export const RETURN_REQUEST_LABELS = {

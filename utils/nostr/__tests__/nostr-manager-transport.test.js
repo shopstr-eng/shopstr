@@ -114,6 +114,27 @@ describe("NostrManager relay completion over WebSocket", () => {
     expect(result).toEqual({ events: [event], complete: false });
   });
 
+  it("reports responded and total relay counts over WebSocket without certifying closed or silent relays", async () => {
+    const result = await manager([
+      "/good",
+      "/also-good",
+      "/good-3",
+      "/closed",
+      "/silent",
+    ]).fetchWithRelayStatus(
+      [{ kinds: [30409] }],
+      { maxWait: 50 },
+      undefined,
+      250
+    );
+    expect(result).toEqual({
+      events: [event],
+      complete: false,
+      respondedRelays: 3,
+      totalRelays: 5,
+    });
+  });
+
   describe("relays that are slow to connect", () => {
     const filters = [{ kinds: [30409] }];
     const params = { connectionTimeout: 500 };

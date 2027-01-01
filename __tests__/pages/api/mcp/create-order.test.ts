@@ -33,6 +33,12 @@ const walletCreateMintQuoteBolt11Mock = jest.fn();
 
 const getTrustedMintUrlMock = jest.fn();
 const getSatoshiValueMock = jest.fn();
+const assertMcpEncryptionConfiguredMock = jest.fn();
+
+jest.mock("@/utils/mcp/secret-encryption", () => ({
+  ...jest.requireActual("@/utils/mcp/secret-encryption"),
+  assertMcpEncryptionConfigured: () => assertMcpEncryptionConfiguredMock(),
+}));
 
 jest.mock("@/utils/mcp/auth", () => ({
   authenticateRequest: (...args: unknown[]) => authenticateRequestMock(...args),
@@ -1319,7 +1325,7 @@ describe("handleCreateOrder validation & pricing", () => {
       expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledWith(900);
     });
 
-    it("leaves subtotal unchanged when validateDiscountCode resolves invalid", async () => {
+    it("rejects an invalid discount code without creating an invoice or order", async () => {
       listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
       ]);
@@ -1330,11 +1336,53 @@ describe("handleCreateOrder validation & pricing", () => {
         discountCode: "BOGUS",
       });
 
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({ error: "Invalid discount code" });
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
+
+    it("returns 503 without creating an invoice when the discount lookup cannot reach the database", async () => {
+      const { DatabaseUnavailableError } =
+        await import("@/utils/db/db-service");
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+      // Like db-service: a failed lookup only throws when asked to rethrow.
+      validateDiscountCodeMock.mockImplementation(
+        async (
+          _code: string,
+          _pubkey: string,
+          opts?: { rethrow?: boolean }
+        ) => {
+          if (opts?.rethrow) throw new DatabaseUnavailableError("db down");
+          return { valid: false };
+        }
+      );
+
+      const res = await createOrder({
+        productId: "product-1",
+        discountCode: "SAVE10",
+      });
+
+      expect(res.statusCode).toBe(503);
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
+
+    it("treats a blank discount code as no code, as the web checkout does", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        discountCode: "   ",
+      });
+
       expect(res.statusCode).toBe(402);
-      const pricing = pricingOf(res);
-      expect(pricing.discountPercentage).toBeUndefined();
-      expect(pricing.discountedSubtotal).toBeUndefined();
-      expect(pricing.total).toBe(1000);
+      expect(pricingOf(res).total).toBe(1000);
+      expect(validateDiscountCodeMock).not.toHaveBeenCalled();
     });
 
     it("scopes the discount lookup to the product's pubkey (seller), not the buyer", async () => {
@@ -1349,11 +1397,13 @@ describe("handleCreateOrder validation & pricing", () => {
 
       expect(validateDiscountCodeMock).toHaveBeenCalledWith(
         "SAVE10",
-        SELLER_PUBKEY
+        SELLER_PUBKEY,
+        { rethrow: true }
       );
       expect(validateDiscountCodeMock).not.toHaveBeenCalledWith(
         "SAVE10",
-        BUYER_PUBKEY
+        BUYER_PUBKEY,
+        expect.anything()
       );
     });
   });
@@ -1584,6 +1634,26 @@ describe("handleCreateOrder validation & pricing", () => {
 });
 
 describe("handleLightningPayment", () => {
+  it("does not create a payable invoice without the recovery encryption key", async () => {
+    const previousKey = process.env.MCP_ENCRYPTION_KEY;
+    delete process.env.MCP_ENCRYPTION_KEY;
+    assertMcpEncryptionConfiguredMock.mockImplementationOnce(() =>
+      jest
+        .requireActual("@/utils/mcp/secret-encryption")
+        .assertMcpEncryptionConfigured()
+    );
+    try {
+      withPricedProduct();
+      const res = await createOrder({ productId: "product-1" });
+      expect(res.statusCode).toBe(500);
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+      expect(saveMcpLightningPaymentMock).not.toHaveBeenCalled();
+    } finally {
+      if (previousKey === undefined) delete process.env.MCP_ENCRYPTION_KEY;
+      else process.env.MCP_ENCRYPTION_KEY = previousKey;
+    }
+  });
   function withPricedProduct(tags: string[][] = [["price", "1000", "sats"]]) {
     listingRowsMock.mockResolvedValue([
       makeProductEvent(tags, { pubkey: SELLER_PUBKEY }),
@@ -2016,6 +2086,17 @@ describe("handleCashuPayment", () => {
         provided: 127,
         required: 1000,
       });
+    });
+
+    it("rejects an invalid discount code before taking the token", async () => {
+      validateDiscountCodeMock.mockResolvedValue({ valid: false });
+
+      const res = await createCashuOrder({ discountCode: "BOGUS" });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({ error: "Invalid discount code" });
+      expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
     });
   });
 

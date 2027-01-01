@@ -170,7 +170,11 @@ describe("recoverPendingMintQuotes", () => {
       status: "paid_unclaimed",
     });
     const wallet = {
-      checkMintQuoteBolt11: jest.fn().mockResolvedValue({ state: "PAID" }),
+      checkMintQuoteBolt11: jest
+        .fn()
+        .mockResolvedValueOnce({ state: "PAID" })
+        .mockResolvedValueOnce({ state: "PAID" })
+        .mockResolvedValue({ state: "ISSUED" }),
       mintProofsBolt11: jest
         .fn()
         .mockRejectedValue(new Error("quote already issued")),

@@ -15,6 +15,7 @@ import {
 import { NostrNSecSigner } from "@/utils/nostr/signers/nostr-nsec-signer";
 import { NostrNIP07Signer } from "@/utils/nostr/signers/nostr-nip07-signer";
 import { newPromiseWithTimeout } from "../timeout";
+export { hasRelayQuorum } from "./relay-config";
 
 export type NostrRelay = {
   url: string;
@@ -36,6 +37,10 @@ export type NostrEventTemplate = NToolEvenTemplate;
 export type NostrFetchResult = {
   events: NostrEvent[];
   complete: boolean;
+};
+export type NostrRelayFetchResult = NostrFetchResult & {
+  respondedRelays: number;
+  totalRelays: number;
 };
 export type NostrManagerParams = {
   connectionTimeout?: number;
@@ -210,23 +215,47 @@ export class NostrManager {
     return result.events;
   }
 
+  public async fetchWithStatus(
+    filters: NostrFilter[],
+    params?: SubscribeManyParams,
+    relayUrls?: string[],
+    timeout?: number,
+    options?: NostrFetchOptions
+  ): Promise<NostrFetchResult> {
+    const result = await this.fetchWithRelayStatus(
+      filters,
+      params,
+      relayUrls,
+      timeout,
+      options
+    );
+    return { events: result.events, complete: result.complete };
+  }
+
   /**
    * Resolves once every relay has answered. After the first answer, relays get
    * connectionTimeout to connect, or no extra time if they were too slow
    * before. Without them the result is incomplete, but they keep connecting so
    * that later reads can use them.
    */
-  public async fetchWithStatus(
+  public async fetchWithRelayStatus(
     filters: NostrFilter[],
     params?: SubscribeManyParams,
     relayUrls?: string[],
     timeout?: number,
     { waitForAllRelays = false, answerTimeout }: NostrFetchOptions = {}
-  ): Promise<NostrFetchResult> {
+  ): Promise<NostrRelayFetchResult> {
     const urls = [
       ...new Set(relayUrls ?? this.relays.map((relay) => relay.url)),
     ];
-    if (urls.length === 0) return { events: [], complete: false };
+    if (urls.length === 0) {
+      return {
+        events: [],
+        complete: false,
+        respondedRelays: 0,
+        totalRelays: 0,
+      };
+    }
     return await newPromiseWithTimeout(
       async (resolve, _reject, abortSignal) => {
         // nostr-tools would abort the connection that other reads share.
@@ -238,6 +267,7 @@ export class NostrManager {
         const seen = new Set<string>();
         const connected = new Set<string>();
         const ended = new Set<string>();
+        const succeededRelays = new Set<string>();
         const subscriptions: NostrSub[] = [];
         let resolved = false;
         // If every relay was slow before, the user's own connection may be.
@@ -257,7 +287,12 @@ export class NostrManager {
           if (resolved) return;
           resolved = true;
           clearTimeout(connectTimer);
-          resolve({ events: fetchedEvents, complete });
+          resolve({
+            events: fetchedEvents,
+            complete,
+            respondedRelays: succeededRelays.size,
+            totalRelays: urls.length,
+          });
           closeSubscriptions();
         };
 
@@ -320,6 +355,7 @@ export class NostrManager {
                   // us observe that failure instead of certifying a complete read.
                   queueMicrotask(() => {
                     if (resolved || ended.has(url)) return;
+                    succeededRelays.add(url);
                     ended.add(url);
                     startConnectTimer();
                     finishIfDone();
