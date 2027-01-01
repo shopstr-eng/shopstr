@@ -1249,7 +1249,11 @@ export const fetchGiftWrappedChatsAndMessages = async (
   nostr: NostrManager,
   signer: NostrSigner | undefined,
   relays: string[],
-  editChatContext: (chatsMap: ChatsMap, isLoading: boolean) => void,
+  editChatContext: (
+    chatsMap: ChatsMap,
+    isLoading: boolean,
+    incomplete?: boolean
+  ) => void,
   userPubkey?: string
 ): Promise<{
   profileSetFromChats: Set<string>;
@@ -1422,7 +1426,8 @@ export const fetchGiftWrappedChatsAndMessages = async (
               a.created_at - b.created_at
           );
         });
-        editChatContext(chatsMap, false);
+        if (complete) editChatContext(chatsMap, false);
+        else editChatContext(chatsMap, false, true);
 
         // Cache messages to database via API (only valid messages with required fields)
         const validMessages = fetchedEvents.filter(
