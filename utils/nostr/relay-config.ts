@@ -8,7 +8,6 @@ export function getDefaultRelays(): string[] {
     "wss://nos.lol",
     "wss://purplepag.es",
     "wss://relay.primal.net",
-    "wss://relay.nostr.band",
   ];
 }
 
@@ -20,4 +19,21 @@ export function withBlastr(relays: string[]): string[] {
     out.push(blastrRelay);
   }
   return out;
+}
+
+export function hasRelayQuorum(result: {
+  complete: boolean;
+  respondedRelays?: number;
+  totalRelays?: number;
+}): boolean {
+  if (result.complete) return true;
+  if (
+    typeof result.respondedRelays !== "number" ||
+    typeof result.totalRelays !== "number" ||
+    result.totalRelays <= 0
+  ) {
+    return false;
+  }
+  const required = Math.floor(result.totalRelays / 2) + 1;
+  return result.respondedRelays >= required;
 }
