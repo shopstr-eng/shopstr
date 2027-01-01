@@ -1,4 +1,5 @@
 import {
+  AGE_CONFIRMATION_BOOTSTRAP_SCRIPT,
   confirmationSatisfies,
   getListingAgeThreshold,
   readAgeConfirmation,
@@ -23,6 +24,44 @@ describe("age-restriction helpers", () => {
     expect(
       sellerAgeThreshold([{ ageRestriction: 18 }, { ageRestriction: 21 }, {}])
     ).toBe(21);
+  });
+
+  it("ignores hidden listings when computing the shop age gate", () => {
+    expect(
+      sellerAgeThreshold([{ ageRestriction: 21, visibility: "hidden" }, {}])
+    ).toBeUndefined();
+    expect(
+      sellerAgeThreshold([
+        { ageRestriction: 21, visibility: "hidden" },
+        { ageRestriction: 18 },
+      ])
+    ).toBe(18);
+  });
+
+  it("restores a remembered confirmation from a static bootstrap script", () => {
+    expect(AGE_CONFIRMATION_BOOTSTRAP_SCRIPT).not.toContain("${");
+    expect(AGE_CONFIRMATION_BOOTSTRAP_SCRIPT).toContain(
+      "data-age-confirmation-key"
+    );
+
+    window.localStorage.setItem(
+      STORAGE_KEYS.AGE_CONFIRMATION,
+      JSON.stringify({ confirmedAge: 21, expiresAt: Date.now() + 60_000 })
+    );
+    const script = document.createElement("script");
+    script.setAttribute(
+      "data-age-confirmation-key",
+      STORAGE_KEYS.AGE_CONFIRMATION
+    );
+    Object.defineProperty(document, "currentScript", {
+      configurable: true,
+      get: () => script,
+    });
+    // The bootstrap script is a fixed string with no interpolated input.
+    eval(AGE_CONFIRMATION_BOOTSTRAP_SCRIPT);
+    expect(document.documentElement.getAttribute("data-age-confirmed")).toBe(
+      "21"
+    );
   });
 
   it("lets a 21+ confirmation satisfy 18+ and expires old records", () => {

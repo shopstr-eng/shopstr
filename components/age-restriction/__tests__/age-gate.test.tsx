@@ -65,6 +65,7 @@ function renderHost({
   focusedPubkey,
   events = [listing],
   pubkey = "buyer",
+  isAuthStateResolved = true,
   trigger,
 }: {
   pathname: string;
@@ -72,6 +73,7 @@ function renderHost({
   focusedPubkey?: string;
   events?: NostrEvent[];
   pubkey?: string;
+  isAuthStateResolved?: boolean;
   trigger?: ReactNode;
 }) {
   mockRouter = {
@@ -81,7 +83,7 @@ function renderHost({
     push: mockPush,
   };
   return render(
-    <SignerContext.Provider value={{ pubkey } as any}>
+    <SignerContext.Provider value={{ pubkey, isAuthStateResolved } as any}>
       <ProductContext.Provider
         value={{ productEvents: events, isLoading: false } as any}
       >
@@ -178,6 +180,95 @@ describe("Age gate", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    );
+  });
+
+  it("does not gate a shop whose only restricted listing is hidden", async () => {
+    const hiddenRestricted: NostrEvent = {
+      ...listing,
+      id: "hidden-1",
+      tags: [...listing.tags, ["visibility", "hidden"]],
+    };
+    const ordinary: NostrEvent = {
+      ...listing,
+      id: "mug-1",
+      tags: [
+        ["d", "mug"],
+        ["title", "Mug"],
+        ["price", "10", "USD"],
+        ["image", "https://example.com/mug.jpg"],
+      ],
+    };
+    renderHost({
+      pathname: "/shop/[slug]",
+      focusedPubkey: "seller-pubkey",
+      events: [hiddenRestricted, ordinary],
+      trigger: (
+        <AgeGateTrigger
+          enabled
+          threshold={undefined}
+          sellerPubkey="seller-pubkey"
+          source="store"
+        />
+      ),
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    );
+  });
+
+  it("gates a buyer on /shop after auth resolves", async () => {
+    renderHost({
+      pathname: "/shop/[slug]",
+      focusedPubkey: "seller-pubkey",
+      pubkey: "buyer",
+      isAuthStateResolved: true,
+    });
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("does not gate the seller on their own shop before or after the pubkey loads", async () => {
+    const { rerender } = renderHost({
+      pathname: "/shop/[slug]",
+      focusedPubkey: "seller-pubkey",
+      pubkey: undefined,
+      isAuthStateResolved: false,
+      trigger: (
+        <AgeGateTrigger
+          enabled
+          threshold={21}
+          sellerPubkey="seller-pubkey"
+          source="store"
+        />
+      ),
+    });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    rerender(
+      <SignerContext.Provider
+        value={{ pubkey: "seller-pubkey", isAuthStateResolved: true } as any}
+      >
+        <ProductContext.Provider
+          value={{ productEvents: [listing], isLoading: false } as any}
+        >
+          <AgeGateHost focusedPubkey="seller-pubkey">
+            <AgeGateTrigger
+              enabled
+              threshold={21}
+              sellerPubkey="seller-pubkey"
+              source="store"
+            />
+            <div>Page content</div>
+          </AgeGateHost>
+        </ProductContext.Provider>
+      </SignerContext.Provider>
+    );
+
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     );

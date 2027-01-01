@@ -1450,6 +1450,9 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         const replaced = new Set(tags.map((tag) => tag[0]));
         if (params.ageRestriction !== undefined) {
           replaced.add("age-restriction");
+          // Writing a new age-restricted content-warning must not drop other
+          // warnings such as ["content-warning","weapons"].
+          replaced.delete("content-warning");
         }
         // an empty list clears the field, so it replaces the old tags too
         const lists: [unknown, string][] = [

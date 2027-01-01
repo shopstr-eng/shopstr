@@ -3031,13 +3031,11 @@ export default function CartInvoiceCard({
               {products.map((product) => (
                 <div key={product.id} className="flex items-center space-x-4">
                   <RestrictedMedia product={product}>
-                    <RestrictedMedia product={product}>
-                      <Image
-                        src={product.images[0]}
-                        alt={product.title}
-                        className="h-16 w-16 rounded-lg object-cover"
-                      />
-                    </RestrictedMedia>
+                    <Image
+                      src={product.images[0]}
+                      alt={product.title}
+                      className="h-16 w-16 rounded-lg object-cover"
+                    />
                   </RestrictedMedia>
                   <div className="flex-1">
                     <h3 className="font-medium">{product.title}</h3>

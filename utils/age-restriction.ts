@@ -1,5 +1,6 @@
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
+import { isProductDiscoverable } from "@/utils/parsers/product-filter-helpers";
 
 export type AgeRestrictionYears = 18 | 21;
 
@@ -31,10 +32,13 @@ export function isAgeRestrictedListing(
 }
 
 export function sellerAgeThreshold(
-  products: Array<Pick<ProductData, "ageRestriction" | "contentWarning">>
+  products: Array<
+    Pick<ProductData, "ageRestriction" | "contentWarning" | "visibility">
+  >
 ): AgeRestrictionYears | undefined {
   let threshold: AgeRestrictionYears | undefined;
   for (const product of products) {
+    if (!isProductDiscoverable(product)) continue;
     const next = getListingAgeThreshold(product);
     if (next === 21) return 21;
     if (next === 18) threshold = 18;
@@ -115,6 +119,6 @@ export function restrictedOgMeta(threshold: AgeRestrictionYears): {
   };
 }
 
-export const AGE_CONFIRMATION_BOOTSTRAP_SCRIPT = `(function(){try{var raw=localStorage.getItem(${JSON.stringify(
-  STORAGE_KEYS.AGE_CONFIRMATION
-)});if(!raw)return;var parsed=JSON.parse(raw);if((parsed.confirmedAge===18||parsed.confirmedAge===21)&&typeof parsed.expiresAt==="number"&&parsed.expiresAt>Date.now()){document.documentElement.setAttribute("data-age-confirmed",String(parsed.confirmedAge));}}catch(e){}})();`;
+// Keep this script fully static. The storage key is passed through a data
+// attribute so the inline script is not built from a runtime string.
+export const AGE_CONFIRMATION_BOOTSTRAP_SCRIPT = `(function(){try{var script=document.currentScript;var key=script&&script.getAttribute("data-age-confirmation-key");if(!key)return;var raw=localStorage.getItem(key);if(!raw)return;var parsed=JSON.parse(raw);if((parsed.confirmedAge===18||parsed.confirmedAge===21)&&typeof parsed.expiresAt==="number"&&parsed.expiresAt>Date.now()){document.documentElement.setAttribute("data-age-confirmed",String(parsed.confirmedAge));}}catch(e){}})();`;

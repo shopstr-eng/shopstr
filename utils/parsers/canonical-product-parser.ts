@@ -196,11 +196,24 @@ export function parseAgeRestriction(tags: string[][]): 18 | 21 | undefined {
   return hasBareOrNsfwWarning ? 18 : undefined;
 }
 
+export function isContentWarningNamespaceTag(tag: string[]): boolean {
+  if (tag[0] === "content-warning") return true;
+  if (tag[0] === "L" && tag[1] === "content-warning") return true;
+  return tag[0] === "l" && tag[2] === "content-warning";
+}
+
 export function isAgeRelatedContentWarningTag(tag: string[]): boolean {
   if (tag[0] === "age-restriction") return true;
-  if (tag[0] !== "content-warning") return false;
-  const reason = typeof tag[1] === "string" ? tag[1].trim().toLowerCase() : "";
-  return reason === "" || AGE_RESTRICTION_REASONS.has(reason);
+  if (tag[0] === "content-warning") {
+    const reason =
+      typeof tag[1] === "string" ? tag[1].trim().toLowerCase() : "";
+    return reason === "" || AGE_RESTRICTION_REASONS.has(reason);
+  }
+  // NIP-32 labels such as ["l","21","content-warning"] set the listing age.
+  if (tag[0] === "l" && tag[2] === "content-warning") {
+    return parseAgeYears(tag[1]) !== undefined;
+  }
+  return false;
 }
 
 export function ageRestrictionTags(years: 18 | 21): string[][] {

@@ -31,12 +31,15 @@ export function AgeGateTrigger({
   source: "listing" | "store";
 }) {
   const { requestGate, isConfirmedFor } = useAgeRestriction();
-  const { pubkey: userPubkey } = useContext(SignerContext);
+  const { pubkey: userPubkey, isAuthStateResolved } = useContext(SignerContext);
+  // Tests may omit the flag; treat that as already resolved.
+  const authReady = isAuthStateResolved ?? true;
 
   useEffect(() => {
     if (
       !enabled ||
       !threshold ||
+      !authReady ||
       (sellerPubkey && sellerPubkey === userPubkey) ||
       isConfirmedFor(threshold)
     ) {
@@ -44,6 +47,7 @@ export function AgeGateTrigger({
     }
     requestGate({ threshold, sellerPubkey, source });
   }, [
+    authReady,
     enabled,
     isConfirmedFor,
     requestGate,
@@ -59,7 +63,8 @@ export function AgeGateTrigger({
 function AgeGateController({ focusedPubkey }: { focusedPubkey?: string }) {
   const router = useRouter();
   const { productEvents } = useContext(ProductContext);
-  const { pubkey: userPubkey } = useContext(SignerContext);
+  const { pubkey: userPubkey, isAuthStateResolved } = useContext(SignerContext);
+  const authReady = isAuthStateResolved ?? true;
   const { requestGate, clearGate, isConfirmedFor } = useAgeRestriction();
 
   const parsedProducts = useMemo(
@@ -76,6 +81,10 @@ function AgeGateController({ focusedPubkey }: { focusedPubkey?: string }) {
     const isStore =
       (pathname.startsWith("/marketplace") && Boolean(focusedPubkey)) ||
       pathname.startsWith("/shop");
+
+    if (!authReady) {
+      return;
+    }
 
     if (isListing) {
       const identifier = getListingRouteIdentifier(router.query?.productId);
@@ -137,6 +146,7 @@ function AgeGateController({ focusedPubkey }: { focusedPubkey?: string }) {
 
     clearGate();
   }, [
+    authReady,
     clearGate,
     focusedPubkey,
     isConfirmedFor,

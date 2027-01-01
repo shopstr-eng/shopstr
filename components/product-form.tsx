@@ -59,6 +59,7 @@ import { useTheme } from "next-themes";
 import {
   ageRestrictionTags,
   isAgeRelatedContentWarningTag,
+  isContentWarningNamespaceTag,
 } from "@/utils/parsers/canonical-product-parser";
 
 // Option names as the form shows them, so prices are looked up and saved under
@@ -405,9 +406,12 @@ export default function ProductForm({
       tags.push(
         ...(oldValues.rawEvent.tags as ProductFormValues).filter((tag) => {
           const [name] = tag;
-          if (replaced.has(name)) return false;
           // Age-restriction tags are rewritten from the form toggle.
           if (isAgeRelatedContentWarningTag(tag)) return false;
+          // Keep unrelated warnings such as weapons even when this save
+          // writes a new age-restricted content-warning tag.
+          if (isContentWarningNamespaceTag(tag)) return true;
+          if (replaced.has(name)) return false;
           return true;
         })
       );
@@ -1251,9 +1255,13 @@ export default function ProductForm({
                   aria-label="Age restriction threshold"
                   label="Minimum age"
                   selectedKeys={[ageThreshold]}
-                  onChange={(event) =>
-                    setAgeThreshold(event.target.value === "21" ? "21" : "18")
-                  }
+                  disallowEmptySelection={true}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === "18" || value === "21") {
+                      setAgeThreshold(value);
+                    }
+                  }}
                 >
                   <SelectItem key="18">18+</SelectItem>
                   <SelectItem key="21">21+</SelectItem>

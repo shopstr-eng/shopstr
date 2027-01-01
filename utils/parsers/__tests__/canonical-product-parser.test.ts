@@ -1,6 +1,7 @@
 import {
   buildPricingBlock,
   getEffectiveShippingCost,
+  isAgeRelatedContentWarningTag,
   parseProductEvent,
   parseProductEventWithLimits,
   parseProfileEvent,
@@ -613,6 +614,15 @@ describe("canonical-product-parser", () => {
           createNip99Event({ tags: [["content-warning", "weapons"]] })
         ).ageRestriction
       ).toBeUndefined();
+      expect(
+        isAgeRelatedContentWarningTag(["l", "21", "content-warning"])
+      ).toBe(true);
+      expect(
+        isAgeRelatedContentWarningTag(["l", "weapons", "content-warning"])
+      ).toBe(false);
+      expect(
+        isAgeRelatedContentWarningTag(["content-warning", "weapons"])
+      ).toBe(false);
     });
 
     it("detects direct and NIP-32 content-warning tags while ignoring unrelated labels", () => {
