@@ -58,6 +58,11 @@ import {
   pubkeysEqual,
 } from "@/utils/cashu/p2pk-checkout";
 import { sumProofAmounts } from "@/utils/cashu/proof-amount";
+import {
+  buildSellerCashuClaim,
+  writeSellerCashuClaim,
+} from "@/utils/orders/seller-cashu-claims";
+import type { SellerWalletMatch } from "@/utils/orders/seller-wallet-matches";
 import { hashEscrowToken } from "@/utils/cashu/escrow-order-commitment";
 import { ParsedP2PK } from "@/utils/types/types";
 import {
@@ -92,11 +97,13 @@ export default function ClaimButton({
   orderId,
   buyerPubkey,
   sellerPubkey,
+  recordSellerPayout = false,
 }: {
   token: string;
   orderId?: string;
   buyerPubkey?: string;
   sellerPubkey?: string;
+  recordSellerPayout?: boolean;
 }) {
   const [lnurl, setLnurl] = useState("");
   const profileContext = useContext(ProfileMapContext);
@@ -120,6 +127,12 @@ export default function ClaimButton({
 
   const [isInvalidSuccess, setIsInvalidSuccess] = useState(false);
   const [isReceived, setIsReceived] = useState(false);
+  const [claimReceiptError, setClaimReceiptError] = useState("");
+  const [pendingClaimReceipt, setPendingClaimReceipt] = useState<{
+    sellerPubkey: string;
+    orderId: string;
+    claim: SellerWalletMatch;
+  } | null>(null);
   const [isRefunded, setIsRefunded] = useState(false);
   const [isSpent, setIsSpent] = useState(false);
   const [isInvalidToken, setIsInvalidToken] = useState(false);
@@ -194,6 +207,51 @@ export default function ClaimButton({
     () => pubkeysEqual(p2pk?.pubkeys?.[0], cashuPubkey),
     [p2pk, cashuPubkey]
   );
+
+  function saveClaimReceipt(receipt: NonNullable<typeof pendingClaimReceipt>) {
+    try {
+      writeSellerCashuClaim(
+        receipt.sellerPubkey,
+        receipt.orderId,
+        receipt.claim
+      );
+      setPendingClaimReceipt(null);
+      setClaimReceiptError("");
+    } catch {
+      setPendingClaimReceipt(receipt);
+      setClaimReceiptError(
+        "The wallet claim receipt could not be saved. Retry saving the receipt."
+      );
+    }
+  }
+
+  function recordCashuClaim(creditedProofs: Proof[], isRefund = false) {
+    if (
+      !recordSellerPayout ||
+      !orderId ||
+      !userPubkey ||
+      sellerPubkey !== userPubkey ||
+      isRefund ||
+      (p2pk && !isSellerView)
+    )
+      return;
+
+    try {
+      if ((getTokenMetadata(token).unit ?? "sat") !== "sat") return;
+      const claim = buildSellerCashuClaim(creditedProofs);
+      if (!claim) {
+        setClaimReceiptError(
+          "Could not record the wallet credit. Check your wallet and match the payment manually."
+        );
+        return;
+      }
+      saveClaimReceipt({ sellerPubkey: userPubkey, orderId, claim });
+    } catch {
+      setClaimReceiptError(
+        "Could not record the wallet credit. Check your wallet and match the payment manually."
+      );
+    }
+  }
 
   // The dispute flow (dispute events, escrow-dispute and arbiter-sig DMs) is
   // keyed by H(token), not the invoice order id, so a seller who saw the
@@ -527,6 +585,12 @@ export default function ClaimButton({
           tokenAmount.toString()
         );
         storage.setJson(STORAGE_KEYS.TOKENS, [...tokens, ...freshProofs]);
+        recordCashuClaim(
+          freshProofs.filter(
+            (proof) => !tokens.some((stored: Proof) => stored.C === proof.C)
+          ),
+          isRefund
+        );
         if (!mints.includes(tokenMint)) {
           const updatedMints = [...mints, tokenMint];
           storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
@@ -586,6 +650,12 @@ export default function ClaimButton({
         );
         const tokenArray = [...tokens, ...uniqueProofs];
         storage.setJson(STORAGE_KEYS.TOKENS, tokenArray);
+        if (
+          proofsStates?.length === proofs.length &&
+          proofsStates.every((state) => state.state === "UNSPENT")
+        ) {
+          recordCashuClaim(uniqueProofs, isRefund);
+        }
         if (!mints.includes(tokenMint)) {
           const updatedMints = [...mints, tokenMint];
           storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
@@ -1051,6 +1121,7 @@ export default function ClaimButton({
         history,
       });
       if (result.success) {
+        if (result.creditedProofs) recordCashuClaim(result.creditedProofs);
         setIsReceived(true);
         storage.removeItem(paymentRequestSentAtKey(orderId));
         setIsAwaitingBuyerConfirm(false);
@@ -1261,6 +1332,7 @@ export default function ClaimButton({
         history,
       });
       if (result.success) {
+        if (result.creditedProofs) recordCashuClaim(result.creditedProofs);
         setDisputeStatus(isBuyerView ? "resolved:buyer" : "resolved:seller");
         setIsDisputeInProgress(false);
         setIsReceived(true);
@@ -1286,6 +1358,25 @@ export default function ClaimButton({
 
   return (
     <div>
+      {claimReceiptError && (
+        <div
+          role="alert"
+          className="mt-2 text-sm text-red-600 dark:text-red-400"
+        >
+          <p>{claimReceiptError}</p>
+          {pendingClaimReceipt &&
+            pendingClaimReceipt.sellerPubkey === userPubkey &&
+            pendingClaimReceipt.orderId === orderId && (
+              <Button
+                size="sm"
+                variant="flat"
+                onClick={() => saveClaimReceipt(pendingClaimReceipt)}
+              >
+                Retry saving receipt
+              </Button>
+            )}
+        </div>
+      )}
       {p2pk && (
         <span
           data-testid="p2pk-detected"

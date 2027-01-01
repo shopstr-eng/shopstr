@@ -108,6 +108,7 @@ export type ChatsMap = Map<string, NostrMessageEvent[]>;
 export interface ChatsContextInterface {
   chatsMap: ChatsMap;
   isLoading: boolean;
+  orderMessagesIncomplete?: boolean;
   addNewlyCreatedMessageEvent: (
     messageEvent: NostrMessageEvent,
     sent?: boolean

@@ -1,5 +1,9 @@
 import type { StoredHodlOrder } from "@/utils/db/hodl-order-store";
 
+export function isCheckoutFeeChange(content: string): boolean {
+  return content.startsWith("Overpaid fee change:");
+}
+
 type ReportedPayout = {
   status: "reported";
   amountSats: number;

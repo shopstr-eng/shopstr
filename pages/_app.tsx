@@ -252,6 +252,7 @@ function Shopstr({ props }: { props: AppProps }) {
 
   const [chatsMap, setChatMap] = useState(new Map());
   const [isChatLoading, setIsChatLoading] = useState(true);
+  const [orderMessagesIncomplete, setOrderMessagesIncomplete] = useState(false);
   const [newOrderIds, setNewOrderIds] = useState<Set<string>>(new Set());
 
   const addNewlyCreatedMessageEvent = useCallback(
@@ -643,9 +644,14 @@ function Shopstr({ props }: { props: AppProps }) {
     });
   };
 
-  const editChatContext = (chatsMap: ChatsMap, isLoading: boolean) => {
+  const editChatContext = (
+    chatsMap: ChatsMap,
+    isLoading: boolean,
+    incomplete = false
+  ) => {
     setChatMap(chatsMap);
     setIsChatLoading(isLoading);
+    setOrderMessagesIncomplete(incomplete);
   };
 
   const editCommunityContext = (
@@ -961,7 +967,7 @@ function Shopstr({ props }: { props: AppProps }) {
                   guardedEditChatContext,
                   userPubkey
                 ),
-              () => guardedEditChatContext(new Map(), false)
+              () => guardedEditChatContext(new Map(), false, true)
             )
           : Promise.resolve(undefined);
 
@@ -1121,7 +1127,7 @@ function Shopstr({ props }: { props: AppProps }) {
         guardedEditReportsContext([], false);
         guardedEditShopContext(new Map(), false);
         guardedEditProfileContext(new Map(), false);
-        guardedEditChatContext(new Map(), false);
+        guardedEditChatContext(new Map(), false, true);
         guardedEditFollowsContext([], [], 0, false);
         guardedEditRelaysContext([], [], [], false);
         guardedEditBlossomContext([], false);
@@ -1248,6 +1254,7 @@ function Shopstr({ props }: { props: AppProps }) {
                               {
                                 chatsMap: chatsMap,
                                 isLoading: isChatLoading,
+                                orderMessagesIncomplete,
                                 addNewlyCreatedMessageEvent:
                                   addNewlyCreatedMessageEvent,
                                 markAllMessagesAsRead: markAllMessagesAsRead,
