@@ -174,8 +174,13 @@ export async function computeCartPricing(
   }
 
   const listings: { item: NormalizedCartItem; product: ProductData }[] = [];
+  const seenResolvedIds = new Set<string>();
   for (const item of normalizeCartItems(request.items)) {
     const product = await resolveLatestListing(item.productId);
+    if (seenResolvedIds.has(product.id)) {
+      throw new PricingValidationError("Cart contains duplicate products");
+    }
+    seenResolvedIds.add(product.id);
     listings.push({ item, product });
   }
 
