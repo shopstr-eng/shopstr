@@ -1,7 +1,16 @@
 import type { ComponentProps, ReactNode } from "react";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import ProductForm from "../product-form";
 import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import ProductForm from "../product-form";
+import { SignerContext } from "../utility-components/nostr-context-provider";
+import { ProfileMapContext } from "@/utils/context/context";
+import {
+  defaultProfileMapContextValue,
   makeProductData,
   renderWithCheckoutContext,
 } from "@/test-utils/checkout-test-helpers";
@@ -14,7 +23,7 @@ import {
   type ProductData,
 } from "@/utils/parsers/product-parser-functions";
 import { requireAvailableListing } from "@/utils/payments/listing-pricing";
-import type { NostrEvent } from "@/utils/types/types";
+import type { NostrEvent, ProfileData } from "@/utils/types/types";
 
 jest.mock("next/router", () => ({ useRouter: () => ({ push: jest.fn() }) }));
 
@@ -79,7 +88,7 @@ jest.mock("@heroui/react", () => {
     }: ComponentProps<"textarea"> & { label: string }) => (
       <textarea aria-label={label} value={value ?? ""} onChange={onChange} />
     ),
-    Image: () => null,
+    Image: ({ src, alt }: ComponentProps<"img">) => <img src={src} alt={alt} />,
     Switch: ({
       "aria-label": label,
       isSelected,
@@ -222,6 +231,73 @@ async function saveEdit(event: NostrEvent, d?: string) {
 }
 
 afterEach(() => jest.clearAllMocks());
+
+describe("profile updates while listing a product", () => {
+  const seller = {
+    pubkey: previousEvent.pubkey,
+    content: { lud16: "seller@example.com" },
+    created_at: 1,
+  };
+  const other = { ...seller, pubkey: "another_seller" };
+
+  function form(profiles: ProfileData[], oldValues?: ProductData) {
+    const profileData = new Map(profiles.map((p) => [p.pubkey, p]));
+    return (
+      <SignerContext.Provider value={{ pubkey: seller.pubkey }}>
+        <ProfileMapContext.Provider
+          value={defaultProfileMapContextValue({ profileData })}
+        >
+          <ProductForm
+            showModal
+            oldValues={oldValues}
+            handleModalToggle={jest.fn()}
+          />
+        </ProfileMapContext.Provider>
+      </SignerContext.Provider>
+    );
+  }
+
+  it("keeps an uploaded photo when the seller's profile arrives", () => {
+    const { rerender } = render(form([]));
+    expect(screen.getByLabelText("Post as Flash Sale")).not.toBeChecked();
+    fireEvent.click(screen.getAllByRole("button", { name: "Upload" })[0]!);
+    rerender(form([seller]));
+
+    expect(screen.getByAltText("Product Image")).toHaveAttribute(
+      "src",
+      "new.jpg"
+    );
+    expect(screen.getByLabelText("Post as Flash Sale")).toBeChecked();
+  });
+
+  it("does not turn Flash Sale back on when another profile loads", () => {
+    const { rerender } = render(form([seller]));
+    const flashSale = screen.getByLabelText("Post as Flash Sale");
+    expect(flashSale).toBeChecked();
+    fireEvent.click(flashSale);
+    rerender(form([seller, other]));
+
+    expect(screen.getByLabelText("Post as Flash Sale")).not.toBeChecked();
+  });
+
+  it("saves the added photo when profiles refresh during an edit", async () => {
+    jest.mocked(PostListing).mockResolvedValue(previousEvent);
+    const listing = makeProductData({ categories: ["Art"] });
+    const { rerender } = render(form([seller], listing));
+    fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+    rerender(
+      form([seller, other], { ...listing, images: [...listing.images] })
+    );
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    const [tags] = jest.mocked(PostListing).mock.calls[0]!;
+    expect(tags.filter(([name]) => name === "image")).toEqual([
+      ["image", "img.jpg"],
+      ["image", "new.jpg"],
+    ]);
+  });
+});
 
 it("keeps a hidden listing hidden after editing its price", async () => {
   const hiddenEvent = {
