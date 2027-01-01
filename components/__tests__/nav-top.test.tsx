@@ -42,7 +42,9 @@ jest.mock("@heroui/react", () => ({
       {children}
     </button>
   ),
-  Image: ({ alt, src }: any) => <img alt={alt} src={src} />,
+  Image: ({ alt, src, className }: any) => (
+    <img alt={alt} src={src} className={className} />
+  ),
   useDisclosure: () => ({
     isOpen: false,
     onOpen: jest.fn(),
@@ -141,6 +143,57 @@ describe("TopNav shop branding on shop routes", () => {
       pathname: "/orders",
       asPath: "/orders",
       shopEntries: [[SELLER_PUBKEY, barattoloShop]],
+    });
+
+    expect(screen.getByText("Shopstr")).toBeInTheDocument();
+    expect(screen.getByAltText("Shopstr logo")).toHaveAttribute(
+      "src",
+      "/shopstr-2000x2000.png"
+    );
+  });
+  it("allows long shop names to shrink and truncate without pushing mobile controls off-screen", () => {
+    const longName =
+      "Very Long Artisan Bitcoin Shop Name Exceeding Fifty Chars";
+    const longNameShop: ShopProfile = {
+      ...barattoloShop,
+      content: {
+        ...barattoloShop.content,
+        name: longName,
+      },
+    };
+
+    const { container } = renderTopNav({
+      focusedPubkey: SELLER_PUBKEY,
+      pathname: "/marketplace/[[...npub]]",
+      asPath: "/marketplace/long-shop",
+      shopEntries: [[SELLER_PUBKEY, longNameShop]],
+    });
+
+    const title = screen.getByText(longName);
+    expect(title).toHaveClass("min-w-0", "truncate");
+    expect(screen.getByAltText(`${longName} logo`)).toHaveClass("shrink-0");
+    expect(title.closest("div.min-w-0")).toBeInTheDocument();
+    expect(container.querySelector("div.ml-auto.shrink-0")).toBeInTheDocument();
+  });
+
+  it("ignores non-string name and picture fields from malformed shop JSON", () => {
+    const malformedShop = {
+      ...barattoloShop,
+      content: {
+        ...barattoloShop.content,
+        name: { nested: "object" },
+        ui: {
+          ...barattoloShop.content.ui,
+          picture: { url: "https://example.com/bad.png" },
+        },
+      },
+    } as unknown as ShopProfile;
+
+    renderTopNav({
+      focusedPubkey: SELLER_PUBKEY,
+      pathname: "/marketplace/[[...npub]]",
+      asPath: "/marketplace/malformed",
+      shopEntries: [[SELLER_PUBKEY, malformedShop]],
     });
 
     expect(screen.getByText("Shopstr")).toBeInTheDocument();

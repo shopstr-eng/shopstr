@@ -90,8 +90,10 @@ const TopNav = ({
       : undefined;
 
     if (shopProfile) {
-      setShopLogoURL(shopProfile.content?.ui?.picture || "");
-      setShopName(shopProfile.content?.name || "");
+      const rawPicture = shopProfile.content?.ui?.picture;
+      const rawName = shopProfile.content?.name;
+      setShopLogoURL(typeof rawPicture === "string" ? rawPicture : "");
+      setShopName(typeof rawName === "string" ? rawName : "");
     } else {
       setShopLogoURL("");
       setShopName("");
@@ -180,20 +182,21 @@ const TopNav = ({
       className="bg-light-fg dark:bg-dark-fg fixed top-0 z-50 w-full border-b border-zinc-200 shadow-lg dark:border-zinc-800"
     >
       <div className="flex items-center py-2 pr-4">
-        <div className="flex flex-shrink-0 items-center">
+        <div className="flex min-w-0 items-center">
           <Button
             onClick={handleHomeClick}
-            className={`text-light-text dark:text-dark-text dark:hover:text-accent-dark-text flex items-center bg-transparent duration-200 hover:text-purple-700`}
+            className={`text-light-text dark:text-dark-text dark:hover:text-accent-dark-text flex max-w-full min-w-0 items-center justify-start bg-transparent duration-200 hover:text-purple-700`}
           >
             <Image
               alt={shopName !== "" ? `${shopName} logo` : "Shopstr logo"}
+              className="shrink-0"
               height={40}
               radius="sm"
               src={shopLogoURL != "" ? shopLogoURL : "/shopstr-2000x2000.png"}
               width={40}
             />
             <span
-              className={`ml-2 text-xl md:hidden lg:flex ${
+              className={`ml-2 min-w-0 truncate text-xl md:hidden lg:block ${
                 isHomeActive ? "font-bold" : ""
               }`}
             >
@@ -201,7 +204,7 @@ const TopNav = ({
             </span>
           </Button>
         </div>
-        <div className="ml-auto flex flex-row items-center md:hidden">
+        <div className="ml-auto flex shrink-0 flex-row items-center md:hidden">
           <Button
             className="bg-transparent"
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
