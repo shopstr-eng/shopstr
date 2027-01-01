@@ -120,6 +120,28 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
   const [status, setStatus] = useState("");
   const [soldCount, setSoldCount] = useState(0);
   const [isCheckingInventory, setIsCheckingInventory] = useState(true);
+  const expiresAt = product.expiration ? product.expiration * 1000 : undefined;
+  const [expired, setExpired] = useState(
+    () => expiresAt !== undefined && Date.now() > expiresAt
+  );
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const checkDeadline = () => {
+      const remaining =
+        expiresAt === undefined ? undefined : expiresAt - Date.now();
+      setExpired(remaining !== undefined && remaining < 0);
+      if (remaining !== undefined && remaining >= 0) {
+        // Long sales can exceed the browser's maximum timer delay.
+        timer = setTimeout(
+          checkDeadline,
+          Math.min(remaining + 1, 2_147_483_647)
+        );
+      }
+    };
+    checkDeadline();
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
 
   const [shippingInfo, setShippingInfo] = useState({
     name: "",
@@ -210,7 +232,14 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
     product.quantity,
   ]);
 
+  const saleHasExpired = () => {
+    if (expiresAt === undefined || Date.now() <= expiresAt) return false;
+    setExpired(true);
+    return true;
+  };
+
   const handleBuy = async () => {
+    if (saleHasExpired()) return;
     let originalWebLN: any;
     if (!signer || !isLoggedIn || !userPubkey) {
       alert("Please sign in to purchase.");
@@ -310,6 +339,8 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
         relays: targetRelays,
       };
 
+      // Wallet approval and signing can outlast the sale.
+      if (saleHasExpired()) return;
       const startTime = Math.floor(Date.now() / 1000);
       const response = await ln.zap(zapArgs);
 
@@ -383,16 +414,20 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
       <Button
         className={`${SHOPSTRBUTTONCLASSNAMES} w-full text-lg font-bold disabled:opacity-50`}
         onClick={onOpen}
-        startContent={!isSoldOut ? <BoltIcon className="h-6 w-6" /> : null}
-        isDisabled={isSoldOut || isCheckingInventory}
+        startContent={
+          !expired && !isSoldOut ? <BoltIcon className="h-6 w-6" /> : null
+        }
+        isDisabled={expired || isSoldOut || isCheckingInventory}
       >
-        {isCheckingInventory
-          ? "Checking Stock..."
-          : isSoldOut
-            ? "Sold Out"
-            : remaining !== null
-              ? `Zap to Buy (${remaining} left)`
-              : `Zap to Buy (${product.price} sats)`}
+        {expired
+          ? "Sale expired"
+          : isCheckingInventory
+            ? "Checking Stock..."
+            : isSoldOut
+              ? "Sold Out"
+              : remaining !== null
+                ? `Zap to Buy (${remaining} left)`
+                : `Zap to Buy (${product.price} sats)`}
       </Button>
 
       <Modal isOpen={isOpen} onClose={onClose} size="2xl">
@@ -487,9 +522,9 @@ export default function ZapsnagButton({ product }: { product: ProductData }) {
               isLoading={loading}
               className={SHOPSTRBUTTONCLASSNAMES}
               onClick={handleBuy}
-              isDisabled={!isValid || loading}
+              isDisabled={expired || !isValid || loading}
             >
-              {loading ? status : "Confirm & Zap"}
+              {loading ? status : expired ? "Sale expired" : "Confirm & Zap"}
             </Button>
           </ModalBody>
         </ModalContent>

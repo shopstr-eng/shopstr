@@ -412,6 +412,8 @@ export default function ProductForm({
         if (quantity !== undefined) {
           flashSaleEvent.tags.push(["quantity", String(quantity)]);
         }
+        const deadline = tags.find(([name]) => name === "valid_until");
+        if (deadline) flashSaleEvent.tags.push(deadline);
         if (images[0]) flashSaleEvent.tags.push(["image", images[0]]);
         await finalizeAndSendNostrEvent(signer!, nostr!, flashSaleEvent);
       } catch (e) {

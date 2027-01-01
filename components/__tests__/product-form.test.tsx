@@ -519,6 +519,26 @@ it.each(["-1", "1.5"])("rejects a quantity of %s", async (entered) => {
   expect(PostListing).not.toHaveBeenCalled();
 });
 
+it("publishes the listing deadline on the flash sale note", async () => {
+  renderEdit(previousEvent, "my-listing");
+  toggleAdditionalOptions();
+  const deadline = "2035-06-01T12:00";
+  fireEvent.change(screen.getByLabelText("Valid Until (Optional)"), {
+    target: { value: deadline },
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Post as Flash Sale" }));
+  submitEdit();
+
+  await waitFor(() =>
+    expect(finalizeAndSendNostrEvent).toHaveBeenCalledTimes(1)
+  );
+  const tag = ["valid_until", String(new Date(deadline).getTime() / 1000)];
+  expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual(tag);
+  expect(
+    jest.mocked(finalizeAndSendNostrEvent).mock.calls[0]![2].tags
+  ).toContainEqual(tag);
+});
+
 it("blocks flash sale publication while stock is zero", async () => {
   renderEdit(
     { ...previousEvent, tags: [...previousEvent.tags, ["quantity", "0"]] },

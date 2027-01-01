@@ -229,6 +229,84 @@ describe("ZapsnagButton Component", () => {
     expect(mockNostrManager.fetch).not.toHaveBeenCalled();
   });
 
+  function openTimedSale() {
+    jest.mocked(localStorage.getItem).mockReturnValue(
+      JSON.stringify({
+        name: "Ada",
+        address: "1 Street",
+        city: "Town",
+        zip: "12345",
+        country: "US",
+      })
+    );
+    renderComponent({}, { ...mockProduct, expiration: 1700000001 });
+    fireEvent.click(screen.getByText(/Zap to Buy/i));
+  }
+
+  test("disables an expired flash sale opened from a note", () => {
+    const product = parseZapsnagNote({
+      ...flashSaleNote,
+      tags: [...flashSaleNote.tags, ["valid_until", "1700000000"]],
+    });
+    renderComponent({}, product);
+    expect(screen.getByRole("button", { name: /expired/i })).toBeDisabled();
+  });
+
+  test("disables confirmation when the flash sale expires with the modal open", () => {
+    jest.useFakeTimers({ now: 1700000000000 });
+    try {
+      openTimedSale();
+      const confirm = screen.getByRole("button", { name: "Confirm & Zap" });
+      expect(confirm).toBeEnabled();
+      act(() => {
+        jest.advanceTimersByTime(1001);
+      });
+      expect(confirm).toBeDisabled();
+      fireEvent.click(confirm);
+      expect(mockNostrManager.fetch).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("checks the deadline on confirm even if the expiry timer hasn't fired", () => {
+    jest.useFakeTimers({ now: 1700000000000 });
+    try {
+      openTimedSale();
+      jest.setSystemTime(1700000002000);
+      fireEvent.click(screen.getByText("Confirm & Zap"));
+      expect(mockNostrManager.fetch).not.toHaveBeenCalled();
+      expect(screen.getByTestId("modal")).toHaveTextContent("Sale expired");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("does not zap if the flash sale expires during wallet setup", async () => {
+    const now = jest.spyOn(Date, "now").mockReturnValue(1700000000000);
+    try {
+      mockNostrManager.fetch.mockResolvedValueOnce([
+        {
+          created_at: 100,
+          content: JSON.stringify({ lud16: "seller@alby.com" }),
+        },
+      ]);
+      jest.mocked(window.webln!.enable).mockImplementationOnce(async () => {
+        now.mockReturnValue(1700000002000);
+      });
+      openTimedSale();
+      await act(async () => {
+        fireEvent.click(screen.getByText("Confirm & Zap"));
+      });
+      expect(mockLightningAddressInstances[0].zap).not.toHaveBeenCalled();
+      expect(
+        giftWrapHelpers.sendGiftWrappedMessageEvent
+      ).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   test("opens modal when clicked", () => {
     renderComponent();
     fireEvent.click(screen.getByText(/Zap to Buy/i));
