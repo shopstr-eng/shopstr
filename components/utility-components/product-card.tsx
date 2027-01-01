@@ -398,7 +398,7 @@ export default function ProductCard({
         {p2pkIndicator()}
 
         {/* Location */}
-        {router.pathname !== "/" && (
+        {router.pathname !== "/" && productData.location && (
           <div className="mt-1">
             <Chip
               key={productData.location}

@@ -950,3 +950,14 @@ describe("rating summary near the title", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe("CheckoutCard location", () => {
+  it("shows the location chip only when the listing has a location", () => {
+    const { unmount } = renderCheckoutCard({ location: "Online" });
+    expect(screen.getByTestId("chip")).toHaveTextContent("Online");
+    unmount();
+
+    renderCheckoutCard({ location: "" });
+    expect(screen.queryByTestId("chip")).not.toBeInTheDocument();
+  });
+});

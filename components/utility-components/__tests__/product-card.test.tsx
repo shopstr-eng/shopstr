@@ -55,7 +55,7 @@ jest.mock("../dropdowns/location-dropdown", () => ({
 jest.mock("@heroui/react", () => ({
   ...jest.requireActual("@heroui/react"),
   Chip: ({ children, startContent }: any) => (
-    <div>
+    <div data-testid="chip">
       {startContent}
       {children}
     </div>
@@ -123,6 +123,19 @@ describe("ProductCard", () => {
     // @ts-expect-error: Intentionally passing null to test component's null-handling
     const { container } = render(<ProductCard productData={null} />);
     expect(container.firstChild).toBeNull();
+  });
+
+  it("shows the location chip only when the listing has a location", () => {
+    const { unmount } = renderWithContext(
+      <ProductCard productData={mockProductData} />
+    );
+    expect(screen.getByTestId("chip")).toHaveTextContent("Online");
+    unmount();
+
+    renderWithContext(
+      <ProductCard productData={{ ...mockProductData, location: "" }} />
+    );
+    expect(screen.queryByTestId("chip")).not.toBeInTheDocument();
   });
 
   describe("Standard View", () => {

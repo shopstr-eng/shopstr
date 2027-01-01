@@ -18,7 +18,8 @@ jest.mock("@heroui/react", () => {
     ModalFooter: passthrough,
     Button: ({ children, onClick }: any) =>
       React.createElement("button", { onClick }, children),
-    Chip: passthrough,
+    Chip: ({ children }: any) =>
+      React.createElement("div", { "data-testid": "chip" }, children),
     Divider: () => React.createElement("hr"),
   };
 });
@@ -121,5 +122,16 @@ describe("DisplayProductModal quantity", () => {
 
     expect(screen.getByText("Quantity:")).toBeInTheDocument();
     expect(screen.getByText("0")).toBeInTheDocument();
+  });
+});
+
+describe("DisplayProductModal location", () => {
+  it("shows the location chip only when the listing has a location", () => {
+    const { unmount } = renderModal(baseProduct);
+    expect(screen.getByTestId("chip")).toHaveTextContent("Online");
+    unmount();
+
+    renderModal({ ...baseProduct, location: "" });
+    expect(screen.queryByTestId("chip")).not.toBeInTheDocument();
   });
 });
