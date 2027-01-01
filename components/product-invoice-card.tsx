@@ -340,8 +340,6 @@ export default function ProductInvoiceCard({
     }
   }, [paymentConfirmed]);
 
-  const [isFormValid, setIsFormValid] = useState(false);
-
   const {
     handleSubmit: handleFormSubmit,
     control: formControl,
@@ -400,45 +398,23 @@ export default function ProductInvoiceCard({
     return () => window.removeEventListener("storage", loadSavedAddresses);
   }, []);
 
-  // Validate form completion
-  useEffect(() => {
-    if (!formType || !watchedValues) {
-      setIsFormValid(false);
-      return;
-    }
-
-    let isValid = false;
-
-    if (formType === "shipping") {
-      isValid = !!(
-        watchedValues.Name?.trim() &&
-        watchedValues.Address?.trim() &&
-        watchedValues.City?.trim() &&
-        hasValidShippingPostcode(
-          watchedValues.Country,
-          watchedValues["Postal Code"]
-        ) &&
-        watchedValues["State/Province"]?.trim() &&
-        watchedValues.Country?.trim() &&
-        (!productData.required || watchedValues.Required?.trim())
-      );
-    } else if (formType === "contact") {
-      // For contact orders, check if pickup location is required and selected
-      if (requiresPickupLocation) {
-        isValid = !!selectedPickupLocation;
-      } else {
-        isValid = true;
-      }
-    }
-
-    setIsFormValid(isValid);
-  }, [
-    watchedValues,
-    formType,
-    productData.required,
-    requiresPickupLocation,
-    selectedPickupLocation,
-  ]);
+  const requiredInfo = productData.required?.trim();
+  const isFormValid =
+    (!requiredInfo || !!watchedValues.Required?.trim()) &&
+    (formType === "contact"
+      ? !requiresPickupLocation || !!selectedPickupLocation
+      : formType === "shipping" &&
+        !!(
+          watchedValues.Name?.trim() &&
+          watchedValues.Address?.trim() &&
+          watchedValues.City?.trim() &&
+          hasValidShippingPostcode(
+            watchedValues.Country,
+            watchedValues["Postal Code"]
+          ) &&
+          watchedValues["State/Province"]?.trim() &&
+          watchedValues.Country?.trim()
+        ));
 
   // Takes an options object — with this many fields, positional parameters
   // can be silently swapped at a call site.
@@ -841,6 +817,7 @@ export default function ProductInvoiceCard({
     paymentType?: "lightning" | "cashu" | "nwc" | "hodl"
   ) => {
     if (
+      !isFormValid ||
       submittingPayment.current ||
       (requiresShippingQuote && !confirmedShippingPricing)
     )
@@ -952,8 +929,6 @@ export default function ProductInvoiceCard({
       setFormType("shipping");
     } else if (selectedOrderType === "contact") {
       setFormType("contact");
-      // For contact orders, only set valid if no pickup location is required
-      setIsFormValid(!requiresPickupLocation);
     }
   };
 
@@ -2675,35 +2650,6 @@ export default function ProductInvoiceCard({
             </div>
           </>
         )}
-
-        {productData.required && productData.required !== "" && (
-          <Controller
-            name="Required"
-            control={formControl}
-            rules={{ required: "Additional information is required." }}
-            render={({
-              field: { onChange, onBlur, value },
-              fieldState: { error },
-            }) => (
-              <Input
-                variant="bordered"
-                fullWidth={true}
-                label={
-                  <span>
-                    Enter {productData.required}{" "}
-                    <span className="text-red-500">*</span>
-                  </span>
-                }
-                labelPlacement="inside"
-                isInvalid={!!error}
-                errorMessage={error?.message}
-                onChange={onChange}
-                onBlur={onBlur}
-                value={value || ""}
-              />
-            )}
-          />
-        )}
       </div>
     );
   };
@@ -3141,6 +3087,38 @@ export default function ProductInvoiceCard({
                 className="space-y-6"
               >
                 {renderContactForm()}
+                {requiredInfo && (
+                  <Controller
+                    name="Required"
+                    control={formControl}
+                    rules={{
+                      validate: (value) =>
+                        !!value?.trim() ||
+                        "Additional information is required.",
+                    }}
+                    render={({
+                      field: { onChange, onBlur, value },
+                      fieldState: { error },
+                    }) => (
+                      <Input
+                        variant="bordered"
+                        fullWidth={true}
+                        label={
+                          <span>
+                            Enter {requiredInfo}{" "}
+                            <span className="text-red-500">*</span>
+                          </span>
+                        }
+                        labelPlacement="inside"
+                        isInvalid={!!error}
+                        errorMessage={error?.message}
+                        onChange={onChange}
+                        onBlur={onBlur}
+                        value={value || ""}
+                      />
+                    )}
+                  />
+                )}
 
                 <div
                   className={`space-y-4 ${
