@@ -19,6 +19,10 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { createNostrShopEvent } from "@/utils/nostr/nostr-helper-functions";
 import {
+  applyFieldEdits,
+  fetchNewerContent,
+} from "@/utils/nostr/save-settings";
+import {
   getStorefrontSlugProblem,
   normalizeStorefrontSlugInput,
   sanitizeStorefrontSlug,
@@ -178,6 +182,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   // Fields of the last loaded shop event that this form does not edit, such as
   // paymentMethodDiscounts (set through MCP). Saving must not drop them.
   const uneditedFieldsRef = useRef({});
+  const loadedConfigRef = useRef<Record<string, any>>({});
   const [siteHost, setSiteHost] = useState("shopstr.market");
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -231,6 +236,8 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
   const applyShopConfig = useCallback(
     (config: any) => {
       if (!config) return;
+      const previous = loadedConfigRef.current;
+      loadedConfigRef.current = config;
       loadedStorefrontRef.current = config.storefront ?? null;
       uneditedFieldsRef.current = {
         ...config,
@@ -244,34 +251,45 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
         picture: config.ui?.picture || "",
         banner: config.ui?.banner || "",
       });
-      if (
-        config.freeShippingThreshold !== undefined &&
-        config.freeShippingThreshold > 0
-      ) {
+      // A field that only the previous version has was removed. Other missing
+      // fields keep what the user typed.
+      if (config.freeShippingThreshold > 0) {
         setFreeShippingThreshold(String(config.freeShippingThreshold));
+      } else if (previous.freeShippingThreshold) {
+        setFreeShippingThreshold("");
       }
       if (config.freeShippingCurrency) {
         setFreeShippingCurrency(config.freeShippingCurrency);
       }
-      if (config.storefront) {
-        const sf = config.storefront;
-        if (sf.colorScheme) setColors({ ...DEFAULT_COLORS, ...sf.colorScheme });
-        if (sf.shopSlug) {
-          setShopSlug(sf.shopSlug);
-          setSlugInput(sf.shopSlug);
-        }
-        if (sf.productLayout) setProductLayout(sf.productLayout);
-        if (sf.landingPageStyle) setLandingPageStyle(sf.landingPageStyle);
-        if (sf.fontHeading) setFontHeading(sf.fontHeading);
-        if (sf.fontBody) setFontBody(sf.fontBody);
-        if (sf.sections) setSections(sf.sections);
-        if (sf.pages) setPages(sf.pages);
-        if (sf.footer) setFooter(sf.footer);
-        if (sf.navLinks) setNavLinks(sf.navLinks);
-        if (sf.showCommunityPage) setShowCommunityPage(sf.showCommunityPage);
-        if (sf.showWalletPage) setShowWalletPage(sf.showWalletPage);
-        if (sf.contactEmail) setContactEmail(sf.contactEmail);
+      const sf = config.storefront ?? {};
+      const applyField = (
+        key: keyof StorefrontConfig,
+        set: (value: any) => void,
+        empty: unknown
+      ) => {
+        if (sf[key]) set(sf[key]);
+        else if (previous.storefront?.[key]) set(empty);
+      };
+      applyField(
+        "colorScheme",
+        (scheme) => setColors({ ...DEFAULT_COLORS, ...scheme }),
+        {}
+      );
+      if (sf.shopSlug) {
+        setShopSlug(sf.shopSlug);
+        setSlugInput(sf.shopSlug);
       }
+      applyField("productLayout", setProductLayout, "grid");
+      applyField("landingPageStyle", setLandingPageStyle, "hero");
+      applyField("fontHeading", setFontHeading, "");
+      applyField("fontBody", setFontBody, "");
+      applyField("sections", setSections, []);
+      applyField("pages", setPages, []);
+      applyField("footer", setFooter, { showPoweredBy: true });
+      applyField("navLinks", setNavLinks, []);
+      applyField("showCommunityPage", setShowCommunityPage, false);
+      applyField("showWalletPage", setShowWalletPage, false);
+      applyField("contactEmail", setContactEmail, "");
     },
     [reset]
   );
@@ -399,6 +417,44 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
     return () => clearTimeout(timer);
   }, [slugInput, shopSlug, userPubkey]);
 
+  const fetchNewerShop = () =>
+    fetchNewerContent(
+      nostr!,
+      userPubkey!,
+      30019,
+      shopContext.shopData.get(userPubkey!)?.created_at
+    );
+
+  // Page load can miss the newest version, and publishing replaces it. Returns
+  // it with the changes from `loaded` to `edited`, or `edited` if there is
+  // nothing newer.
+  const addToNewestShop = async (
+    edited: any,
+    loaded: Record<string, any>
+  ): Promise<any> => {
+    const newest = await fetchNewerShop();
+    if (!newest) return edited;
+    const shop = applyFieldEdits(edited, loaded, newest);
+    shop.ui = applyFieldEdits(edited.ui, loaded.ui ?? {}, newest.ui ?? {});
+    if (edited.storefront) {
+      // What the form makes of the loaded storefront without any edits.
+      const unedited = sanitizeStorefrontConfigLinks({
+        ...loaded.storefront,
+        colorScheme: { ...DEFAULT_COLORS, ...loaded.storefront?.colorScheme },
+        productLayout: loaded.storefront?.productLayout || "grid",
+        landingPageStyle: loaded.storefront?.landingPageStyle || "hero",
+        footer: loaded.storefront?.footer || { showPoweredBy: true },
+        shopSlug: edited.storefront.shopSlug,
+      });
+      shop.storefront = applyFieldEdits(
+        edited.storefront,
+        { ...unedited, shopSlug: loaded.storefront?.shopSlug },
+        newest.storefront ?? {}
+      );
+    }
+    return shop;
+  };
+
   const onSubmit = async (data: { [x: string]: string }) => {
     setIsUploadingShopProfile(true);
     const thresholdValue = freeShippingThreshold
@@ -431,14 +487,14 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
         ...buildStorefrontConfig(shopSlug || loadedStorefront?.shopSlug || ""),
       };
     }
-    await createNostrShopEvent(
-      nostr!,
-      signer!,
-      JSON.stringify(transformedData)
+    const shop = await addToNewestShop(
+      transformedData,
+      loadedConfigRef.current
     );
+    await createNostrShopEvent(nostr!, signer!, JSON.stringify(shop));
     shopContext.updateShopData({
       pubkey: userPubkey!,
-      content: transformedData,
+      content: shop,
       created_at: 0,
     });
     setIsUploadingShopProfile(false);
@@ -529,12 +585,11 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       setSlugMessage("");
       setStorefrontSaveError("");
 
-      const shopMap = shopContext.shopData;
-      const shop = shopMap.has(userPubkey)
-        ? shopMap.get(userPubkey)
-        : undefined;
-      if (shop) {
-        const updatedContent = { ...shop.content };
+      const content =
+        (await fetchNewerShop()) ??
+        shopContext.shopData.get(userPubkey)?.content;
+      if (content) {
+        const updatedContent: any = { ...content };
         delete updatedContent.storefront;
         await createNostrShopEvent(
           nostr!,
@@ -595,6 +650,13 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       }
     }
 
+    // Page load can replace these while the URL is registered.
+    const loaded = loadedConfigRef.current;
+    const uneditedFields = uneditedFieldsRef.current;
+    const formName = watch("name");
+    const formAbout = watch("about");
+    const formPicture = watch("picture");
+    const formBanner = watch("banner");
     setIsSavingStorefront(true);
     try {
       let confirmedSlug = shopSlug;
@@ -612,12 +674,8 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       const shop = shopMap.has(userPubkey!)
         ? shopMap.get(userPubkey!)
         : undefined;
-      const formName = watch("name");
-      const formAbout = watch("about");
-      const formPicture = watch("picture");
-      const formBanner = watch("banner");
       const transformedData: any = {
-        ...uneditedFieldsRef.current,
+        ...uneditedFields,
         name: formName || shop?.content?.name || "",
         about: formAbout || shop?.content?.about || "",
         ui: {
@@ -640,12 +698,9 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
         transformedData.freeShippingCurrency =
           shop.content.freeShippingCurrency;
       }
+      const newShop = await addToNewestShop(transformedData, loaded);
       try {
-        await createNostrShopEvent(
-          nostr!,
-          signer!,
-          JSON.stringify(transformedData)
-        );
+        await createNostrShopEvent(nostr!, signer!, JSON.stringify(newShop));
       } catch (error) {
         console.error("Failed to publish storefront settings:", error);
         setStorefrontSaveError(
@@ -657,7 +712,7 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
       }
       shopContext.updateShopData({
         pubkey: userPubkey!,
-        content: transformedData,
+        content: newShop,
         created_at: 0,
       });
     } finally {

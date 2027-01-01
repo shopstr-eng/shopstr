@@ -19,10 +19,8 @@ import {
   getTokenMetadata,
   Wallet as CashuWallet,
 } from "@cashu/cashu-ts";
-import {
-  publishProofEvent,
-  publishWalletEvent,
-} from "@/utils/nostr/nostr-helper-functions";
+import { publishProofEvent } from "@/utils/nostr/nostr-helper-functions";
+import { saveWalletMints } from "@/utils/nostr/save-settings";
 import { NostrNIP46Signer } from "@/utils/nostr/signers/nostr-nip46-signer";
 import {
   checkMintP2pkSupport,
@@ -31,10 +29,13 @@ import {
 
 jest.setTimeout(15000);
 
+jest.mock("@/utils/nostr/save-settings", () => ({
+  saveWalletMints: jest.fn(),
+}));
+
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   ...jest.requireActual("@/utils/nostr/nostr-helper-functions"),
   publishProofEvent: jest.fn(),
-  publishWalletEvent: jest.fn(),
 }));
 jest.mock("@cashu/cashu-ts", () => ({
   ...jest.requireActual("@cashu/cashu-ts"),
@@ -145,7 +146,7 @@ jest.mock("@heroicons/react/24/outline", () => ({
 const mockGetDecodedToken = getDecodedToken as jest.Mock;
 const mockGetTokenMetadata = getTokenMetadata as jest.Mock;
 const mockPublishProofEvent = publishProofEvent as jest.Mock;
-const mockPublishWalletEvent = publishWalletEvent as jest.Mock;
+const mockSaveWalletMints = saveWalletMints as jest.Mock;
 const MockCashuWallet = CashuWallet as jest.Mock;
 const mockParseP2PKProofSet = parseP2PKProofSet as jest.Mock;
 const mockCheckMintP2pkSupport = checkMintP2pkSupport as jest.Mock;
@@ -204,7 +205,7 @@ describe("ReceiveButton", () => {
     window.localStorage.clear();
     jest.spyOn(Storage.prototype, "setItem");
     mockPublishProofEvent.mockResolvedValue(undefined);
-    mockPublishWalletEvent.mockResolvedValue(undefined);
+    mockSaveWalletMints.mockResolvedValue(undefined);
     mockParseP2PKProofSet.mockReturnValue({ p2pk: null });
     mockCheckMintP2pkSupport.mockResolvedValue({ supported: true });
     mockGetTokenMetadata.mockReturnValue({
@@ -416,6 +417,11 @@ describe("ReceiveButton", () => {
       [freshProof],
       "in",
       "10"
+    );
+    // Saving the mints can wait for slow relays, the proofs shouldn't.
+    await waitFor(() => expect(mockSaveWalletMints).toHaveBeenCalledTimes(1));
+    expect(mockPublishProofEvent.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSaveWalletMints.mock.invocationCallOrder[0]!
     );
   });
 

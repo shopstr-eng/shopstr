@@ -13,6 +13,7 @@ import {
   NostrContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { CommunityContext } from "@/utils/context/context";
+import { LATEST_VERSION_TIMEOUT_MS } from "@/utils/nostr/nostr-manager";
 import { createOrUpdateCommunity } from "@/utils/nostr/community";
 import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { pickPreferredReplaceableEvent } from "@/utils/nostr/replaceable-events";
@@ -21,8 +22,6 @@ import { parseCommunityEvent } from "@/utils/parsers/community-parser-functions"
 import { Community } from "@/utils/types/types";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import ProtectedRoute from "@/components/utility-components/protected-route";
-
-const LATEST_VERSION_TIMEOUT_MS = 10_000;
 
 const CommunityManagementPage = () => {
   const { signer, pubkey } = useContext(SignerContext);

@@ -1,5 +1,5 @@
 import { nip19 } from "nostr-tools";
-import { useEffect, useState, useContext, useMemo } from "react";
+import { useEffect, useState, useContext, useMemo, useRef } from "react";
 import { SettingsBreadCrumbs } from "@/components/settings/settings-bread-crumbs";
 import { CashuWalletContext, ProfileMapContext } from "@/utils/context/context";
 import { useForm, Controller } from "react-hook-form";
@@ -31,6 +31,10 @@ import {
   getLocalUserProfileKey,
   isProfileContentPopulated,
 } from "@/utils/nostr/nostr-helper-functions";
+import {
+  applyFieldEdits,
+  fetchNewerContent,
+} from "@/utils/nostr/save-settings";
 import { FileUploaderButton } from "@/components/utility-components/file-uploader";
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import { storage } from "@/utils/storage";
@@ -84,6 +88,23 @@ function profileContentToFormValues(content: Record<string, unknown>) {
   };
 }
 
+const EMPTY_PROFILE = {
+  banner: "",
+  picture: "",
+  display_name: "",
+  name: "",
+  nip05: "", // Nostr address
+  about: "",
+  website: "",
+  lud16: "", // Lightning address
+  payment_preference: "ecash",
+  shopstr_donation: 2.1,
+  p2pkEnabled: false,
+  p2pkPubkey: "",
+  refundDelayDays: "",
+  reclaimPubKeys: "",
+};
+
 const UserProfilePage = () => {
   const { nostr } = useContext(NostrContext);
   const [isUploadingProfile, setIsUploadingProfile] = useState(false);
@@ -98,25 +119,18 @@ const UserProfilePage = () => {
   const [viewState, setViewState] = useState<"shown" | "hidden">("hidden");
 
   const profileContext = useContext(ProfileMapContext);
+  // created_at of the version that the form was filled with
+  const loadedAt = useRef(0);
   const { cashuPubkey } = useContext(CashuWalletContext);
-  const { handleSubmit, control, reset, watch, setValue, setError } = useForm({
-    defaultValues: {
-      banner: "",
-      picture: "",
-      display_name: "",
-      name: "",
-      nip05: "", // Nostr address
-      about: "",
-      website: "",
-      lud16: "", // Lightning address
-      payment_preference: "ecash",
-      shopstr_donation: 2.1,
-      p2pkEnabled: false,
-      p2pkPubkey: "",
-      refundDelayDays: "",
-      reclaimPubKeys: "",
-    },
-  });
+  const {
+    handleSubmit,
+    control,
+    reset,
+    watch,
+    setValue,
+    setError,
+    formState: { defaultValues },
+  } = useForm({ defaultValues: EMPTY_PROFILE });
 
   const watchBanner = watch("banner");
   const watchPicture = watch("picture");
@@ -149,6 +163,9 @@ const UserProfilePage = () => {
         !!localFallback &&
         localFallback.updatedAt > profileCreatedAt &&
         isProfileContentPopulated(localFallback.content);
+      loadedAt.current = shouldUseLocalFallback
+        ? localFallback!.updatedAt
+        : profileCreatedAt;
 
       if (shouldUseLocalFallback) {
         reset(profileContentToFormValues(localFallback.content));
@@ -171,6 +188,7 @@ const UserProfilePage = () => {
     } else {
       try {
         if (localFallback?.content) {
+          loadedAt.current = localFallback.updatedAt ?? 0;
           reset(profileContentToFormValues(localFallback.content));
         }
       } catch (error) {
@@ -199,10 +217,18 @@ const UserProfilePage = () => {
 
     setIsUploadingProfile(true);
     try {
-      const profileMap = profileContext.profileData;
-      const existingProfile = profileMap.has(userPubkey)
-        ? profileMap.get(userPubkey)?.content
-        : {};
+      const newerProfile =
+        nostr &&
+        (await fetchNewerContent(nostr, userPubkey, 0, loadedAt.current));
+      if (newerProfile) {
+        data = applyFieldEdits(
+          data,
+          { ...EMPTY_PROFILE, ...defaultValues },
+          profileContentToFormValues(newerProfile)
+        );
+      }
+      const existingProfile =
+        newerProfile ?? profileContext.profileData.get(userPubkey)?.content;
 
       const updatedData = {
         ...existingProfile,

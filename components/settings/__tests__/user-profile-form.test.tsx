@@ -10,6 +10,7 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { createNostrProfileEvent } from "@/utils/nostr/nostr-helper-functions";
+import { fetchNewerContent } from "@/utils/nostr/save-settings";
 import { FileUploaderButton } from "@/components/utility-components/file-uploader";
 import { AVATARBADGEBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 
@@ -89,6 +90,12 @@ jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   isProfileContentPopulated: jest.fn(() => true),
 }));
 const mockCreateNostrProfileEvent = createNostrProfileEvent as jest.Mock;
+
+jest.mock("@/utils/nostr/save-settings", () => ({
+  ...jest.requireActual("@/utils/nostr/save-settings"),
+  fetchNewerContent: jest.fn(),
+}));
+const mockFetchNewerContent = fetchNewerContent as jest.Mock;
 
 jest.mock("@heroui/react", () => ({
   Button: ({
@@ -374,5 +381,78 @@ describe("UserProfileForm", () => {
         expect.stringContaining('"shopstr_donation":"5.5"')
       );
     });
+  });
+
+  test("applies the edit to a newer version that page load missed", async () => {
+    mockCreateNostrProfileEvent.mockResolvedValue(mockSavedProfileEvent);
+    const loaded = mockProfileData.get(mockUserPubkey)!.content;
+    mockFetchNewerContent.mockResolvedValueOnce({
+      ...loaded,
+      about: "Changed elsewhere.",
+      bot: true,
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfileForm />, mockProfileData);
+
+    const input = await screen.findByDisplayValue("Test User");
+    await user.clear(input);
+    await user.type(input, "Edited");
+    await user.click(screen.getByRole("button", { name: /Save Profile/i }));
+
+    await waitFor(() =>
+      expect(mockCreateNostrProfileEvent).toHaveBeenCalledTimes(1)
+    );
+    expect(
+      JSON.parse(mockCreateNostrProfileEvent.mock.calls[0][2])
+    ).toMatchObject({
+      display_name: "Edited",
+      about: "Changed elsewhere.",
+      bot: true,
+    });
+  });
+
+  test("a retry after a failed save still uses the newer version", async () => {
+    const error = jest.spyOn(console, "error").mockImplementation(() => {});
+    mockCreateNostrProfileEvent
+      .mockRejectedValueOnce(new Error("rejected"))
+      .mockResolvedValueOnce(mockSavedProfileEvent);
+    mockFetchNewerContent.mockImplementation(async (...args) =>
+      (args[3] ?? 0) < 200 ? { about: "Changed elsewhere." } : undefined
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfileForm />, mockProfileData);
+
+    await screen.findByDisplayValue("Test User");
+    const save = screen.getByRole("button", { name: /Save Profile/i });
+    await user.click(save);
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+
+    await waitFor(() =>
+      expect(mockCreateNostrProfileEvent).toHaveBeenCalledTimes(2)
+    );
+    const [first, second] = mockCreateNostrProfileEvent.mock.calls;
+    expect(JSON.parse(second[2]).about).toBe("Changed elsewhere.");
+    expect(second[2]).toBe(first[2]);
+    mockFetchNewerContent.mockReset();
+    error.mockRestore();
+  });
+
+  test("doesn't count a default as an edit of a newer version", async () => {
+    mockCreateNostrProfileEvent.mockResolvedValue(mockSavedProfileEvent);
+    const newer = { payment_preference: "lightning", shopstr_donation: 0 };
+    mockFetchNewerContent.mockResolvedValueOnce(newer);
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfileForm />, mockProfileData);
+
+    await screen.findByDisplayValue("Test User");
+    await user.click(screen.getByRole("button", { name: /Save Profile/i }));
+
+    await waitFor(() =>
+      expect(mockCreateNostrProfileEvent).toHaveBeenCalledTimes(1)
+    );
+    expect(
+      JSON.parse(mockCreateNostrProfileEvent.mock.calls[0][2])
+    ).toMatchObject(newer);
   });
 });

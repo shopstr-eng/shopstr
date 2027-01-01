@@ -19,8 +19,8 @@ import { generateKeys } from "@/utils/nostr/key-utilities";
 import {
   getLocalStorageData,
   publishProofEvent,
-  publishWalletEvent,
 } from "@/utils/nostr/nostr-helper-functions";
+import { saveWalletMints } from "@/utils/nostr/save-settings";
 import * as giftWrapHelpers from "@/utils/nostr/gift-wrap";
 import {
   checkMintP2pkSupport,
@@ -51,10 +51,13 @@ jest.setTimeout(15000);
 jest.mock("@/utils/nostr/key-utilities", () => ({
   generateKeys: jest.fn(),
 }));
+jest.mock("@/utils/nostr/save-settings", () => ({
+  saveWalletMints: jest.fn(),
+}));
+
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   getLocalStorageData: jest.fn(),
   publishProofEvent: jest.fn(),
-  publishWalletEvent: jest.fn(),
 }));
 
 jest.mock("@/utils/nostr/gift-wrap", () => ({
@@ -213,7 +216,7 @@ const mockGetLocalStorageData = getLocalStorageData as jest.Mock;
 const mockGetDecodedToken = getDecodedToken as jest.Mock;
 const mockGetTokenMetadata = getTokenMetadata as jest.Mock;
 const mockPublishProofEvent = publishProofEvent as jest.Mock;
-const mockPublishWalletEvent = publishWalletEvent as jest.Mock;
+const mockSaveWalletMints = saveWalletMints as jest.Mock;
 const mockGenerateKeys = generateKeys as jest.Mock;
 const mockCheckMintP2pkSupport = checkMintP2pkSupport as jest.Mock;
 const mockGetSellerEscalationAtMs = getSellerEscalationAtMs as jest.Mock;
@@ -410,7 +413,7 @@ beforeEach(() => {
     history: [],
   });
   mockPublishProofEvent.mockResolvedValue(undefined);
-  mockPublishWalletEvent.mockResolvedValue(undefined);
+  mockSaveWalletMints.mockResolvedValue(undefined);
   mockCheckMintP2pkSupport.mockResolvedValue({ supported: true });
   let generatedKeyPairIndex = 0;
   mockGenerateKeys.mockImplementation(async () => {
@@ -543,6 +546,36 @@ describe("ClaimButton — non-P2PK token (regression)", () => {
     // wallet.receive must NOT be called for plain proofs
     const walletInstance = MockCashuWallet.mock.results[0]!.value;
     expect(walletInstance.receive).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["plain", false],
+    ["P2PK", true],
+  ])("saves the mint last for a %s token", async (_, locked) => {
+    if (locked) {
+      mockGetDecodedToken.mockReturnValue({
+        mint: "https://testmint.com",
+        proofs: [mockP2PKProof],
+      });
+      mockParseP2PKProofSet.mockReturnValue({ p2pk: mockParsedP2PK });
+    }
+    // Saving the mint can wait for slow relays.
+    let writtenBefore: string[] = [];
+    mockSaveWalletMints.mockImplementation(async () => {
+      writtenBefore = (Storage.prototype.setItem as jest.Mock).mock.calls.map(
+        ([key]) => key
+      );
+    });
+    renderClaimButton();
+    if (locked) await screen.findByTestId("p2pk-detected");
+    fireEvent.click(await screen.findByRole("button", { name: /Claim/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Receive$/i }));
+
+    await waitFor(() => expect(mockSaveWalletMints).toHaveBeenCalledTimes(1));
+    expect(mockPublishProofEvent).toHaveBeenCalled();
+    expect(writtenBefore).toEqual(
+      expect.arrayContaining(["tokens", "mints", "history"])
+    );
   });
 
   test("redeem path passes NO privkey to safeSwap for plain token", async () => {
@@ -1495,11 +1528,16 @@ describe("ClaimButton — redeem melt failure recovery", () => {
     expect(JSON.parse(memoryStorage[STORAGE_KEYS.MINTS]!)).toEqual([
       "https://testmint.com",
     ]);
-    expect(mockPublishWalletEvent).toHaveBeenCalledWith(
+    expect(mockSaveWalletMints).toHaveBeenCalledWith(
       mockNostr,
       mockSigner,
       { cashuPubkey: CASHU_PUBKEY, cashuPrivkey: CASHU_PRIVKEY },
-      { mints: ["https://testmint.com"] }
+      ["https://testmint.com"],
+      []
+    );
+    // Saving the mints can wait for slow relays, the proofs shouldn't.
+    expect(mockPublishProofEvent.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSaveWalletMints.mock.invocationCallOrder[0]!
     );
     expect(JSON.parse(memoryStorage[STORAGE_KEYS.HISTORY]!)).toEqual(
       expect.arrayContaining([
@@ -1736,7 +1774,7 @@ describe("ClaimButton — redeem melt failure recovery", () => {
       meltQuote: { quote: "melt-quote-1" },
       changeProofs: [meltChangeProof],
     });
-    mockPublishWalletEvent
+    mockSaveWalletMints
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error("Wallet publish failed"));
     mockGetLocalStorageData.mockImplementation(() => ({

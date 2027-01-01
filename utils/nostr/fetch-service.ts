@@ -40,7 +40,11 @@ import {
   getReviewScore,
 } from "@/utils/parsers/review-parser-functions";
 import { hashToCurve } from "@cashu/cashu-ts";
-import { NostrManager } from "@/utils/nostr/nostr-manager";
+import {
+  LATEST_VERSION_TIMEOUT_MS,
+  NostrManager,
+  type NostrFetchOptions,
+} from "@/utils/nostr/nostr-manager";
 import { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import {
@@ -532,7 +536,7 @@ export function isHexString(value: string): boolean {
   return /^[0-9a-fA-F]{64}$/.test(value);
 }
 
-function parseJsonSafely<T>(input: unknown): T | null {
+export function parseJsonSafely<T>(input: unknown): T | null {
   if (typeof input !== "string") {
     return null;
   }
@@ -1812,7 +1816,7 @@ const uniqueTagValues = (tags: string[][]) => [
 
 // Relay and Blossom server lists are replaceable events: the newest one is the
 // whole list. Merging in older copies would bring back entries the user removed.
-const parseLatestRelayList = (events: NostrEvent[]) => {
+export const parseLatestRelayList = (events: NostrEvent[]) => {
   const tags = (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
     (tag) => tag[0] === "r"
   );
@@ -1823,7 +1827,7 @@ const parseLatestRelayList = (events: NostrEvent[]) => {
   };
 };
 
-const parseLatestBlossomServers = (events: NostrEvent[]) =>
+export const parseLatestBlossomServers = (events: NostrEvent[]) =>
   uniqueTagValues(
     (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
       (tag) => tag[0] === "server"
@@ -2209,21 +2213,25 @@ export const fetchCashuWallet = async (
 
       let walletRelayFetchSucceeded = false;
       const processedConfigIds = new Set<string>();
-      const loadWalletConfig = async (waitForAllRelays = false) => {
+      const loadWalletConfig = async (
+        timeout?: number,
+        options?: NostrFetchOptions
+      ) => {
         let hEvents: NostrEvent[] = [];
+        let complete = false;
         walletRelayFetchSucceeded = false;
         try {
-          hEvents = waitForAllRelays
-            ? (
-                await nostr.fetchWithStatus(
-                  [walletConfigFilter],
-                  {},
-                  relays,
-                  undefined,
-                  { waitForAllRelays }
-                )
-              ).events.filter((event) => !processedConfigIds.has(event.id))
-            : await nostr.fetch([walletConfigFilter], {}, relays);
+          const result = await nostr.fetchWithStatus(
+            [walletConfigFilter],
+            {},
+            relays,
+            timeout,
+            options
+          );
+          hEvents = result.events.filter(
+            (event) => !processedConfigIds.has(event.id)
+          );
+          complete = result.complete;
           walletRelayFetchSucceeded = true;
         } catch (fetchError) {
           console.error(
@@ -2286,16 +2294,20 @@ export const fetchCashuWallet = async (
             );
           }
         }
+        return complete;
       };
 
-      await loadWalletConfig();
-      if (
-        !walletConfig.latestKeypair?.cashuPubkey ||
-        !walletConfig.latestKeypair.cashuPrivkey
-      ) {
-        // A relay that is slow to connect could hold the real identity, so
-        // wait for all of them before generating a new one.
-        await loadWalletConfig(true);
+      const isComplete = await loadWalletConfig();
+      const hasKeypair =
+        walletConfig.latestKeypair?.cashuPubkey &&
+        walletConfig.latestKeypair.cashuPrivkey;
+      if (!hasKeypair || !isComplete) {
+        // A relay that is slow to connect could hold a newer identity, or the
+        // only one. Give it all the time before generating a new one.
+        await loadWalletConfig(
+          hasKeypair ? LATEST_VERSION_TIMEOUT_MS : undefined,
+          { waitForAllRelays: true }
+        );
       }
 
       // Extract relay and mint information from most recent wallet event

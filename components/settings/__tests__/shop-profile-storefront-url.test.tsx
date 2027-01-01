@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
@@ -9,6 +10,7 @@ import {
   NostrContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { createNostrShopEvent } from "@/utils/nostr/nostr-helper-functions";
+import { fetchNewerContent } from "@/utils/nostr/save-settings";
 
 jest.mock("next/router", () => ({
   useRouter: jest.fn(() => ({ push: jest.fn() })),
@@ -22,6 +24,12 @@ jest.mock("@/components/utility-components/file-uploader", () => ({
 }));
 
 const publish = createNostrShopEvent as jest.Mock;
+
+jest.mock("@/utils/nostr/save-settings", () => ({
+  ...jest.requireActual("@/utils/nostr/save-settings"),
+  fetchNewerContent: jest.fn(),
+}));
+const mockFetchNewerContent = fetchNewerContent as jest.Mock;
 const ME = "a".repeat(64);
 const OTHER = "b".repeat(64);
 
@@ -426,5 +434,209 @@ describe("Save Shop on the Basic Info tab", () => {
     await waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
     expect(JSON.parse(publish.mock.calls[1][2]).storefront).toBeUndefined();
     confirm.mockRestore();
+  });
+});
+
+describe("a newer shop that page load missed", () => {
+  const loaded = {
+    name: "Roastery",
+    about: "",
+    ui: { picture: "", banner: "" },
+    storefront: { shopSlug: "roastery", fontBody: "Inter" },
+  };
+  const newer = {
+    ...loaded,
+    about: "Changed elsewhere",
+    paymentMethodDiscounts: { bitcoin: 10 },
+    ui: { picture: "https://new.example/logo.png", banner: "" },
+    storefront: {
+      shopSlug: "roastery",
+      fontBody: "Lato",
+      productLayout: "list",
+      contactEmail: "shop@new.example",
+    },
+  };
+  const view = (content: unknown, created_at: number) => (
+    <NostrContext.Provider value={{ nostr: {} as any }}>
+      <SignerContext.Provider value={{ signer: signer as any, pubkey: ME }}>
+        <ShopMapContext.Provider
+          value={{
+            shopData: new Map([
+              [ME, { pubkey: ME, created_at, content: content as any }],
+            ]),
+            isLoading: false,
+            updateShopData: jest.fn(),
+          }}
+        >
+          <ShopProfileForm />
+        </ShopMapContext.Provider>
+      </SignerContext.Provider>
+    </NostrContext.Provider>
+  );
+  const published = async () => {
+    await waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+    return JSON.parse(publish.mock.calls[0][2]);
+  };
+  async function rename(user: ReturnType<typeof userEvent.setup>) {
+    const name = await screen.findByDisplayValue("Roastery");
+    await user.clear(name);
+    await user.type(name, "Edited");
+  }
+
+  test("Save Shop changes only the edited field", async () => {
+    mockFetchNewerContent.mockResolvedValueOnce(newer);
+    const user = userEvent.setup();
+    render(view(loaded, 100));
+    await rename(user);
+    await user.click(screen.getByRole("button", { name: "Save Shop" }));
+
+    expect(await published()).toEqual({
+      ...newer,
+      name: "Edited",
+      merchants: [ME],
+    });
+    expect(mockFetchNewerContent.mock.calls[0].slice(1)).toEqual([
+      ME,
+      30019,
+      100,
+    ]);
+  });
+
+  test("Save Shop ignores a newer version that loads while it waits", async () => {
+    let answer!: (content: unknown) => void;
+    mockFetchNewerContent.mockReturnValueOnce(
+      new Promise((resolve) => (answer = resolve))
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(view(loaded, 100));
+    await rename(user);
+    await user.click(screen.getByRole("button", { name: "Save Shop" }));
+    rerender(view(newer, 200));
+    await act(async () => answer(newer));
+
+    expect(await published()).toMatchObject({
+      name: "Edited",
+      about: "Changed elsewhere",
+      storefront: newer.storefront,
+    });
+  });
+
+  test("the storefront save changes only the edited field", async () => {
+    mockFetchNewerContent.mockResolvedValueOnce(newer);
+    const user = userEvent.setup();
+    render(view(loaded, 100));
+    const input = await openStorefront(user);
+    await user.clear(input);
+    await user.type(input, "coffee");
+    await user.click(saveButton());
+
+    expect(await published()).toEqual({
+      ...newer,
+      merchants: [ME],
+      storefront: { ...newer.storefront, shopSlug: "coffee" },
+    });
+  });
+
+  test("Remove Storefront keeps the rest of the newer version", async () => {
+    const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+    mockFetchNewerContent.mockResolvedValueOnce(newer);
+    const user = userEvent.setup();
+    render(view(loaded, 100));
+    await openStorefront(user);
+    await user.click(
+      screen.getByRole("button", { name: /Remove Storefront/i })
+    );
+
+    const { storefront: _storefront, ...rest } = newer;
+    expect(await published()).toEqual(rest);
+    confirm.mockRestore();
+  });
+
+  test("saving twice doesn't bring back what the newer version removed", async () => {
+    const removed = {
+      ...loaded,
+      freeShippingThreshold: 50,
+      freeShippingCurrency: "EUR",
+      storefront: {
+        ...loaded.storefront,
+        contactEmail: "old@shop.example",
+        sections: [{ id: "s1", type: "about", heading: "Old" }],
+        showWalletPage: true,
+      },
+    };
+    const newest = { ...loaded, storefront: { shopSlug: "roastery" } };
+    const Shop = () => {
+      const [content, setContent] = useState<any>(removed);
+      return (
+        <NostrContext.Provider value={{ nostr: {} as any }}>
+          <SignerContext.Provider value={{ signer: signer as any, pubkey: ME }}>
+            <ShopMapContext.Provider
+              value={{
+                shopData: new Map([
+                  [ME, { pubkey: ME, created_at: 0, content }],
+                ]),
+                isLoading: false,
+                updateShopData: (shop) => setContent(shop.content),
+              }}
+            >
+              <ShopProfileForm />
+            </ShopMapContext.Provider>
+          </SignerContext.Provider>
+        </NostrContext.Provider>
+      );
+    };
+    mockFetchNewerContent.mockResolvedValueOnce(newest);
+    const user = userEvent.setup();
+    render(<Shop />);
+    await screen.findByDisplayValue("50");
+    await user.click(screen.getByRole("button", { name: "Save Shop" }));
+    const first = await published();
+    expect(first).toEqual({ ...newest, merchants: [ME] });
+
+    // The second read finds the version that was just saved.
+    mockFetchNewerContent.mockResolvedValueOnce(first);
+    await user.click(await screen.findByRole("button", { name: "Save Shop" }));
+    await waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(publish.mock.calls[1][2])).toEqual(first);
+  });
+
+  test("the storefront save keeps a newer version that loads while the URL is registered", async () => {
+    let approve!: () => void;
+    signer.sign.mockImplementationOnce(
+      (event: object) =>
+        new Promise((resolve) => {
+          approve = () =>
+            resolve({ ...event, id: "id", pubkey: ME, sig: "sig" });
+        })
+    );
+    mockFetchNewerContent.mockResolvedValueOnce(newer);
+    const user = userEvent.setup();
+    const { rerender } = render(view(loaded, 100));
+    const input = await openStorefront(user);
+    await user.clear(input);
+    await user.type(input, "coffee");
+    await user.click(saveButton());
+    await waitFor(() => expect(approve).toBeDefined());
+    rerender(view(newer, 200));
+    await act(async () => approve());
+
+    expect(await published()).toEqual({
+      ...newer,
+      merchants: [ME],
+      storefront: { ...newer.storefront, shopSlug: "coffee" },
+    });
+  });
+
+  test("keeps what was typed before a shop without a storefront loads", async () => {
+    const user = userEvent.setup();
+    const { storefront: _storefront, ...withoutStorefront } = loaded;
+    const { rerender } = render(view(withoutStorefront, 100));
+    await openStorefront(user);
+    await user.type(screen.getByLabelText("Contact Email"), "me@shop.example");
+    rerender(view(withoutStorefront, 200));
+
+    expect(screen.getByLabelText("Contact Email")).toHaveValue(
+      "me@shop.example"
+    );
   });
 });

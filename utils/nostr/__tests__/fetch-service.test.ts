@@ -6206,6 +6206,23 @@ describe("fetchEscrowRecords", () => {
   });
 });
 
+// The wallet config is read with fetchWithStatus. These relays all answer or all
+// fail, so the read that waits for slow relays finds nothing more.
+const walletRelay = (relay: { fetch: jest.Mock }) => {
+  let firstRead: Promise<any[]>;
+  return {
+    ...relay,
+    fetchWithStatus: jest.fn(async (...args: any[]) => {
+      if (args[4]?.waitForAllRelays) {
+        await firstRead;
+        return { events: [], complete: true };
+      }
+      firstRead = Promise.resolve(relay.fetch(...args));
+      return { events: await firstRead, complete: true };
+    }),
+  } as any;
+};
+
 describe("fetchCashuWallet", () => {
   beforeEach(() => {
     jest.resetModules();
@@ -6306,15 +6323,12 @@ describe("fetchCashuWallet", () => {
         global.fetch = jest
           .fn()
           .mockResolvedValue(makeDbPayload(cached)) as typeof global.fetch;
-        const nostr = {
+        const nostr = walletRelay({
           fetch: jest
             .fn()
             .mockResolvedValueOnce(relayed)
             .mockResolvedValueOnce([]),
-          fetchWithStatus: jest
-            .fn()
-            .mockResolvedValue({ events: relayed, complete: true }),
-        } as unknown as NostrManager;
+        });
         const signer: NostrSigner = {
           connect: jest.fn(),
           getPubKey: jest.fn().mockResolvedValue(userPubkey),
@@ -6370,9 +6384,9 @@ describe("fetchCashuWallet", () => {
     const { fetchCashuWallet } = await import("../fetch-service");
 
     global.fetch = jest.fn() as typeof global.fetch;
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest.fn(),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
 
     await expect(
@@ -6440,9 +6454,9 @@ describe("fetchCashuWallet", () => {
         }),
       ])
     ) as typeof global.fetch;
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
 
     const result = await fetchCashuWallet(
@@ -6513,12 +6527,9 @@ describe("fetchCashuWallet", () => {
     global.fetch = jest
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]),
-      fetchWithStatus: jest
-        .fn()
-        .mockResolvedValue({ events: [], complete: true }),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
 
     const result = await fetchCashuWallet(
@@ -6594,12 +6605,12 @@ describe("fetchCashuWallet", () => {
     global.fetch = jest
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockRejectedValueOnce(new Error("relay down"))
         .mockResolvedValueOnce([]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
 
     const result = await fetchCashuWallet(
@@ -6741,7 +6752,7 @@ describe("fetchCashuWallet", () => {
       ])
     ) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+    const nostr = walletRelay({ fetch: jest.fn().mockResolvedValue([]) });
     const editCashuWalletContext = jest.fn();
 
     const result = await fetchCashuWallet(
@@ -6818,7 +6829,7 @@ describe("fetchCashuWallet", () => {
       ])
     ) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+    const nostr = walletRelay({ fetch: jest.fn().mockResolvedValue([]) });
     const editCashuWalletContext = jest.fn();
 
     await fetchCashuWallet(
@@ -6894,12 +6905,12 @@ describe("fetchCashuWallet", () => {
       created_at: 200,
     });
 
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([relay17375, relay37375])
         .mockResolvedValueOnce([]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
 
     const result = await fetchCashuWallet(
@@ -6984,12 +6995,12 @@ describe("fetchCashuWallet", () => {
       created_at: 100,
     });
 
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([relay7375, relay7376]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
 
     const result = await fetchCashuWallet(
@@ -7055,7 +7066,7 @@ describe("fetchCashuWallet", () => {
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
 
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
@@ -7069,7 +7080,7 @@ describe("fetchCashuWallet", () => {
             created_at: 100,
           }),
         ]),
-    } as any;
+    });
 
     await fetchCashuWallet(
       nostr,
@@ -7141,7 +7152,7 @@ describe("fetchCashuWallet", () => {
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
 
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
@@ -7163,7 +7174,7 @@ describe("fetchCashuWallet", () => {
             created_at: 100,
           }),
         ]),
-    } as any;
+    });
 
     const result = await fetchCashuWallet(
       nostr,
@@ -7222,7 +7233,7 @@ describe("fetchCashuWallet", () => {
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
 
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
@@ -7236,7 +7247,7 @@ describe("fetchCashuWallet", () => {
             created_at: 100,
           }),
         ]),
-    } as any;
+    });
 
     const result = await fetchCashuWallet(
       nostr,
@@ -7313,7 +7324,7 @@ describe("fetchCashuWallet", () => {
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
 
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
@@ -7343,7 +7354,7 @@ describe("fetchCashuWallet", () => {
             created_at: 100,
           }),
         ]),
-    } as any;
+    });
 
     const result = await fetchCashuWallet(
       nostr,
@@ -7403,7 +7414,7 @@ describe("fetchCashuWallet", () => {
     global.fetch = jest
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
@@ -7425,7 +7436,7 @@ describe("fetchCashuWallet", () => {
             ["e", "recovered", "", "created"],
           ]),
         ]),
-    } as any;
+    });
     const signer = {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn(async (_pubkey: string, content: string) => content),
@@ -7490,7 +7501,7 @@ describe("fetchCashuWallet", () => {
     global.fetch = jest
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
@@ -7498,7 +7509,7 @@ describe("fetchCashuWallet", () => {
           proofEvent("good", "https://good-mint.example", [goodProof]),
           proofEvent("copied", "https://copycat-mint.example", [copiedProof]),
         ]),
-    } as any;
+    });
     const signer = {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn(async (_pubkey: string, content: string) => content),
@@ -7566,7 +7577,7 @@ describe("fetchCashuWallet", () => {
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
 
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
@@ -7580,7 +7591,7 @@ describe("fetchCashuWallet", () => {
             created_at: 100,
           }),
         ]),
-    } as any;
+    });
 
     await fetchCashuWallet(
       nostr,
@@ -7645,7 +7656,7 @@ describe("fetchCashuWallet", () => {
       ])
     ) as typeof global.fetch;
 
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+    const nostr = walletRelay({ fetch: jest.fn().mockResolvedValue([]) });
 
     await expect(
       fetchCashuWallet(nostr, signer as any, ["wss://relay.example"], jest.fn())
@@ -7709,7 +7720,7 @@ describe("fetchCashuWallet", () => {
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
 
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
@@ -7723,10 +7734,7 @@ describe("fetchCashuWallet", () => {
             created_at: 100,
           }),
         ]),
-      fetchWithStatus: jest
-        .fn()
-        .mockResolvedValue({ events: [], complete: true }),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
 
     const result = await fetchCashuWallet(
@@ -7808,9 +7816,9 @@ describe("fetchCashuWallet", () => {
       json: async () => [db7375Event],
     }) as typeof global.fetch;
 
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest.fn().mockResolvedValue([]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
 
     const result = await fetchCashuWallet(
@@ -7855,7 +7863,7 @@ describe("fetchCashuWallet", () => {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn(),
     };
-    const nostr = { fetch: jest.fn().mockResolvedValue([]) } as any;
+    const nostr = walletRelay({ fetch: jest.fn().mockResolvedValue([]) });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -7923,12 +7931,12 @@ describe("fetchCashuWallet", () => {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn().mockResolvedValue("[]"),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([relay37375Event])
         .mockResolvedValueOnce([]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -7995,12 +8003,12 @@ describe("fetchCashuWallet", () => {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn().mockRejectedValue(decryptError),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([relay17375Event])
         .mockResolvedValueOnce([]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -8077,12 +8085,12 @@ describe("fetchCashuWallet", () => {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn().mockResolvedValue("[]"),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([normalEvent, weirdEvent as any])
         .mockResolvedValueOnce([]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -8147,12 +8155,12 @@ describe("fetchCashuWallet", () => {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn().mockResolvedValue("[]"),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([nullTagsEvent as any])
         .mockResolvedValueOnce([]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -8216,12 +8224,12 @@ describe("fetchCashuWallet", () => {
       // Return content without .mint so proof processing is a no-op
       decrypt: jest.fn().mockResolvedValue(JSON.stringify({ notMint: true })),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([]) // hEvents
         .mockResolvedValueOnce([relay7375Event]), // proofEvents_raw
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -8286,12 +8294,12 @@ describe("fetchCashuWallet", () => {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn().mockResolvedValue(null),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([relay7375NullDecrypt]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleWarnSpy = jest
       .spyOn(console, "warn")
@@ -8354,12 +8362,12 @@ describe("fetchCashuWallet", () => {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn().mockRejectedValue(proofDecryptError),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([relay7375ThrowsDecrypt]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -8445,12 +8453,12 @@ describe("fetchCashuWallet", () => {
           async (_pk: string, c: string) => decryptMap[c] ?? null
         ),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([]) // hEvents
         .mockResolvedValueOnce([relay7375A, relay7375B]), // proofEvents_raw
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
 
     const result = await fetchCashuWallet(
@@ -8513,12 +8521,12 @@ describe("fetchCashuWallet", () => {
         .fn()
         .mockResolvedValue(JSON.stringify({ mint: mintUrl, proofs: [proof] })),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([relay7375]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -8584,12 +8592,12 @@ describe("fetchCashuWallet", () => {
         // Returns an object instead of an array, causing eventTags.some() to throw
         .mockResolvedValue(JSON.stringify({ notAnArray: true })),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([relay7376Bad]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -8657,12 +8665,12 @@ describe("fetchCashuWallet", () => {
       getPubKey: jest.fn().mockResolvedValue(userPubkey),
       decrypt: jest.fn().mockResolvedValue(JSON.stringify(spendingHistory)),
     };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest
         .fn()
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([relay7376]),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")
@@ -8712,9 +8720,9 @@ describe("fetchCashuWallet", () => {
     }) as typeof global.fetch;
 
     const signer = { getPubKey: jest.fn().mockResolvedValue(userPubkey) };
-    const nostr = {
+    const nostr = walletRelay({
       fetch: jest.fn().mockRejectedValue(fatalError),
-    } as any;
+    });
     const editCashuWalletContext = jest.fn();
     const consoleErrorSpy = jest
       .spyOn(console, "error")

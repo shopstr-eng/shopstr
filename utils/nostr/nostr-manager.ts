@@ -60,6 +60,8 @@ export type NostrFetchOptions = {
 
 const DEFAULT_CONNECTION_TIMEOUT_MS = 4000;
 const FETCH_TIMEOUT_MS = 60_000;
+// For reading the newest version of an event before publishing over it.
+export const LATEST_VERSION_TIMEOUT_MS = 10_000;
 // How nostr-tools starts the result of a publish that couldn't connect.
 const CONNECTION_FAILURE = "connection failure";
 const DEFAULT_KEEP_ALIVE_MS = 1000 * 60 * 5;

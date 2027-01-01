@@ -19,8 +19,8 @@ import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import {
   getLocalStorageData,
   publishProofEvent,
-  publishWalletEvent,
 } from "@/utils/nostr/nostr-helper-functions";
+import { saveWalletMints } from "@/utils/nostr/save-settings";
 import {
   Mint as CashuMint,
   Wallet as CashuWallet,
@@ -97,18 +97,9 @@ const ReceiveButton = () => {
 
     const tokenArray = [...existingTokens, ...uniqueProofs];
     storage.setJson(STORAGE_KEYS.TOKENS, tokenArray);
-    if (!mints.includes(tokenMint)) {
-      const updatedMints = [...mints, tokenMint];
-      storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
-      if (cashuPrivkey) {
-        await publishWalletEvent(
-          nostr!,
-          signer!,
-          { cashuPubkey, cashuPrivkey },
-          { mints: updatedMints }
-        );
-      }
-    }
+    const isNewMint = !mints.includes(tokenMint);
+    const updatedMints = [...mints, tokenMint];
+    if (isNewMint) storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
     setIsClaimed(true);
     handleToggleReceiveModal();
     const { history } = getLocalStorageData();
@@ -128,6 +119,16 @@ const ReceiveButton = () => {
       "in",
       transactionAmount.toString()
     );
+    // Last, because it can wait for slow relays.
+    if (isNewMint && cashuPrivkey) {
+      await saveWalletMints(
+        nostr!,
+        signer!,
+        { cashuPubkey, cashuPrivkey },
+        updatedMints,
+        mints
+      );
+    }
     return true;
   };
 
