@@ -295,3 +295,61 @@ export const sortProducts = (
     }
   });
 };
+
+export type MyListingStatus = "active" | "sold" | "hidden" | "outdated";
+export type MyListingStatusFilter = "all" | MyListingStatus;
+
+export interface MyListingStatusCounts {
+  all: number;
+  active: number;
+  sold: number;
+  hidden: number;
+  outdated: number;
+}
+
+/**
+ * Classifies a seller's listing into a single mutually exclusive status bucket
+ * (hidden -> sold -> outdated -> active) so per-status counts sum to total.
+ */
+export const getMyListingStatus = (
+  product: Pick<ProductData, "visibility" | "status" | "expiration">,
+  nowSeconds = Math.floor(Date.now() / 1000)
+): MyListingStatus => {
+  if (product.visibility === "hidden") return "hidden";
+  if (product.status === "sold") return "sold";
+  if (product.expiration !== undefined && nowSeconds > product.expiration) {
+    return "outdated";
+  }
+  return "active";
+};
+
+export const countMyListingsByStatus = (
+  products: readonly Pick<
+    ProductData,
+    "visibility" | "status" | "expiration"
+  >[],
+  nowSeconds = Math.floor(Date.now() / 1000)
+): MyListingStatusCounts => {
+  const counts: MyListingStatusCounts = {
+    all: products.length,
+    active: 0,
+    sold: 0,
+    hidden: 0,
+    outdated: 0,
+  };
+
+  for (const product of products) {
+    counts[getMyListingStatus(product, nowSeconds)] += 1;
+  }
+
+  return counts;
+};
+
+export const productMatchesStatusFilter = (
+  product: Pick<ProductData, "visibility" | "status" | "expiration">,
+  statusFilter: MyListingStatusFilter = "all",
+  nowSeconds = Math.floor(Date.now() / 1000)
+): boolean => {
+  if (statusFilter === "all") return true;
+  return getMyListingStatus(product, nowSeconds) === statusFilter;
+};

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import type { ComponentProps } from "react";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
@@ -28,8 +28,28 @@ jest.mock("@heroui/react", () => ({
 jest.mock(
   "../../display-products",
   () =>
-    function MockDisplayProducts() {
-      return <div data-testid="display-products-mock" />;
+    function MockDisplayProducts({
+      selectedSearch,
+      statusFilter,
+      onClearFilters,
+    }: {
+      selectedSearch?: string;
+      statusFilter?: string;
+      onClearFilters?: () => void;
+    }) {
+      return (
+        <div
+          data-testid="display-products-mock"
+          data-search={selectedSearch}
+          data-status-filter={statusFilter}
+        >
+          {onClearFilters && (
+            <button type="button" onClick={onClearFilters}>
+              Trigger clear
+            </button>
+          )}
+        </div>
+      );
     }
 );
 jest.mock(
@@ -51,6 +71,7 @@ jest.mock("@braintree/sanitize-url", () => ({
 }));
 jest.mock("@heroicons/react/24/outline", () => ({
   Bars3Icon: () => <div data-testid="bars3-icon-mock">Open Menu</div>,
+  MagnifyingGlassIcon: () => <div data-testid="search-icon-mock" />,
 }));
 
 import MyListingsPage from "../my-listings";
@@ -351,6 +372,51 @@ describe("MyListingsPage", () => {
       expect(
         screen.queryByText("Listings", { selector: ".absolute button" })
       ).toBeNull();
+    });
+
+    test("debounces search input and wires status chips and clear callback to DisplayProducts", () => {
+      jest.useFakeTimers();
+      try {
+        expect(
+          screen.getByRole("button", { name: "All (0)" })
+        ).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "Active (0)" })
+        ).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "Sold (0)" })
+        ).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "Hidden (0)" })
+        ).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "Outdated (0)" })
+        ).toBeInTheDocument();
+
+        fireEvent.change(screen.getByLabelText("Search my listings"), {
+          target: { value: "miner" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Sold (0)" }));
+
+        const mockDisplay = screen.getByTestId("display-products-mock");
+        // Not passed before debounce delay
+        expect(mockDisplay).toHaveAttribute("data-search", "");
+        expect(mockDisplay).toHaveAttribute("data-status-filter", "sold");
+
+        act(() => {
+          jest.advanceTimersByTime(500);
+        });
+        expect(mockDisplay).toHaveAttribute("data-search", "miner");
+
+        fireEvent.click(screen.getByRole("button", { name: "Trigger clear" }));
+        act(() => {
+          jest.advanceTimersByTime(500);
+        });
+        expect(mockDisplay).toHaveAttribute("data-search", "");
+        expect(mockDisplay).toHaveAttribute("data-status-filter", "all");
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 });
