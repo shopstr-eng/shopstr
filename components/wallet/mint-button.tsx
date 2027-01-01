@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useState, useEffect, useRef } from "react";
 import { useForm, Controller } from "react-hook-form";
 import {
   BanknotesIcon,
@@ -25,13 +25,10 @@ import {
   getLocalStorageData,
   publishProofEvent,
 } from "@/utils/nostr/nostr-helper-functions";
-import {
-  Mint as CashuMint,
-  Wallet as CashuWallet,
-  Proof,
-} from "@cashu/cashu-ts";
+import type { Proof, Wallet as CashuWallet } from "@cashu/cashu-ts";
 import QRCode from "qrcode";
 import FailureModal from "@/components/utility-components/failure-modal";
+import SuccessModal from "@/components/utility-components/success-modal";
 import { TRANSACTION_TYPES } from "@/utils/types/types";
 import {
   NostrContext,
@@ -42,12 +39,17 @@ import {
   MintOperationError,
   withMintRetry,
 } from "@/utils/cashu/mint-retry-service";
+import { MintQuoteIssuedError } from "@/utils/cashu/claim-mint-quote";
+import { createCashuWallet } from "@/utils/cashu/wallet-seed";
+import { CashuWalletContext } from "@/utils/context/context";
 import { toCashuMintAmountSats } from "@/utils/cashu/payment-amount";
 import { getUniqueProofs } from "@/utils/nostr/fetch-service";
 import {
+  claimPendingMintQuote,
   markMintQuoteClaimed,
   markMintQuotePaid,
   recordPendingMintQuote,
+  requestMintRecovery,
   updatePendingMintQuote,
 } from "@/utils/cashu/pending-mint-operations";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
@@ -65,9 +67,17 @@ const MintButton = () => {
 
   const [showFailureModal, setShowFailureModal] = useState(false);
   const [failureText, setFailureText] = useState("");
+  const [showWalletLoadingModal, setShowWalletLoadingModal] = useState(false);
 
   const { signer } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
+  const walletContext = useContext(CashuWalletContext);
+  // The invoice can be paid long after the click, so read the key when it is
+  // needed and not when the button was pressed.
+  const walletContextRef = useRef(walletContext);
+  useEffect(() => {
+    walletContextRef.current = walletContext;
+  }, [walletContext]);
 
   const { mints } = getLocalStorageData();
 
@@ -92,11 +102,12 @@ const MintButton = () => {
 
   const handleMint = async (numSats: number) => {
     const invoiceAmount = toCashuMintAmountSats(numSats);
+    const mintUrl = mints[0]!;
     let wallet: CashuWallet;
     let pr: string;
     let hash: string;
     try {
-      wallet = new CashuWallet(new CashuMint(mints[0]!));
+      wallet = createCashuWallet(mintUrl);
       await wallet.loadMint();
 
       ({ request: pr, quote: hash } = await withMintRetry(
@@ -118,7 +129,7 @@ const MintButton = () => {
     // between "invoice paid" and "proofs minted" can be recovered on next boot.
     recordPendingMintQuote({
       quoteId: hash,
-      mintUrl: mints[0]!,
+      mintUrl,
       amount: invoiceAmount,
       invoice: pr,
     });
@@ -152,7 +163,7 @@ const MintButton = () => {
         console.error(e);
       }
     }
-    await invoiceHasBeenPaid(wallet, invoiceAmount, hash);
+    await invoiceHasBeenPaid(wallet, mintUrl, invoiceAmount, hash);
   };
 
   /**
@@ -162,6 +173,7 @@ const MintButton = () => {
    */
   async function invoiceHasBeenPaid(
     wallet: CashuWallet,
+    mintUrl: string,
     invoiceAmount: number,
     hash: string
   ) {
@@ -202,67 +214,75 @@ const MintButton = () => {
         continue;
       }
 
-      if (quoteState.state === "ISSUED") {
-        // Mint says these proofs were already minted (likely from a prior
-        // session where the local persist step lost the proofs). Mark the
-        // pending record terminal and surface the dropped-connection notice.
-        updatePendingMintQuote(hash, {
-          status: "failed_terminal",
-          lastErrorMessage: "Quote ISSUED before local claim recorded proofs",
-        });
-        setPaymentConfirmed(true);
+      // Money is on the mint. Mark the durable record before claiming.
+      markMintQuotePaid(hash);
+
+      const { isLoading, cashuPrivkey } = walletContextRef.current;
+      if (isLoading) {
+        // MintRecoveryBoot claims it with the wallet key once that is loaded.
+        // It may be loaded already if this page was left in the meantime.
+        requestMintRecovery();
+        setShowInvoiceCard(false);
+        setInvoice("");
         setQrCodeUrl(null);
-        setFailureText(
-          "Payment was received but your connection dropped! Please check your wallet balance."
-        );
-        setShowFailureModal(true);
-        setTimeout(() => {
-          handleToggleMintModal();
-        }, 1900);
+        setShowWalletLoadingModal(true);
         return;
       }
 
-      // Money is on the mint (PAID). Mark the durable record before claiming.
-      markMintQuotePaid(hash);
-
       try {
-        const proofs = await withMintRetry(
-          () => wallet.mintProofsBolt11(invoiceAmount, hash),
-          { maxAttempts: 5, perAttemptTimeoutMs: 15000, totalTimeoutMs: 60000 }
-        );
-        if (proofs && proofs.length > 0) {
-          const { tokens: currentTokens, history: currentHistory } =
-            getLocalStorageData();
-          const proofArray = getUniqueProofs([
-            ...(currentTokens as Proof[]),
-            ...proofs,
-          ]);
-          storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
-          storage.setJson(STORAGE_KEYS.HISTORY, [
-            {
-              type: TRANSACTION_TYPES.MINT,
-              amount: invoiceAmount,
-              date: Math.floor(Date.now() / 1000),
-            },
-            ...currentHistory,
-          ]);
-          await publishProofEvent(
-            nostr!,
-            signer!,
-            mints[0]!,
-            proofs,
-            "in",
-            invoiceAmount.toString()
-          );
-          markMintQuoteClaimed(hash);
-          setPaymentConfirmed(true);
-          setQrCodeUrl(null);
-          setTimeout(() => {
-            handleToggleMintModal();
-          }, 1900);
-          claimDone = true;
-          break;
-        }
+        const claimWallet = createCashuWallet(mintUrl, cashuPrivkey);
+        await claimWallet.loadMint();
+        await claimPendingMintQuote({
+          wallet: claimWallet,
+          quoteId: hash,
+          amount: invoiceAmount,
+          cashuPrivkey,
+          retry: {
+            maxAttempts: 5,
+            perAttemptTimeoutMs: 15000,
+            totalTimeoutMs: 60000,
+          },
+          persist: async (proofs) => {
+            const { tokens: currentTokens, history: currentHistory } =
+              getLocalStorageData();
+            const proofArray = getUniqueProofs([
+              ...(currentTokens as Proof[]),
+              ...proofs,
+            ]);
+            storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
+            storage.setJson(STORAGE_KEYS.HISTORY, [
+              {
+                type: TRANSACTION_TYPES.MINT,
+                amount: invoiceAmount,
+                date: Math.floor(Date.now() / 1000),
+              },
+              ...currentHistory,
+            ]);
+            markMintQuoteClaimed(hash);
+            try {
+              await publishProofEvent(
+                nostr!,
+                signer!,
+                mintUrl,
+                proofs,
+                "in",
+                invoiceAmount.toString()
+              );
+            } catch (publishError) {
+              console.warn(
+                "Proof event publish failed; tokens are safe in localStorage:",
+                publishError
+              );
+            }
+          },
+        });
+        setPaymentConfirmed(true);
+        setQrCodeUrl(null);
+        setTimeout(() => {
+          handleToggleMintModal();
+        }, 1900);
+        claimDone = true;
+        break;
       } catch (mintError) {
         const cause =
           mintError instanceof MintOperationError ? mintError.cause : mintError;
@@ -273,10 +293,7 @@ const MintButton = () => {
               ? mintError.message
               : String(mintError);
 
-        if (
-          message.toLowerCase().includes("issued") ||
-          message.toLowerCase().includes("already")
-        ) {
+        if (mintError instanceof MintQuoteIssuedError) {
           // Mint already issued these proofs and we have no record of receiving
           // them — funds are unrecoverable client-side.
           updatePendingMintQuote(hash, {
@@ -492,6 +509,11 @@ const MintButton = () => {
           setShowFailureModal(false);
           setFailureText("");
         }}
+      />
+      <SuccessModal
+        bodyText="Payment received! Your wallet is still loading, the sats will be added as soon as it's done."
+        isOpen={showWalletLoadingModal}
+        onClose={() => setShowWalletLoadingModal(false)}
       />
     </div>
   );

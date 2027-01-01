@@ -69,6 +69,7 @@ export const STORAGE_KEY_PREFIXES = {
   USER_PROFILE: "shopstr:user-profile:",
   PAYMENT_REQUEST_SENT_AT: "shopstr.escrow.paymentRequestSentAt.",
   MARKETPLACE_PAGE: "marketplace-page-",
+  CASHU_COUNTERS: "shopstr.cashuCounters.",
   MARKETPLACE_SORT: "marketplace-sort-",
 } as const;
 
