@@ -1,6 +1,7 @@
 import {
   createContext,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -110,6 +111,17 @@ export function SignerContextProvider({ children }: { children: ReactNode }) {
   const [isAuthStateResolved, setIsAuthStateResolved] = useState(false);
   const [showMigrationModal, setShowMigrationModal] = useState(false);
   const isLoggedIn = !!(signer && pubkey);
+  const { nostr } = useContext(NostrContext);
+
+  useEffect(() => {
+    // Without a provider the context default is an empty object.
+    if (!nostr?.setAuthIdentity || !signer || !pubkey) return;
+    nostr.setAuthIdentity({
+      pubkey,
+      sign: (template) => signer.sign(template),
+    });
+    return () => nostr.setAuthIdentity(undefined);
+  }, [nostr, signer, pubkey]);
   const lastSuccessfulSignerKeyRef = useRef<string>("");
   const legacyNIP46MigrationRequestedRef = useRef(false);
 

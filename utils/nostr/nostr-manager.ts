@@ -14,6 +14,11 @@ import {
 } from "@/utils/nostr/signers/nostr-signer";
 import { NostrNSecSigner } from "@/utils/nostr/signers/nostr-nsec-signer";
 import { NostrNIP07Signer } from "@/utils/nostr/signers/nostr-nip07-signer";
+import {
+  isAuthRequired,
+  RelayAuthIdentity,
+  RelayAuthSession,
+} from "@/utils/nostr/relay-auth";
 import { newPromiseWithTimeout } from "../timeout";
 export { hasRelayQuorum } from "./relay-config";
 
@@ -59,6 +64,7 @@ export class NostrManager {
   private readonly params: Required<NostrManagerParams>;
   private readonly relays: Array<NostrRelay> = [];
   private gcTimeout?: ReturnType<typeof setTimeout>;
+  private authSession?: RelayAuthSession;
 
   constructor(relays: Array<string> = [], params: NostrManagerParams = {}) {
     const {
@@ -95,6 +101,15 @@ export class NostrManager {
     return signer;
   }
 
+  /**
+   * Sets the account used for NIP-42 AUTH, or clears it on sign-out. Relays
+   * authenticated for the previous account are disconnected.
+   */
+  public setAuthIdentity(identity?: RelayAuthIdentity): void {
+    this.authSession?.close();
+    this.authSession = identity ? new RelayAuthSession(identity) : undefined;
+  }
+
   private async keepAlive(relays: NostrRelay[]) {
     await Promise.all(
       relays.map(async (relay) => {
@@ -127,6 +142,7 @@ export class NostrManager {
           relay.sleeping = true;
         }
       }
+      this.authSession?.prune(this.params.keepAliveTime);
     } catch (e) {
       console.error(e);
     }
@@ -242,7 +258,11 @@ export class NostrManager {
         const ended = new Set<string>();
         const succeededRelays = new Set<string>();
         const failedRelays = new Set<string>();
-        const subscriptions: NostrSub[] = [];
+        const awaitingAuth = new Set<string>();
+        const subscriptions: Pick<NostrSub, "close">[] = [];
+        // nostr-tools synthesizes EOSE when this timer fires. Keep it
+        // beyond our aggregate deadline, which reports an incomplete read.
+        const maxWait = (timeout ?? 60_000) + 1_000;
         let resolved = false;
         let failed = false;
 
@@ -267,45 +287,72 @@ export class NostrManager {
         // On timeout, preserve events already received from healthy relays.
         abortSignal.addEventListener("abort", () => finish(false));
 
+        const receive = (event: NostrEvent) => {
+          if (resolved || seen.has(event.id)) return;
+          seen.add(event.id);
+          fetchedEvents.push(event);
+          onEvent(event);
+        };
+
+        const endRelay = (url: string) => {
+          if (resolved) return;
+          if (!failedRelays.has(url)) {
+            succeededRelays.add(url);
+          }
+          ended.add(url);
+          if (ended.size === urls.length) {
+            finish(!failed);
+            if (!failed) onEose();
+          }
+        };
+
+        const failRelay = (url: string, reasons: string[]) => {
+          if (resolved || ended.has(url)) return;
+          failed = true;
+          failedRelays.add(url);
+          succeededRelays.delete(url);
+          ended.add(url);
+          onClose?.(reasons);
+          if (ended.size === urls.length) finish(false);
+        };
+
         await Promise.all(
           urls.map(async (url) => {
             const sub = await this.subscribe(
               filters,
               {
                 ...params,
-                // nostr-tools synthesizes EOSE when this timer fires. Keep it
-                // beyond our aggregate deadline, which reports an incomplete read.
-                maxWait: (timeout ?? 60_000) + 1_000,
-                onevent: (event) => {
-                  if (resolved || seen.has(event.id)) return;
-                  seen.add(event.id);
-                  fetchedEvents.push(event);
-                  onEvent(event);
-                },
+                maxWait,
+                onevent: receive,
                 oneose: () => {
                   // subscribeMap also synthesizes EOSE immediately BEFORE onclose
                   // on failure. One subscription per relay plus this microtask lets
                   // us observe that failure instead of certifying a complete read.
                   queueMicrotask(() => {
-                    if (resolved) return;
-                    if (!failedRelays.has(url)) {
-                      succeededRelays.add(url);
-                    }
-                    ended.add(url);
-                    if (ended.size === urls.length) {
-                      finish(!failed);
-                      if (!failed) onEose();
-                    }
+                    if (!awaitingAuth.has(url)) endRelay(url);
                   });
                 },
                 onclose: (reasons) => {
                   if (resolved || ended.has(url)) return;
-                  failed = true;
-                  failedRelays.add(url);
-                  succeededRelays.delete(url);
-                  ended.add(url);
-                  onClose?.(reasons);
-                  if (ended.size === urls.length) finish(false);
+                  const session = this.authSession;
+                  if (!isAuthRequired(reasons[0]) || !session?.canRead(filters))
+                    return failRelay(url, reasons);
+                  awaitingAuth.add(url);
+                  subscriptions.push(
+                    session.read(
+                      url,
+                      filters,
+                      {
+                        onevent: receive,
+                        oneose: () => endRelay(url),
+                        onclose: (reason) => failRelay(url, [reason]),
+                      },
+                      {
+                        connectionTimeout: this.params.connectionTimeout,
+                        eoseTimeout: maxWait,
+                      }
+                    )
+                  );
                 },
               },
               [url]
@@ -362,12 +409,21 @@ export class NostrManager {
     // Fire-and-forget: pool.publish() connects to each relay independently
     // with its own bounded connection timeout.
     this.keepAlive(relays).catch(console.error);
+    const urls = relays.map((r) => r.url);
     // Per-relay results are returned so callers that need verifiable
     // delivery can count how many relays accepted the event.
     return await Promise.allSettled(
-      this.pool.publish(
-        relays.map((r) => r.url),
-        event
+      this.pool.publish(urls, event).map((result, i) =>
+        result.catch((error) => {
+          const session = this.authSession;
+          if (!isAuthRequired(error) || !session?.canPublish(event))
+            throw error;
+          return session.publish(
+            urls[i]!,
+            event,
+            this.params.connectionTimeout
+          );
+        })
       )
     );
   }
@@ -422,6 +478,7 @@ export class NostrManager {
 
   public close() {
     clearTimeout(this.gcTimeout);
+    this.setAuthIdentity(undefined);
     for (const relay of this.relays) {
       for (const sub of [...relay.activeSubs]) {
         sub.close();
