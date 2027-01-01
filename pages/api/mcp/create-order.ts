@@ -52,6 +52,7 @@ import { hasValidShippingPostcode } from "@/utils/payments/shipping-postcode";
 import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
+import { assertMcpEncryptionConfigured } from "@/utils/mcp/secret-encryption";
 
 // MCP create-order is on the payment critical path; the per-IP cap is
 // generous so a buyer cannot accidentally lock themselves out across
@@ -764,6 +765,7 @@ async function handleLightningPayment(
   }
 
   try {
+    assertMcpEncryptionConfigured();
     const productAddress = await prepareSellerPayment(
       res,
       orderId,

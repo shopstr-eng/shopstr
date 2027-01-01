@@ -1,4 +1,5 @@
 import { getDbPool } from "@/utils/db/db-service";
+import type { SerializedOutputData } from "@cashu/cashu-ts";
 import {
   createMcpOrder,
   getMcpOrder,
@@ -13,6 +14,9 @@ import {
   completeMcpIdempotencyKey,
   releaseMcpIdempotencyKey,
   setMcpIdempotencyOrderId,
+  setMcpLightningToken,
+  saveMcpLightningMintOutputs,
+  getMcpLightningPayment,
   type McpOrder,
 } from "@/mcp/tools/purchase-tools";
 
@@ -60,6 +64,53 @@ function mockDbPool(
 
 beforeEach(() => {
   jest.clearAllMocks();
+});
+
+describe("MCP Lightning recovery persistence", () => {
+  it("rejects a token write when the payment row is missing", async () => {
+    mockDbPool(() => ({ rows: [] }));
+
+    await expect(
+      setMcpLightningToken("order-1", "cashuBtoken")
+    ).rejects.toThrow("disappeared");
+  });
+
+  it("does not mint against a missing claim row", async () => {
+    process.env.MCP_ENCRYPTION_KEY = "test-only-mcp-encryption-key";
+    mockDbPool(() => ({ rows: [] }));
+
+    await expect(
+      saveMcpLightningMintOutputs("order-1", "keyset-1", [])
+    ).rejects.toThrow("claim disappeared");
+  });
+
+  it("encrypts prepared outputs and reads them back for recovery", async () => {
+    process.env.MCP_ENCRYPTION_KEY = "test-only-mcp-encryption-key";
+    const outputs = [{ secret: "proof-secret" }] as SerializedOutputData[];
+    let encryptedOutputs = "";
+    mockDbPool((sql, params) => {
+      if (sql.includes("SET mint_outputs")) {
+        encryptedOutputs = String(params?.[1]);
+        return { rows: [{ order_id: "order-1" }] };
+      }
+      return {
+        rows: [
+          {
+            order_id: "order-1",
+            mint_outputs: encryptedOutputs,
+            claim_age_seconds: 3,
+          },
+        ],
+      };
+    });
+
+    await saveMcpLightningMintOutputs("order-1", "keyset-1", outputs);
+    expect(encryptedOutputs).not.toContain("proof-secret");
+    expect((await getMcpLightningPayment("order-1"))?.mint_outputs).toEqual({
+      keysetId: "keyset-1",
+      outputs,
+    });
+  });
 });
 
 describe("MCP order idempotency persistence", () => {

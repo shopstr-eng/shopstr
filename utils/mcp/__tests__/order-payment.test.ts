@@ -4,7 +4,14 @@
 
 const loadMintMock = jest.fn();
 const decodeTokenMock = jest.fn();
-const mintProofsMock = jest.fn();
+const prepareMintMock = jest.fn();
+const completeMintMock = jest.fn();
+const restoreMock = jest.fn();
+const getKeysetMock = jest.fn();
+const ensureKeysetKeysMock = jest.fn();
+const walletKeysetIdMock = jest.fn();
+const serializeOutputMock = jest.fn();
+const deserializeOutputMock = jest.fn();
 const getEncodedTokenMock = jest.fn();
 const safeSwapMock = jest.fn();
 const sendServerGiftWrappedDmMock = jest.fn();
@@ -15,8 +22,19 @@ jest.mock("@cashu/cashu-ts", () => ({
   Wallet: jest.fn().mockImplementation(() => ({
     loadMint: (...args: unknown[]) => loadMintMock(...args),
     decodeToken: (...args: unknown[]) => decodeTokenMock(...args),
-    mintProofsBolt11: (...args: unknown[]) => mintProofsMock(...args),
+    prepareMint: (...args: unknown[]) => prepareMintMock(...args),
+    completeMint: (...args: unknown[]) => completeMintMock(...args),
+    getKeyset: (...args: unknown[]) => getKeysetMock(...args),
+    keysetId: walletKeysetIdMock(),
+    keyChain: {
+      ensureKeysetKeys: (...args: unknown[]) => ensureKeysetKeysMock(...args),
+    },
+    mint: { restore: (...args: unknown[]) => restoreMock(...args) },
   })),
+  OutputData: {
+    serialize: (...args: unknown[]) => serializeOutputMock(...args),
+    deserialize: (...args: unknown[]) => deserializeOutputMock(...args),
+  },
   getEncodedToken: (...args: unknown[]) => getEncodedTokenMock(...args),
 }));
 
@@ -36,6 +54,7 @@ jest.mock("@/utils/nostr/server-gift-wrap", () => ({
 import {
   OrderPaymentError,
   mintPaidQuote,
+  restoreMintedQuote,
   sendOrderPaymentDm,
   swapCashuPayment,
 } from "../order-payment";
@@ -223,15 +242,36 @@ describe("mintPaidQuote", () => {
     jest.clearAllMocks();
     loadMintMock.mockResolvedValue(undefined);
     getEncodedTokenMock.mockReturnValue("cashuBminted");
+    prepareMintMock.mockResolvedValue({
+      keysetId: "keyset-1",
+      outputData: [{ secret: "prepared" }],
+    });
+    serializeOutputMock.mockReturnValue({ secret: "serialized" });
+    walletKeysetIdMock.mockReturnValue("keyset-1");
   });
 
   it("mints the quote once and returns the proofs as a token", async () => {
-    mintProofsMock.mockResolvedValue([proof(1000, "m")]);
+    completeMintMock.mockResolvedValue([proof(1000, "m")]);
+    const saveOutputs = jest.fn().mockResolvedValue(undefined);
 
-    const token = await mintPaidQuote(MINT, "quote-1", 1000);
+    const token = await mintPaidQuote(MINT, "quote-1", 1000, saveOutputs);
 
-    expect(mintProofsMock).toHaveBeenCalledTimes(1);
-    expect(mintProofsMock).toHaveBeenCalledWith(1000, "quote-1");
+    expect(prepareMintMock).toHaveBeenCalledWith(
+      "bolt11",
+      1000,
+      {
+        quote: "quote-1",
+      },
+      undefined,
+      undefined
+    );
+    expect(saveOutputs).toHaveBeenCalledWith("keyset-1", [
+      { secret: "serialized" },
+    ]);
+    expect(completeMintMock).toHaveBeenCalledTimes(1);
+    expect(saveOutputs.mock.invocationCallOrder[0]).toBeLessThan(
+      completeMintMock.mock.invocationCallOrder[0]!
+    );
     expect(getEncodedTokenMock).toHaveBeenCalledWith({
       mint: MINT,
       proofs: [proof(1000, "m")],
@@ -241,11 +281,138 @@ describe("mintPaidQuote", () => {
   });
 
   it("does not retry when the mint fails", async () => {
-    mintProofsMock.mockRejectedValue(new Error("mint down"));
+    completeMintMock.mockRejectedValue(new Error("mint down"));
 
-    await expect(mintPaidQuote(MINT, "quote-1", 1000)).rejects.toThrow(
-      "mint down"
+    await expect(
+      mintPaidQuote(MINT, "quote-1", 1000, jest.fn())
+    ).rejects.toThrow("mint down");
+    expect(completeMintMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not contact the mint if prepared outputs cannot be stored", async () => {
+    const saveOutputs = jest.fn().mockRejectedValue(new Error("db down"));
+
+    await expect(
+      mintPaidQuote(MINT, "quote-1", 1000, saveOutputs)
+    ).rejects.toThrow("db down");
+    expect(completeMintMock).not.toHaveBeenCalled();
+  });
+
+  it("reuses saved outputs when a lost reply leaves the quote paid", async () => {
+    const preparedOutput = { secret: "prepared" };
+    deserializeOutputMock.mockReturnValue(preparedOutput);
+    completeMintMock.mockResolvedValue([proof(1000, "m")]);
+
+    await mintPaidQuote(MINT, "quote-1", 1000, jest.fn(), {
+      keysetId: "keyset-1",
+      outputs: [{ secret: "saved" } as never],
+    });
+
+    expect(prepareMintMock).toHaveBeenCalledWith(
+      "bolt11",
+      1000,
+      { quote: "quote-1" },
+      undefined,
+      { type: "custom", data: [preparedOutput] }
     );
-    expect(mintProofsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("prepares fresh outputs when the mint rotates after a failed attempt", async () => {
+    walletKeysetIdMock
+      .mockReturnValueOnce("keyset-1")
+      .mockReturnValueOnce("keyset-2");
+    prepareMintMock
+      .mockResolvedValueOnce({
+        keysetId: "keyset-1",
+        outputData: [{ secret: "prepared" }],
+      })
+      .mockResolvedValueOnce({
+        keysetId: "keyset-2",
+        outputData: [{ secret: "new" }],
+      });
+    completeMintMock
+      .mockRejectedValueOnce(new Error("mint did not issue"))
+      .mockResolvedValueOnce([proof(1000, "m")]);
+    const saveOutputs = jest.fn().mockResolvedValue(undefined);
+
+    await expect(
+      mintPaidQuote(MINT, "quote-1", 1000, saveOutputs)
+    ).rejects.toThrow("mint did not issue");
+    await mintPaidQuote(MINT, "quote-1", 1000, saveOutputs, {
+      keysetId: "keyset-1",
+      outputs: [{ secret: "serialized" } as never],
+    });
+
+    expect(deserializeOutputMock).not.toHaveBeenCalled();
+    expect(prepareMintMock).toHaveBeenNthCalledWith(
+      2,
+      "bolt11",
+      1000,
+      { quote: "quote-1" },
+      undefined,
+      undefined
+    );
+    expect(saveOutputs).toHaveBeenLastCalledWith("keyset-2", [
+      { secret: "serialized" },
+    ]);
+  });
+});
+
+describe("restoreMintedQuote", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    loadMintMock.mockResolvedValue(undefined);
+    deserializeOutputMock.mockReturnValue({
+      blindedMessage: { id: "keyset-1", B_: "blind-1", amount: 1000 },
+      toProof: jest.fn().mockReturnValue(proof(1000, "restored")),
+    });
+    restoreMock.mockResolvedValue({
+      outputs: [{ id: "keyset-1", B_: "blind-1", amount: 1000 }],
+      signatures: [{ id: "keyset-1", amount: 1000 }],
+    });
+    getEncodedTokenMock.mockReturnValue("cashuBrestored");
+    ensureKeysetKeysMock.mockResolvedValue(undefined);
+  });
+
+  it("restores the saved outputs into a payment token", async () => {
+    const token = await restoreMintedQuote(
+      MINT,
+      "keyset-1",
+      [{ secret: "saved" } as never],
+      1000
+    );
+
+    expect(restoreMock).toHaveBeenCalledWith({
+      outputs: [{ id: "keyset-1", B_: "blind-1", amount: 1000 }],
+    });
+    expect(ensureKeysetKeysMock).toHaveBeenCalledWith("keyset-1");
+    expect(ensureKeysetKeysMock.mock.invocationCallOrder[0]).toBeLessThan(
+      restoreMock.mock.invocationCallOrder[0]!
+    );
+    expect(token).toBe("cashuBrestored");
+  });
+
+  it("rejects an incomplete restoration", async () => {
+    restoreMock.mockResolvedValue({ outputs: [], signatures: [] });
+
+    await expect(
+      restoreMintedQuote(MINT, "keyset-1", [{ secret: "saved" } as never], 1000)
+    ).rejects.toThrow("did not restore all");
+  });
+
+  it("loads an inactive keyset before recovering after rotation", async () => {
+    let oldKeysLoaded = false;
+    ensureKeysetKeysMock.mockImplementation(async () => {
+      oldKeysLoaded = true;
+    });
+    getKeysetMock.mockImplementation(() => {
+      if (!oldKeysLoaded) throw new Error("Keyset has no keys loaded");
+      return { id: "keyset-1" };
+    });
+
+    await expect(
+      restoreMintedQuote(MINT, "keyset-1", [{ secret: "saved" } as never], 1000)
+    ).resolves.toBe("cashuBrestored");
+    expect(ensureKeysetKeysMock).toHaveBeenCalledWith("keyset-1");
   });
 });

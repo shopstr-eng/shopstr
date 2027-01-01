@@ -10,10 +10,15 @@ import {
   getMcpLightningPayment,
   getMcpOrder,
   releaseMcpLightningClaim,
+  saveMcpLightningMintOutputs,
   setMcpLightningToken,
   updateMcpOrderPayment,
 } from "@/mcp/tools/purchase-tools";
-import { mintPaidQuote, sendOrderPaymentDm } from "@/utils/mcp/order-payment";
+import {
+  mintPaidQuote,
+  restoreMintedQuote,
+  sendOrderPaymentDm,
+} from "@/utils/mcp/order-payment";
 import { recordRequest } from "@/utils/mcp/metrics";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { withMintRetry } from "@/utils/cashu/mint-retry-service";
@@ -125,9 +130,6 @@ export default async function handler(
       currency: "sats",
       quoteId: payment.quote_id,
     };
-    const markFailed = () =>
-      updateMcpOrderPayment(orderId, `failed_${orderId}`, "failed");
-
     // A token saved by an earlier request means the invoice is already minted
     // and only the delivery to the seller is left.
     let token = payment.seller_token;
@@ -142,16 +144,6 @@ export default async function handler(
       );
 
       if (quoteStatus.state === MintQuoteState.ISSUED) {
-        // Nobody claimed the mint here, so someone else minted the invoice.
-        // The money did not reach the seller, and the order cannot complete.
-        if (payment.claim_age_seconds === null) {
-          await markFailed();
-          return res.status(409).json({
-            error:
-              "This invoice was already minted by someone else, so the order cannot be completed.",
-            orderId,
-          });
-        }
         // A negative age indicates DB clock skew backwards during a fresh
         // claim, so treat it as active until the timeout window elapses.
         const hasActiveClaim =
@@ -167,15 +159,34 @@ export default async function handler(
             payment: paymentInfo,
           });
         }
-        await markFailed();
-        return res.status(500).json({
-          error:
-            "The payment was received but minting did not finish. Contact support with this order ID.",
-          orderId,
-        });
+        if (!payment.mint_outputs) {
+          // Old rows may predate prepared-output storage, or another party
+          // redeemed the quote. Keep the paid order available to reconcile.
+          return res.status(409).json({
+            error:
+              "The invoice was issued without saved recovery outputs. Contact support with this order ID.",
+            orderId,
+          });
+        }
+        try {
+          token = await restoreMintedQuote(
+            payment.mint_url,
+            payment.mint_outputs.keysetId,
+            payment.mint_outputs.outputs,
+            payment.amount_sats
+          );
+          await setMcpLightningToken(orderId, token);
+        } catch (error) {
+          console.error("Failed to recover issued MCP Lightning quote:", error);
+          return res.status(503).json({
+            error:
+              "Payment was received but could not be recovered automatically. Contact support with this order ID.",
+            orderId,
+          });
+        }
       }
 
-      if (quoteStatus.state !== MintQuoteState.PAID) {
+      if (!token && quoteStatus.state !== MintQuoteState.PAID) {
         return res.status(200).json({
           success: true,
           status: "unpaid",
@@ -185,7 +196,7 @@ export default async function handler(
         });
       }
 
-      if (!(await claimMcpLightningMint(orderId))) {
+      if (!token && !(await claimMcpLightningMint(orderId))) {
         return res.status(200).json({
           success: true,
           status: "processing",
@@ -195,31 +206,42 @@ export default async function handler(
         });
       }
 
-      try {
-        token = await mintPaidQuote(
-          payment.mint_url,
-          payment.quote_id,
-          payment.amount_sats
-        );
-      } catch (mintError) {
-        // If the invoice is still PAID the mint did nothing, so the next
-        // request may try again. Otherwise the mint may have gone through and
-        // the claim stays, which stops a second attempt.
-        const stillPaid = await wallet
-          .checkMintQuoteBolt11(payment.quote_id)
-          .then((quote) => quote.state === MintQuoteState.PAID)
-          .catch(() => false);
-        if (stillPaid) {
-          await releaseMcpLightningClaim(orderId);
+      if (!token) {
+        // Another request may have saved outputs and released its claim
+        // since our initial read. Reuse the state protected by our new claim.
+        const claimedPayment = await getMcpLightningPayment(orderId);
+        if (!claimedPayment) {
+          throw new Error("Lightning payment disappeared after claiming mint");
         }
-        throw mintError;
+        try {
+          token = await mintPaidQuote(
+            payment.mint_url,
+            payment.quote_id,
+            payment.amount_sats,
+            (keysetId, outputs) =>
+              saveMcpLightningMintOutputs(orderId, keysetId, outputs),
+            claimedPayment.mint_outputs
+          );
+        } catch (mintError) {
+          // If the invoice is still PAID the mint did nothing, so the next
+          // request may try again. Otherwise the mint may have gone through and
+          // the claim stays, which stops a second attempt.
+          const stillPaid = await wallet
+            .checkMintQuoteBolt11(payment.quote_id)
+            .then((quote) => quote.state === MintQuoteState.PAID)
+            .catch(() => false);
+          if (stillPaid) {
+            await releaseMcpLightningClaim(orderId);
+          }
+          throw mintError;
+        }
       }
 
-      // Saved before sending, so a failure below can be retried without
-      // minting again.
-      await setMcpLightningToken(orderId, token).catch((error) =>
-        console.error("Failed to save minted payment token:", error)
-      );
+      // Do not deliver until the token is durable for a possible DM retry.
+      // Prepared outputs remain available if this write fails.
+      if (quoteStatus.state === MintQuoteState.PAID) {
+        await setMcpLightningToken(orderId, token);
+      }
     }
 
     try {

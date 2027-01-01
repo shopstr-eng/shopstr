@@ -431,6 +431,11 @@ export interface McpLightningPayment {
   selected_specs: Record<string, any> | null;
   /** The minted payment, kept until the seller has it. */
   seller_token: string | null;
+  /** Prepared Cashu outputs persisted before the one-time mint request. */
+  mint_outputs: {
+    keysetId: string;
+    outputs: import("@cashu/cashu-ts").SerializedOutputData[];
+  } | null;
   /** Seconds since the mint was claimed, or null if no one claimed it. */
   claim_age_seconds: number | null;
 }
@@ -480,6 +485,10 @@ export async function getMcpLightningPayment(
     if (!row) return null;
     return {
       ...row,
+      mint_outputs:
+        row.mint_outputs && !row.seller_token
+          ? JSON.parse(decryptMcpSecret(row.mint_outputs))
+          : null,
       claim_age_seconds:
         row.claim_age_seconds === null ? null : Number(row.claim_age_seconds),
     };
@@ -530,12 +539,43 @@ export async function setMcpLightningToken(
   let client;
   try {
     client = await pool.connect();
-    await client.query(
-      `UPDATE mcp_lightning_payments SET seller_token = $1 WHERE order_id = $2`,
+    const result = await client.query(
+      `UPDATE mcp_lightning_payments
+       SET seller_token = $1,
+           mint_outputs = CASE WHEN $1::text IS NULL THEN NULL ELSE mint_outputs END
+       WHERE order_id = $2 RETURNING order_id`,
       [token, orderId]
     );
+    if (result.rows.length !== 1) {
+      throw new Error("MCP Lightning payment disappeared before token storage");
+    }
   } finally {
     if (client) client.release();
+  }
+}
+
+export async function saveMcpLightningMintOutputs(
+  orderId: string,
+  keysetId: string,
+  outputs: import("@cashu/cashu-ts").SerializedOutputData[]
+): Promise<void> {
+  const pool = getDbPool();
+  const client = await pool.connect();
+  try {
+    const result = await client.query(
+      `UPDATE mcp_lightning_payments
+       SET mint_outputs = $2
+       WHERE order_id = $1 AND claimed_at IS NOT NULL AND seller_token IS NULL
+       RETURNING order_id`,
+      [orderId, encryptMcpSecret(JSON.stringify({ keysetId, outputs }))]
+    );
+    if (result.rows.length !== 1) {
+      throw new Error(
+        "MCP Lightning mint claim disappeared before output storage"
+      );
+    }
+  } finally {
+    client.release();
   }
 }
 
