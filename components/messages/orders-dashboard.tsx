@@ -59,6 +59,7 @@ import {
   isCheckoutOrderSubject,
   parseOrderItemQuantity,
   readAddressChange,
+  readCustomerInfo,
   readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
@@ -152,6 +153,7 @@ interface OrderData {
   statusTrusted: boolean;
   messageEvent?: NostrMessageEvent;
   address?: string;
+  customerInfo?: string;
   pickupLocation?: string;
   selectedSize?: string;
   selectedVolume?: string;
@@ -698,6 +700,7 @@ const OrdersDashboard = ({
               hasVerifiedParticipants: participants !== undefined,
               messageEvent,
               address,
+              customerInfo: readCustomerInfo(messageEvent),
               pickupLocation,
               selectedSize,
               selectedVolume,
@@ -799,6 +802,7 @@ const OrdersDashboard = ({
             status: finalStatus,
             statusTrusted: finalStatusTrusted,
             address: order.address || existing.address,
+            customerInfo: order.customerInfo || existing.customerInfo,
             pickupLocation: order.pickupLocation || existing.pickupLocation,
             selectedSize: order.selectedSize || existing.selectedSize,
             selectedVolume: order.selectedVolume || existing.selectedVolume,
@@ -2116,6 +2120,11 @@ const OrdersDashboard = ({
                             >
                               {order.address || "N/A"}
                             </div>
+                            {order.customerInfo && (
+                              <p className="text-xs wrap-break-word whitespace-pre-wrap">
+                                Customer info: {order.customerInfo}
+                              </p>
+                            )}
                             {order.address &&
                               !order.isSale &&
                               ["pending", "confirmed"].includes(order.status) &&

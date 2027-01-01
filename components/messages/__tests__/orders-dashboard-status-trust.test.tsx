@@ -1134,6 +1134,21 @@ describe("OrdersDashboard seller payouts", () => {
     }
   );
 
+  it("shows the seller the information the listing asked the buyer for", async () => {
+    const info = {
+      ...orderMessage(ALICE),
+      content: "Additional customer information: alice@example.com",
+    };
+    renderDashboard(
+      BOB,
+      [await checkoutPayment("ecash"), info, orderMessage(ALICE)],
+      sellerView
+    );
+    expect(
+      await screen.findByText("Customer info: alice@example.com")
+    ).toBeInTheDocument();
+  });
+
   it("does not report an ephemeral payment with a different buyer tag", async () => {
     renderDashboard(BOB, [await checkoutPayment("ecash", MALLORY)], sellerView);
     await userEvent.click(
