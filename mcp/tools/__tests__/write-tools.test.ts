@@ -109,6 +109,11 @@ jest.mock("dns/promises", () => ({
   lookup: (...args: unknown[]) => mockDnsPromisesLookup(...args),
 }));
 
+const invokeDiscountCodesMock = jest.fn();
+jest.mock("@/utils/mcp/internal-api", () => ({
+  invokeDiscountCodes: (...args: unknown[]) => invokeDiscountCodesMock(...args),
+}));
+
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
   isError?: boolean;
@@ -314,6 +319,7 @@ beforeEach(() => {
     { family: 4, address: "93.184.216.34" },
   ]);
   global.fetch = jest.fn() as any;
+  invokeDiscountCodesMock.mockReset();
 });
 
 describe("registerWriteTools — (core listing & shop lifecycle)", () => {
@@ -4126,7 +4132,7 @@ describe("registerWriteTools — (discount codes)", () => {
       status: overrides.status ?? 200,
       json: jest.fn().mockResolvedValue(body),
     };
-    jest.mocked(global.fetch as jest.Mock).mockResolvedValue(response as any);
+    invokeDiscountCodesMock.mockResolvedValue(response as any);
     return response;
   }
 
@@ -4172,22 +4178,22 @@ describe("registerWriteTools — (discount codes)", () => {
         expiration: 2_000_000_000,
       });
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        "http://localhost:5000/api/db/discount-codes",
+      expect(invokeDiscountCodesMock).toHaveBeenCalledWith(
         expect.objectContaining({
           method: "POST",
+          path: "/api/db/discount-codes",
           headers: expect.objectContaining({
             "Content-Type": "application/json",
           }),
-          body: JSON.stringify({
+          body: {
             code: "SUMMER20",
             pubkey: TEST_PUBKEY,
             discountPercentage: 20,
             expiration: 2_000_000_000,
-          }),
+          },
         })
       );
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(signedEvent.tags).toEqual(
         expect.arrayContaining([
@@ -4213,7 +4219,7 @@ describe("registerWriteTools — (discount codes)", () => {
 
       await tool({ code: "SUMMER20", discountPercentage: 20 });
 
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(
         signedEvent.tags.some((t: string[]) => t[0] === "expiration")
@@ -4236,9 +4242,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("returns errorResponse when fetch throws", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce(new Error("network down"));
+      invokeDiscountCodesMock.mockRejectedValueOnce(new Error("network down"));
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20", discountPercentage: 20 });
@@ -4248,9 +4252,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce("raw failure");
+      invokeDiscountCodesMock.mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20", discountPercentage: 20 });
@@ -4282,14 +4284,14 @@ describe("registerWriteTools — (discount codes)", () => {
 
       const result = await tool({ code: "SUMMER20" });
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        "http://localhost:5000/api/db/discount-codes",
+      expect(invokeDiscountCodesMock).toHaveBeenCalledWith(
         expect.objectContaining({
           method: "DELETE",
-          body: JSON.stringify({ code: "SUMMER20", pubkey: TEST_PUBKEY }),
+          path: "/api/db/discount-codes",
+          body: { code: "SUMMER20", pubkey: TEST_PUBKEY },
         })
       );
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(signedEvent.tags).toEqual(
         expect.arrayContaining([
@@ -4317,9 +4319,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("returns errorResponse when fetch throws", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce(new Error("network down"));
+      invokeDiscountCodesMock.mockRejectedValueOnce(new Error("network down"));
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20" });
@@ -4329,9 +4329,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce("raw failure");
+      invokeDiscountCodesMock.mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20" });
@@ -4363,15 +4361,16 @@ describe("registerWriteTools — (discount codes)", () => {
 
       await tool({});
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        `http://localhost:5000/api/db/discount-codes?pubkey=${TEST_PUBKEY}`,
+      expect(invokeDiscountCodesMock).toHaveBeenCalledWith(
         expect.objectContaining({
+          method: "GET",
+          path: `/api/db/discount-codes?pubkey=${TEST_PUBKEY}`,
           headers: expect.objectContaining({
             "x-signed-event": expect.any(String),
           }),
         })
       );
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(signedEvent.tags).toEqual(
         expect.arrayContaining([
@@ -4407,9 +4406,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("returns errorResponse when fetch throws", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce(new Error("network down"));
+      invokeDiscountCodesMock.mockRejectedValueOnce(new Error("network down"));
       const tool = getCallback();
 
       const result = await tool({});
@@ -4419,9 +4416,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce("raw failure");
+      invokeDiscountCodesMock.mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
       const result = await tool({});

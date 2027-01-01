@@ -96,6 +96,8 @@ describe("isLocalOrReplitHost", () => {
     "abc.replit.app",
     "abc.id.repl.co",
     "replit.com",
+    "shopstr.vercel.app",
+    "shopstr-git-preview.vercel.app",
   ])("treats %s as a dev host", (host) => {
     expect(isLocalOrReplitHost(host)).toBe(true);
   });

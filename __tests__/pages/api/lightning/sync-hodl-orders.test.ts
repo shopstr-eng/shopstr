@@ -1,6 +1,15 @@
 jest.mock("@/utils/lightning/hodl-seller-payout", () => ({
   reconcileHodlPayouts: jest.fn().mockResolvedValue(undefined),
 }));
+jest.mock("@/utils/lightning/hodl-recovery", () => ({
+  reconcileHodlDecisions: jest.fn().mockResolvedValue(undefined),
+}));
+const tryAcquireCronLockMock = jest.fn();
+const releaseCronLockMock = jest.fn();
+jest.mock("@/utils/cron-lock", () => ({
+  tryAcquireCronLock: (...args: unknown[]) => tryAcquireCronLockMock(...args),
+  releaseCronLock: (...args: unknown[]) => releaseCronLockMock(...args),
+}));
 const applyRateLimitMock = jest.fn();
 const syncAllPendingHodlOrdersMock = jest.fn();
 const getHodlInvoiceProviderMock = jest.fn();
@@ -62,6 +71,8 @@ describe("/api/lightning/sync-hodl-orders", () => {
     applyRateLimitMock.mockReturnValue(true);
     getHodlInvoiceProviderMock.mockReturnValue({});
     syncAllPendingHodlOrdersMock.mockResolvedValue([]);
+    tryAcquireCronLockMock.mockResolvedValue(true);
+    releaseCronLockMock.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -73,11 +84,32 @@ describe("/api/lightning/sync-hodl-orders", () => {
     }
   });
 
-  it("rejects non-POST methods", async () => {
+  it("rejects methods other than GET and POST", async () => {
+    const res = createResponse();
+    await handler(createRequest(undefined, "PUT"), res as any);
+
+    expect(res.statusCode).toBe(405);
+    expect(syncAllPendingHodlOrdersMock).not.toHaveBeenCalled();
+  });
+
+  it("runs the sweep for an authorized Vercel Cron GET", async () => {
     const res = createResponse();
     await handler(createRequest(undefined, "GET"), res as any);
 
-    expect(res.statusCode).toBe(405);
+    expect(res.statusCode).toBe(200);
+    expect(syncAllPendingHodlOrdersMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips the sweep when another invocation already holds the lock", async () => {
+    tryAcquireCronLockMock.mockResolvedValue(false);
+    const res = createResponse();
+    await handler(createRequest(), res as any);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonBody).toEqual({
+      skipped: true,
+      reason: "already_running",
+    });
     expect(syncAllPendingHodlOrdersMock).not.toHaveBeenCalled();
   });
 

@@ -27,6 +27,9 @@
     "test:integration": "RUN_TESTCONTAINERS=1 jest --runInBand --runTestsByPath utils/db/__tests__/db-service.test.ts mcp/tools/__tests__/purchase-tools.postgres.test.ts",
     "test:watch": "jest --watch",
     "test:dependency-compat": "node --test scripts/dependency-compat.test.cjs",
+    "db:migrate-from-replit": "node scripts/migrate-replit-db-to-neon.mjs",
+    "domains:register-existing": "node scripts/register-existing-custom-domains.mjs",
+    "db:schema-setup": "node scripts/run-schema-setup.mjs",
     "prepare": "husky",
     "pre-commit": "node scripts/run-staged-checks.mjs",
     "audit:deps": "npm audit --audit-level=high && npm audit --prefix packages/shopstr-mcp --audit-level=high"

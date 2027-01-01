@@ -27,6 +27,9 @@ import {
   buildSignedHttpRequestProofTemplate,
   buildStorefrontSlugCreateProof,
   buildStorefrontSlugDeleteProof,
+  buildCustomDomainCreateProof,
+  buildCustomDomainDeleteProof,
+  buildCustomDomainVerifyProof,
   SIGNED_EVENT_HEADER,
 } from "@/utils/nostr/request-auth";
 import { FileUploaderButton } from "@/components/utility-components/file-uploader";
@@ -185,6 +188,15 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
     }
   }, []);
   const [customDomain, setCustomDomain] = useState("");
+  const [customDomainDraft, setCustomDomainDraft] = useState("");
+  const [customDomainProvider, setCustomDomainProvider] = useState<
+    "vercel" | "replit"
+  >("replit");
+  const [customDomainStatus, setCustomDomainStatus] = useState("");
+  const [customDomainRecords, setCustomDomainRecords] = useState<
+    Array<{ type: string; name: string; value: string }>
+  >([]);
+  const [customDomainMessage, setCustomDomainMessage] = useState("");
   const [isSavingStorefront, setIsSavingStorefront] = useState(false);
   const [activeTab, setActiveTab] = useState<string>("basic");
 
@@ -311,7 +323,20 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
     )
       .then((r) => r.json())
       .then((data) => {
-        if (!cancelled && data?.domain) setCustomDomain(data.domain);
+        if (cancelled || !data) return;
+        if (data.provider === "vercel" || data.provider === "replit") {
+          setCustomDomainProvider(data.provider);
+        }
+        if (data.domain) {
+          setCustomDomain(data.domain);
+          setCustomDomainDraft(data.domain);
+          setCustomDomainStatus(
+            data.status || (data.verified ? "verified" : "pending")
+          );
+          setCustomDomainRecords(
+            Array.isArray(data.dnsRecords) ? data.dnsRecords : []
+          );
+        }
       })
       .catch((error) => {
         console.error("Failed to fetch storefront custom domain:", error);
@@ -1478,34 +1503,200 @@ const ShopProfileForm = ({ isOnboarding = false }: ShopProfileFormProps) => {
               <p className="text-light-text dark:text-dark-text pb-1 text-lg font-semibold">
                 Custom Domain
               </p>
-              <p className="pb-3 text-sm text-gray-500 dark:text-gray-400">
-                Want to use your own domain (e.g.,{" "}
-                <code className="bg-light-fg dark:bg-dark-fg rounded px-1 text-xs">
-                  shop.yourdomain.com
-                </code>
-                ) for your storefront? We can help set that up for you.
-              </p>
-              {customDomain && (
-                <div className="mb-3 flex items-center gap-2 rounded-lg border border-green-300 bg-green-50 px-3 py-2 dark:border-green-700 dark:bg-green-950/30">
-                  <span className="text-xs font-medium text-green-700 dark:text-green-400">
-                    Active custom domain:
-                  </span>
-                  <code className="text-xs font-bold text-green-800 dark:text-green-300">
-                    {customDomain}
-                  </code>
-                </div>
+              {customDomainProvider === "vercel" ? (
+                <>
+                  <p className="pb-3 text-sm text-gray-500 dark:text-gray-400">
+                    Connect a domain you own, including an apex domain or www.
+                    Shopstr adds it to the host and shows the DNS records to
+                    publish. SSL is issued automatically after verification.
+                  </p>
+                  {customDomain && (
+                    <div className="mb-3 rounded-lg border border-green-300 bg-green-50 px-3 py-2 dark:border-green-700 dark:bg-green-950/30">
+                      <p className="text-xs font-medium text-green-700 dark:text-green-400">
+                        {customDomain} · {customDomainStatus || "pending"}
+                      </p>
+                    </div>
+                  )}
+                  <div className="mb-3 flex flex-wrap gap-2">
+                    <input
+                      value={customDomainDraft}
+                      onChange={(event) =>
+                        setCustomDomainDraft(event.target.value)
+                      }
+                      placeholder="shop.yourdomain.com"
+                      className="dark:bg-dark-fg dark:text-dark-text rounded-lg border-2 border-black px-3 py-2 text-sm dark:border-gray-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!signer || !userPubkey) {
+                          setCustomDomainMessage("Sign in to connect a domain");
+                          return;
+                        }
+                        const domain = customDomainDraft.trim().toLowerCase();
+                        const signedEvent = await signer.sign(
+                          buildSignedHttpRequestProofTemplate(
+                            buildCustomDomainCreateProof({
+                              pubkey: userPubkey,
+                              domain,
+                            })
+                          )
+                        );
+                        const response = await fetch(
+                          "/api/storefront/custom-domain",
+                          {
+                            method: "POST",
+                            headers: {
+                              "Content-Type": "application/json",
+                              [SIGNED_EVENT_HEADER]:
+                                JSON.stringify(signedEvent),
+                            },
+                            body: JSON.stringify({ domain }),
+                          }
+                        );
+                        const data = await response.json();
+                        if (!response.ok) {
+                          setCustomDomainMessage(
+                            data.error || "Could not save the domain"
+                          );
+                          return;
+                        }
+                        setCustomDomain(data.domain);
+                        setCustomDomainStatus(data.status || "pending");
+                        setCustomDomainRecords(
+                          Array.isArray(data.records) ? data.records : []
+                        );
+                        setCustomDomainMessage(
+                          data.error ||
+                            "Domain saved. Add the DNS records below, then check again."
+                        );
+                      }}
+                      className="dark:bg-dark-fg dark:text-dark-text rounded-lg border-3 border-black bg-white px-4 py-2 text-sm font-bold text-black dark:border-gray-500"
+                    >
+                      Save domain
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!signer || !userPubkey) return;
+                        const signedEvent = await signer.sign(
+                          buildSignedHttpRequestProofTemplate(
+                            buildCustomDomainVerifyProof(userPubkey)
+                          )
+                        );
+                        const response = await fetch(
+                          "/api/storefront/verify-domain",
+                          {
+                            method: "POST",
+                            headers: {
+                              [SIGNED_EVENT_HEADER]:
+                                JSON.stringify(signedEvent),
+                            },
+                          }
+                        );
+                        const data = await response.json();
+                        setCustomDomainStatus(
+                          data.status ||
+                            (data.verified ? "verified" : "pending")
+                        );
+                        if (Array.isArray(data.records)) {
+                          setCustomDomainRecords(data.records);
+                        }
+                        setCustomDomainMessage(
+                          data.message || data.error || "Checked domain status"
+                        );
+                      }}
+                      className="dark:bg-dark-fg dark:text-dark-text rounded-lg border-3 border-black bg-white px-4 py-2 text-sm font-bold text-black dark:border-gray-500"
+                    >
+                      Check now
+                    </button>
+                    {customDomain && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!signer || !userPubkey) return;
+                          const signedEvent = await signer.sign(
+                            buildSignedHttpRequestProofTemplate(
+                              buildCustomDomainDeleteProof(userPubkey)
+                            )
+                          );
+                          const response = await fetch(
+                            "/api/storefront/custom-domain",
+                            {
+                              method: "DELETE",
+                              headers: {
+                                [SIGNED_EVENT_HEADER]:
+                                  JSON.stringify(signedEvent),
+                              },
+                            }
+                          );
+                          if (response.ok) {
+                            setCustomDomain("");
+                            setCustomDomainDraft("");
+                            setCustomDomainStatus("");
+                            setCustomDomainRecords([]);
+                            setCustomDomainMessage("Domain removed");
+                          }
+                        }}
+                        className="dark:bg-dark-fg dark:text-dark-text rounded-lg border-3 border-black bg-white px-4 py-2 text-sm font-bold text-black dark:border-gray-500"
+                      >
+                        Remove domain
+                      </button>
+                    )}
+                  </div>
+                  {customDomainRecords.length > 0 && (
+                    <ul className="mb-2 space-y-1 text-xs">
+                      {customDomainRecords.map((record) => (
+                        <li
+                          key={`${record.type}-${record.name}-${record.value}`}
+                        >
+                          <code>
+                            {record.type} {record.name} → {record.value}
+                          </code>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {customDomainMessage && (
+                    <p className="text-sm text-gray-600 dark:text-gray-300">
+                      {customDomainMessage}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p className="pb-3 text-sm text-gray-500 dark:text-gray-400">
+                    Want to use your own domain (e.g.,{" "}
+                    <code className="bg-light-fg dark:bg-dark-fg rounded px-1 text-xs">
+                      shop.yourdomain.com
+                    </code>
+                    ) for your storefront? We can help set that up for you.
+                  </p>
+                  {customDomain && (
+                    <div className="mb-3 flex items-center gap-2 rounded-lg border border-green-300 bg-green-50 px-3 py-2 dark:border-green-700 dark:bg-green-950/30">
+                      <span className="text-xs font-medium text-green-700 dark:text-green-400">
+                        Active custom domain:
+                      </span>
+                      <code className="text-xs font-bold text-green-800 dark:text-green-300">
+                        {customDomain}
+                      </code>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      router.push(
+                        "/orders?pk=npub15dc33fyg3cpd9r58vlqge2hh8dy6hkkrjxkhluv2xpyfreqkmsesesyv6e&isInquiry=true"
+                      )
+                    }
+                    className="dark:bg-dark-fg dark:text-dark-text dark:hover:bg-dark-bg inline-block rounded-lg border-3 border-black bg-white px-4 py-2 text-sm font-bold text-black hover:bg-gray-100 dark:border-gray-500"
+                  >
+                    {customDomain
+                      ? "Contact Us to Change Domain"
+                      : "Contact Us"}
+                  </button>
+                </>
               )}
-              <button
-                type="button"
-                onClick={() =>
-                  router.push(
-                    "/orders?pk=npub15dc33fyg3cpd9r58vlqge2hh8dy6hkkrjxkhluv2xpyfreqkmsesesyv6e&isInquiry=true"
-                  )
-                }
-                className="dark:bg-dark-fg dark:text-dark-text dark:hover:bg-dark-bg inline-block rounded-lg border-3 border-black bg-white px-4 py-2 text-sm font-bold text-black hover:bg-gray-100 dark:border-gray-500"
-              >
-                {customDomain ? "Contact Us to Change Domain" : "Contact Us"}
-              </button>
             </div>
 
             <hr className="border-light-fg dark:border-dark-fg" />

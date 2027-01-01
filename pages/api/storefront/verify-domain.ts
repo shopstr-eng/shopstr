@@ -9,8 +9,11 @@ import { applyRateLimit } from "@/utils/rate-limit";
 import {
   checkCustomDomainDns,
   customDomainOwnershipRecord,
+  getCustomDomainCnameTarget,
   hasCustomDomainOwnershipRecord,
 } from "@/utils/storefront-domain-dns";
+import { isVercelCustomDomainProvider } from "@/utils/hosting";
+import { refreshCustomDomainStatus } from "@/utils/custom-domain-service";
 
 const pool = getDbPool();
 
@@ -54,6 +57,19 @@ export default async function handler(
     }
 
     const domain = result.rows[0].domain;
+    if (isVercelCustomDomainProvider()) {
+      const refreshed = await refreshCustomDomainStatus(ownerPubkey, domain);
+      return res.status(200).json({
+        domain,
+        verified: refreshed.verified,
+        status: refreshed.status,
+        records: refreshed.dnsRecords,
+        message: refreshed.verified
+          ? "Domain verified successfully!"
+          : refreshed.lastError ||
+            "Vercel has not verified this domain yet. Add the DNS records shown for your shop, then check again.",
+      });
+    }
     const { dnsOk } = await checkCustomDomainDns(domain);
     const ownershipOk =
       dnsOk && (await hasCustomDomainOwnershipRecord(domain, ownerPubkey));
@@ -73,7 +89,7 @@ export default async function handler(
         ? "Domain verified successfully!"
         : dnsOk
           ? ownershipMessage(domain, ownerPubkey)
-          : "DNS records not found yet. Make sure your CNAME record points to shopstr.market and wait for DNS propagation (can take up to 48 hours).",
+          : `DNS records not found yet. Make sure your CNAME record points to ${getCustomDomainCnameTarget()} and wait for DNS propagation (can take up to 48 hours).`,
     });
   } catch (error) {
     console.error("Domain verification error:", error);

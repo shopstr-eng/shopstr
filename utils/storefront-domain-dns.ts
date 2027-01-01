@@ -9,6 +9,21 @@ const resolveTxt = promisify(dns.resolveTxt);
 export const CUSTOM_DOMAIN_CNAME_TARGET = "shopstr.market";
 export const CUSTOM_DOMAIN_KNOWN_IPS = ["34.111.179.208"];
 
+export function getCustomDomainCnameTarget(): string {
+  return (
+    process.env.CUSTOM_DOMAIN_CNAME_TARGET?.trim() || CUSTOM_DOMAIN_CNAME_TARGET
+  );
+}
+
+export function getCustomDomainKnownIps(): string[] {
+  const configured = process.env.CUSTOM_DOMAIN_KNOWN_IPS?.trim();
+  if (!configured) return [...CUSTOM_DOMAIN_KNOWN_IPS];
+  return configured
+    .split(",")
+    .map((ip) => ip.trim())
+    .filter(Boolean);
+}
+
 /**
  * DNS pointing at Shopstr does not say which account the domain belongs to.
  * Only someone who controls the domain's DNS can publish this record, so it
@@ -46,7 +61,7 @@ export type CustomDomainDnsResult = {
 
 async function resolveShopstrIps(): Promise<string[]> {
   try {
-    return await resolve4(CUSTOM_DOMAIN_CNAME_TARGET);
+    return await resolve4(getCustomDomainCnameTarget());
   } catch {
     return [];
   }
@@ -66,8 +81,11 @@ export async function checkCustomDomainDns(
   } catch {}
 
   const resolvedCname = cnames[0] ?? null;
-  const cnameOk = cnames.some((cname) =>
-    SHOPSTR_DOMAINS.some((target) => isSameOrSubdomain(cname, target))
+  const cnameTarget = getCustomDomainCnameTarget();
+  const cnameOk = cnames.some(
+    (cname) =>
+      isSameOrSubdomain(cname, cnameTarget) ||
+      SHOPSTR_DOMAINS.some((target) => isSameOrSubdomain(cname, target))
   );
 
   let resolvedIps: string[] = [];
@@ -77,7 +95,7 @@ export async function checkCustomDomainDns(
       resolvedIps = await resolve4(domain);
     } catch {}
 
-    aOk = resolvedIps.some((ip) => CUSTOM_DOMAIN_KNOWN_IPS.includes(ip));
+    aOk = resolvedIps.some((ip) => getCustomDomainKnownIps().includes(ip));
     if (!aOk && resolvedIps.length > 0) {
       const shopstrIps = await resolveShopstrIps();
       aOk = resolvedIps.some((ip) => shopstrIps.includes(ip));

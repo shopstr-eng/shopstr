@@ -16,6 +16,10 @@ import {
   isProductTombstoned,
   type ProductTombstone,
 } from "./product-deletions";
+import { getDbPoolMax } from "@/utils/hosting";
+
+/** Bump when initializeTables adds or changes schema. */
+export const SCHEMA_SETUP_VERSION = "2027-01-01-vercel-domains";
 
 let pool: Pool | null = null;
 let tablesInitialized = false;
@@ -237,7 +241,7 @@ export function getDbPool(): Pool {
     const poolUrl = toPooledDatabaseUrl(databaseUrl);
     pool = new Pool({
       connectionString: poolUrl,
-      max: 10, // Increased pool size
+      max: getDbPoolMax(),
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 20000, // Increased timeout
       allowExitOnIdle: true,
@@ -299,6 +303,22 @@ async function initializeTables(): Promise<void> {
     // CREATE TABLE IF NOT EXISTS still races on catalog entries across sessions.
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(606, 0)");
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS schema_setup (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        version TEXT NOT NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    const applied = await client.query<{ version: string }>(
+      "SELECT version FROM schema_setup WHERE id = 1"
+    );
+    if (applied.rows[0]?.version === SCHEMA_SETUP_VERSION) {
+      await client.query("COMMIT");
+      tablesInitialized = true;
+      return;
+    }
 
     await client.query(`
       -- Products table (kind 30402 - listings)
@@ -665,6 +685,22 @@ async function initializeTables(): Promise<void> {
       );
 
       CREATE INDEX IF NOT EXISTS idx_custom_domains_domain ON custom_domains(domain);
+
+      ALTER TABLE custom_domains
+        ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending';
+      ALTER TABLE custom_domains
+        ADD COLUMN IF NOT EXISTS dns_records JSONB;
+      ALTER TABLE custom_domains
+        ADD COLUMN IF NOT EXISTS last_error TEXT;
+      ALTER TABLE custom_domains
+        ADD COLUMN IF NOT EXISTS last_checked_at TIMESTAMPTZ;
+
+      -- Overlap guard for scheduled jobs (HODL recovery, later domain checks)
+      CREATE TABLE IF NOT EXISTS cron_job_locks (
+          job_name TEXT PRIMARY KEY,
+          locked_until TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
     `);
 
     // Migration: Add is_read, order_status, order_id columns to existing message_events tables
@@ -742,6 +778,14 @@ async function initializeTables(): Promise<void> {
     `);
 
     await ensureFailedRelayPublishesTable(client);
+    await client.query(
+      `INSERT INTO schema_setup (id, version)
+       VALUES (1, $1)
+       ON CONFLICT (id) DO UPDATE
+         SET version = EXCLUDED.version,
+             applied_at = NOW()`,
+      [SCHEMA_SETUP_VERSION]
+    );
     await client.query("COMMIT");
 
     // Upgrade plaintext secrets in bounded batches; CAS protects concurrent startup.
