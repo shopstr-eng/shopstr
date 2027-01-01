@@ -4,6 +4,7 @@ import {
   fireEvent,
   waitFor,
   act,
+  cleanup,
 } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import MintButton from "../mint-button";
@@ -168,9 +169,12 @@ describe("MintButton Component", () => {
     });
   });
 
-  afterEach(() => {
-    act(() => {
-      jest.runOnlyPendingTimers();
+  afterEach(async () => {
+    // Unmount first, then let a running poll finish, so it can't call the
+    // mocks of the next test.
+    cleanup();
+    await act(async () => {
+      await jest.runOnlyPendingTimersAsync();
     });
     jest.useRealTimers();
     jest.clearAllMocks();

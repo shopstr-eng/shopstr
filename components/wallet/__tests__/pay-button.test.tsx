@@ -830,6 +830,11 @@ describe("PayButton Component", () => {
       const loadingElement = screen.getByLabelText("Loading");
       expect(loadingElement).toBeInTheDocument();
     });
+
+    // Let the payment finish, so it can't change the next test's wallet.
+    await waitFor(() => {
+      expect(publishProofEvent).toHaveBeenCalled();
+    });
   });
 
   test("preserves concurrent same-mint proofs and history added while melt is in flight", async () => {

@@ -1164,7 +1164,7 @@ describe("handleCashuPayment", () => {
   }
 
   it("reprices server-side via requestListingPriceQuote before spending proofs", async () => {
-    renderCashuReadyToPay();
+    const { setCashuPaymentSent } = renderCashuReadyToPay();
     let resolveQuote!: (quote: unknown) => void;
     const parseQuote = jest.fn(
       () =>
@@ -1192,6 +1192,11 @@ describe("handleCashuPayment", () => {
     resolveQuote(makeMintQuoteResponse());
 
     await waitFor(() => expect(mockSafeSwap).toHaveBeenCalled());
+    // Let the payment finish so its wallet write cannot land in a later test.
+    await waitFor(
+      () => expect(setCashuPaymentSent).toHaveBeenCalledWith(true),
+      { timeout: 4000 }
+    );
   });
 
   it("does not construct a wallet or spend proofs when server repricing fails", async () => {
