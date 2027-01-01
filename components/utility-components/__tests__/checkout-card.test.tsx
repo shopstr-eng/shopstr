@@ -991,23 +991,44 @@ describe("product image lightbox", () => {
     expect(screen.getByText("1 / 3")).toBeInTheDocument();
   });
 
-  it("opens from the expand button without rendering prev/next controls for single-image listings", () => {
+  it("advances cleanly through galleries with duplicate image URLs", () => {
     renderCheckoutCard({
-      title: "Single Photo Item",
-      images: ["only.jpg"],
+      title: "Duplicate Photos Item",
+      images: ["a.jpg", "b.jpg", "a.jpg", "c.jpg"],
     });
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open full-size image view" })
+      screen.getByRole("button", { name: "Enlarge product image" })
     );
+    expect(screen.getByText("1 / 4")).toBeInTheDocument();
 
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("1 / 1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect(screen.getByText("2 / 4")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect(screen.getByText("3 / 4")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect(screen.getByText("4 / 4")).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Previous image" })
+      screen.getByAltText("Duplicate Photos Item image 4")
+    ).toHaveAttribute("src", "c.jpg");
+  });
+
+  it("does not render zoom controls or open an empty lightbox when a listing has no images", () => {
+    renderCheckoutCard({
+      title: "No Photos Item",
+      images: [],
+    });
+
+    expect(
+      screen.queryByRole("button", { name: "Enlarge product image" })
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Next image" })
+      screen.queryByRole("button", { name: "Open full-size image view" })
     ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByAltText("Selected product image"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });
