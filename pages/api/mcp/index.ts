@@ -678,15 +678,12 @@ function registerPurchaseTools(
         const { listMcpOrdersAsSeller, formatOrderForResponse } =
           await import("@/mcp/tools/purchase-tools");
 
-        let orders = await listMcpOrdersAsSeller(
+        const orders = await listMcpOrdersAsSeller(
           apiKey.pubkey,
           params.limit || 50,
-          params.offset || 0
+          params.offset || 0,
+          params.status
         );
-
-        if (params.status) {
-          orders = orders.filter((o) => o.order_status === params.status);
-        }
 
         return {
           content: [

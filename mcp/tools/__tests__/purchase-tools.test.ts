@@ -466,6 +466,19 @@ describe("listMcpOrdersAsSeller", () => {
       20,
     ]);
   });
+
+  it("applies the status filter before the limit", async () => {
+    const { query } = mockDbPool(() => ({ rows: [] }));
+
+    await listMcpOrdersAsSeller(SELLER_PUBKEY, 10, 20, "pending");
+
+    expect(query).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /WHERE seller_pubkey = \$1 AND order_status = \$4 .*LIMIT \$2 OFFSET \$3/
+      ),
+      [SELLER_PUBKEY, 10, 20, "pending"]
+    );
+  });
 });
 
 describe("updateMcpOrderPayment", () => {
