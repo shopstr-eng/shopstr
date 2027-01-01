@@ -314,10 +314,6 @@ function MarketplacePage({
     }
   }, [hasTrustGraph, wotFilter]);
 
-  const handleFilteredProductsChange = (products: ProductData[]) => {
-    setFilteredProducts(products);
-  };
-
   const handleSendMessage = (pubkeyToOpenChatWith: string) => {
     if (loggedIn) {
       router.push({
@@ -687,7 +683,7 @@ function MarketplacePage({
             isSortReady={isSortReady}
             wotFilter={wotFilter}
             setCategories={setCategories}
-            onFilteredProductsChange={handleFilteredProductsChange}
+            onFilteredProductsChange={setFilteredProducts}
             searchBarRef={searchBarRef}
           />
         )}

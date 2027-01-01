@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext, useMemo, useRef } from "react";
+import { memo, useState, useEffect, useContext, useMemo, useRef } from "react";
 import { getSatoshiValue } from "@getalby/lightning-tools";
 import { deleteEvent } from "@/utils/nostr/nostr-helper-functions";
 import { NostrEvent } from "../utils/types/types";
@@ -767,4 +767,6 @@ const DisplayProducts = ({
   );
 };
 
-export default DisplayProducts;
+// The marketplace page re-renders on every search keystroke. Without memo, so
+// does the whole product grid, which makes typing lag.
+export default memo(DisplayProducts);
