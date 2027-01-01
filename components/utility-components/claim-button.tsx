@@ -500,6 +500,7 @@ export default function ClaimButton({
     setIsReceived(false);
     setIsSpent(false);
     setIsInvalidToken(false);
+    setEscrowActionError(null);
     setIsRedeeming(true);
     try {
       // P2PK locked proofs must be unlocked at the mint before storage.
@@ -616,9 +617,16 @@ export default function ClaimButton({
         setIsSpent(true);
         setIsRedeeming(false);
       }
-    } catch {
+    } catch (error) {
       setIsInvalidToken(true);
       setIsRedeeming(false);
+      if (isMultisigEscrow && isRefund) {
+        setEscrowActionError(
+          error instanceof Error && error.message
+            ? error.message
+            : "Refund failed."
+        );
+      }
     }
   };
 
@@ -1294,58 +1302,31 @@ export default function ClaimButton({
         />
       )}
       {!isMultisigEscrow && (
-        <>
-          <Button
-            className={
-              isRedeemed || isInvalidToken
-                ? "mt-2 min-w-fit cursor-not-allowed bg-gray-400 text-gray-600 opacity-60"
-                : buttonClassName + " mt-2 min-w-fit"
-            }
-            onClick={handleClaimButtonClick}
-            isDisabled={isRedeemed || isInvalidToken}
-          >
-            {isRedeeming ? (
-              <>
-                {theme === "dark" ? (
-                  <Spinner size={"sm"} color="warning" />
-                ) : (
-                  <Spinner size={"sm"} color="secondary" />
-                )}
-              </>
-            ) : isInvalidToken ? (
-              <>Invalid Token</>
-            ) : isRedeemed ? (
-              <>Claimed: {formattedTokenAmount}</>
-            ) : (
-              <>Claim: {formattedTokenAmount}</>
-            )}
-          </Button>
-          {isRefundEligible && (
-            <Button
-              className={
-                isRefunded
-                  ? "mt-2 min-w-fit cursor-not-allowed bg-gray-400 text-gray-600 opacity-60"
-                  : SHOPSTRBUTTONCLASSNAMES + " mt-2 min-w-fit"
-              }
-              onClick={handleRefundClick}
-              isDisabled={isRefunded || isRedeeming}
-            >
-              {isRedeeming ? (
-                <>
-                  {theme === "dark" ? (
-                    <Spinner size={"sm"} color="warning" />
-                  ) : (
-                    <Spinner size={"sm"} color="secondary" />
-                  )}
-                </>
-              ) : isRefunded ? (
-                <>Refunded: {formattedTokenAmount}</>
+        <Button
+          className={
+            isRedeemed || isInvalidToken
+              ? "mt-2 min-w-fit cursor-not-allowed bg-gray-400 text-gray-600 opacity-60"
+              : buttonClassName + " mt-2 min-w-fit"
+          }
+          onClick={handleClaimButtonClick}
+          isDisabled={isRedeemed || isInvalidToken}
+        >
+          {isRedeeming ? (
+            <>
+              {theme === "dark" ? (
+                <Spinner size={"sm"} color="warning" />
               ) : (
-                <>Refund: {formattedTokenAmount}</>
+                <Spinner size={"sm"} color="secondary" />
               )}
-            </Button>
+            </>
+          ) : isInvalidToken ? (
+            <>Invalid Token</>
+          ) : isRedeemed ? (
+            <>Claimed: {formattedTokenAmount}</>
+          ) : (
+            <>Claim: {formattedTokenAmount}</>
           )}
-        </>
+        </Button>
       )}
       {isMultisigEscrow && (
         <div className="mt-2 flex flex-col gap-2">
@@ -1443,6 +1424,31 @@ export default function ClaimButton({
             </div>
           ) : null}
         </div>
+      )}
+      {isRefundEligible && (
+        <Button
+          className={
+            isRefunded
+              ? "mt-2 min-w-fit cursor-not-allowed bg-gray-400 text-gray-600 opacity-60"
+              : SHOPSTRBUTTONCLASSNAMES + " mt-2 min-w-fit"
+          }
+          onClick={handleRefundClick}
+          isDisabled={isRefunded || isRedeeming}
+        >
+          {isRedeeming ? (
+            <>
+              {theme === "dark" ? (
+                <Spinner size={"sm"} color="warning" />
+              ) : (
+                <Spinner size={"sm"} color="secondary" />
+              )}
+            </>
+          ) : isRefunded ? (
+            <>Refunded: {formattedTokenAmount}</>
+          ) : (
+            <>Refund: {formattedTokenAmount}</>
+          )}
+        </Button>
       )}
       {escrowActionError ? (
         <Modal
