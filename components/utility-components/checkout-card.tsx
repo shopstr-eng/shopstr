@@ -22,6 +22,9 @@ import {
   Button,
   Chip,
   Input,
+  Modal,
+  ModalContent,
+  ModalBody,
   useDisclosure,
   Dropdown,
   DropdownTrigger,
@@ -113,7 +116,46 @@ export default function CheckoutCard({
   const [isBeingPaid, setIsBeingPaid] = useState(false);
   const [visibleImages, setVisibleImages] = useState<string[]>([]);
   const [showAllImages, setShowAllImages] = useState(false);
-  const [selectedImage, setSelectedImage] = useState(productData.images[0]);
+  const [selectedImageIndex, setSelectedImageIndex] = useState(0);
+  const [isLightboxOpen, setIsLightboxOpen] = useState(false);
+
+  const images = productData.images ?? [];
+  const activeImageIndex =
+    images.length > 0
+      ? Math.min(Math.max(selectedImageIndex, 0), images.length - 1)
+      : 0;
+  const selectedImage = images[activeImageIndex];
+
+  const showPrevImage = () => {
+    if (images.length <= 1) return;
+    setSelectedImageIndex((prev) => {
+      const current = Math.min(Math.max(prev, 0), images.length - 1);
+      return (current - 1 + images.length) % images.length;
+    });
+  };
+
+  const showNextImage = () => {
+    if (images.length <= 1) return;
+    setSelectedImageIndex((prev) => {
+      const current = Math.min(Math.max(prev, 0), images.length - 1);
+      return (current + 1) % images.length;
+    });
+  };
+
+  useEffect(() => {
+    if (!isLightboxOpen || images.length <= 1) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        showPrevImage();
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        showNextImage();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isLightboxOpen, images.length]);
   const [selectedSize, setSelectedSize] = useState<string | undefined>(
     undefined
   );
@@ -597,12 +639,12 @@ export default function CheckoutCard({
                               src={image}
                               alt={`Product image ${index + 1}`}
                               className={`w-full cursor-pointer rounded-xl object-cover ${
-                                image === selectedImage
+                                index === activeImageIndex
                                   ? "border-shopstr-purple dark:border-shopstr-yellow border-2"
                                   : ""
                               }`}
                               style={{ aspectRatio: "1 / 1" }}
-                              onClick={() => setSelectedImage(image)}
+                              onClick={() => setSelectedImageIndex(index)}
                             />
                           ))}
                         </div>
@@ -620,13 +662,53 @@ export default function CheckoutCard({
                         </button>
                       )}
                     </div>
-                    <div className="w-3/4">
-                      <img
-                        src={selectedImage}
-                        alt="Selected product image"
-                        className="w-full rounded-xl object-cover"
-                        style={{ aspectRatio: "1 / 1" }}
-                      />
+                    <div className="relative w-3/4">
+                      {selectedImage ? (
+                        <button
+                          type="button"
+                          onClick={() => setIsLightboxOpen(true)}
+                          aria-label="Enlarge product image"
+                          className="focus-visible:outline-shopstr-purple dark:focus-visible:outline-shopstr-yellow group block w-full cursor-zoom-in overflow-hidden rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2"
+                        >
+                          <img
+                            src={selectedImage}
+                            alt="Selected product image"
+                            className="w-full rounded-xl object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                            style={{ aspectRatio: "1 / 1" }}
+                          />
+                        </button>
+                      ) : (
+                        <img
+                          src={selectedImage}
+                          alt="Selected product image"
+                          className="w-full rounded-xl object-cover"
+                          style={{ aspectRatio: "1 / 1" }}
+                        />
+                      )}
+                      {selectedImage && (
+                        <button
+                          type="button"
+                          onClick={() => setIsLightboxOpen(true)}
+                          aria-label="Open full-size image view"
+                          className="focus-visible:outline-shopstr-purple dark:focus-visible:outline-shopstr-yellow absolute right-3 bottom-3 rounded-lg bg-black/65 p-2 text-white shadow-md transition hover:bg-black/85 focus-visible:outline-2"
+                        >
+                          <svg
+                            aria-hidden="true"
+                            xmlns="http://www.w3.org/2000/svg"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            strokeWidth={1.8}
+                            stroke="currentColor"
+                            className="h-5 w-5"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"
+                            />
+                          </svg>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1043,6 +1125,108 @@ export default function CheckoutCard({
           onClose={() => setShowEventIdModal(false)}
           rawEvent={rawEvent}
         />
+        <Modal
+          isOpen={isLightboxOpen && Boolean(selectedImage)}
+          onClose={() => setIsLightboxOpen(false)}
+          size="4xl"
+          placement="center"
+        >
+          <ModalContent className="bg-light-fg dark:bg-dark-fg text-light-text dark:text-dark-text">
+            <ModalBody className="p-4 sm:p-6">
+              <div className="relative flex flex-col items-center gap-4">
+                <div className="flex w-full items-center justify-between">
+                  <span className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
+                    {images.length > 0
+                      ? `${activeImageIndex + 1} / ${images.length}`
+                      : ""}
+                  </span>
+                </div>
+
+                <div className="relative flex w-full items-center justify-center">
+                  {images.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={showPrevImage}
+                      aria-label="Previous image"
+                      className="focus-visible:outline-shopstr-purple dark:focus-visible:outline-shopstr-yellow absolute left-2 z-10 rounded-full bg-black/60 p-2 text-white transition hover:bg-black/80 focus-visible:outline-2"
+                    >
+                      <svg
+                        aria-hidden="true"
+                        xmlns="http://www.w3.org/2000/svg"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        strokeWidth={2}
+                        stroke="currentColor"
+                        className="h-5 w-5"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M15.75 19.5 8.25 12l7.5-7.5"
+                        />
+                      </svg>
+                    </button>
+                  )}
+
+                  <img
+                    src={selectedImage}
+                    alt={`${productData.title} image ${activeImageIndex + 1}`}
+                    className="max-h-[75vh] w-full rounded-lg object-contain"
+                  />
+
+                  {images.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={showNextImage}
+                      aria-label="Next image"
+                      className="focus-visible:outline-shopstr-purple dark:focus-visible:outline-shopstr-yellow absolute right-2 z-10 rounded-full bg-black/60 p-2 text-white transition hover:bg-black/80 focus-visible:outline-2"
+                    >
+                      <svg
+                        aria-hidden="true"
+                        xmlns="http://www.w3.org/2000/svg"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        strokeWidth={2}
+                        stroke="currentColor"
+                        className="h-5 w-5"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="m8.25 4.5 7.5 7.5-7.5 7.5"
+                        />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+
+                {images.length > 1 && (
+                  <div className="flex max-w-full gap-2 overflow-x-auto pb-1">
+                    {images.map((image, index) => (
+                      <button
+                        key={`${image}-${index}`}
+                        type="button"
+                        onClick={() => setSelectedImageIndex(index)}
+                        aria-label={`View image ${index + 1}`}
+                        className={`h-14 w-14 flex-shrink-0 overflow-hidden rounded-lg border-2 transition ${
+                          index === activeImageIndex
+                            ? "border-shopstr-purple dark:border-shopstr-yellow"
+                            : "border-transparent opacity-70 hover:opacity-100"
+                        }`}
+                      >
+                        <img
+                          src={image}
+                          alt={`Thumbnail ${index + 1}`}
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </ModalBody>
+          </ModalContent>
+        </Modal>
         <FreeShippingNotification
           isVisible={showFreeShippingNotification}
           onClose={() => setShowFreeShippingNotification(false)}

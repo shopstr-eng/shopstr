@@ -55,6 +55,12 @@ jest.mock("@heroui/react", () => {
       onOpen: jest.fn(),
       onClose: jest.fn(),
     }),
+    Modal: ({ isOpen, children }: any) =>
+      isOpen ? React.createElement("div", { role: "dialog" }, children) : null,
+    ModalContent: ({ children }: any) =>
+      React.createElement("div", null, children),
+    ModalBody: ({ children }: any) =>
+      React.createElement("div", null, children),
     Dropdown: ({ children }: any) => React.createElement("div", null, children),
     DropdownTrigger: ({ children }: any) =>
       React.createElement("div", null, children),
