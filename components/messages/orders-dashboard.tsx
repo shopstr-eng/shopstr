@@ -59,6 +59,7 @@ import {
   isCheckoutOrderSubject,
   parseOrderItemQuantity,
   readAddressChange,
+  readCustomerInfo,
   readReturnRequest,
   registerTaggedOrderGroupingKey,
   resolveExplicitPaymentMethod,
@@ -139,6 +140,8 @@ interface OrderData {
   buyerPubkey: string;
   productAddress: string;
   amount: number;
+  // False when `amount` is only the listing's current price.
+  hasReportedAmount?: boolean;
   hasSellerPayout?: boolean;
   sellerPayout?: SellerPayout;
   // Used to identify the latest message for status updates.
@@ -150,6 +153,7 @@ interface OrderData {
   statusTrusted: boolean;
   messageEvent?: NostrMessageEvent;
   address?: string;
+  customerInfo?: string;
   pickupLocation?: string;
   selectedSize?: string;
   selectedVolume?: string;
@@ -653,6 +657,14 @@ const OrdersDashboard = ({
             const hasAmount = isSellerPayment
               ? hasSellerPayout
               : Number.isFinite(amount) && amount > 0;
+            // Cart receipts have no payment tag and, like Lightning and escrow
+            // ones, carry sats. Single-item receipts carry the listing's
+            // currency.
+            const isSatsReceipt =
+              subject === "order-receipt" &&
+              ["", "lightning", "hodl"].includes(paymentType);
+            const isSatsAmount =
+              hasSellerPayout || (hasAmount && isSatsReceipt);
 
             const paymentMethod = resolveExplicitPaymentMethod(
               isFeeChange ? undefined : paymentType
@@ -679,6 +691,7 @@ const OrdersDashboard = ({
               buyerPubkey,
               productAddress,
               amount: hasAmount ? amount : productPrice * (quantity ?? 1),
+              hasReportedAmount: hasAmount,
               hasSellerPayout,
               sellerPayout,
               timestamp: messageEvent.created_at,
@@ -687,6 +700,7 @@ const OrdersDashboard = ({
               hasVerifiedParticipants: participants !== undefined,
               messageEvent,
               address,
+              customerInfo: readCustomerInfo(messageEvent),
               pickupLocation,
               selectedSize,
               selectedVolume,
@@ -701,7 +715,7 @@ const OrdersDashboard = ({
               paymentProof,
               subject,
               isSale,
-              currency: hasSellerPayout ? "sats" : productCurrency,
+              currency: isSatsAmount ? "sats" : productCurrency,
               donationAmount,
               donationPercentage,
               sellerPubkey: merchantPubkey || undefined,
@@ -774,7 +788,9 @@ const OrdersDashboard = ({
           );
           const amountSource =
             order.hasSellerPayout ||
-            (!existing.hasSellerPayout && order.amount > 0)
+            (!existing.hasSellerPayout &&
+              order.amount > 0 &&
+              (order.hasReportedAmount || !existing.hasReportedAmount))
               ? order
               : existing;
 
@@ -786,6 +802,7 @@ const OrdersDashboard = ({
             status: finalStatus,
             statusTrusted: finalStatusTrusted,
             address: order.address || existing.address,
+            customerInfo: order.customerInfo || existing.customerInfo,
             pickupLocation: order.pickupLocation || existing.pickupLocation,
             selectedSize: order.selectedSize || existing.selectedSize,
             selectedVolume: order.selectedVolume || existing.selectedVolume,
@@ -807,6 +824,7 @@ const OrdersDashboard = ({
             quantity: Math.max(order.quantity ?? 1, existing.quantity ?? 1),
             amount: amountSource.amount,
             currency: amountSource.currency,
+            hasReportedAmount: amountSource.hasReportedAmount,
             hasSellerPayout: amountSource.hasSellerPayout,
             sellerPayout: mergeReportedPayouts(
               existing.sellerPayout,
@@ -2102,6 +2120,11 @@ const OrdersDashboard = ({
                             >
                               {order.address || "N/A"}
                             </div>
+                            {order.customerInfo && (
+                              <p className="text-xs wrap-break-word whitespace-pre-wrap">
+                                Customer info: {order.customerInfo}
+                              </p>
+                            )}
                             {order.address &&
                               !order.isSale &&
                               ["pending", "confirmed"].includes(order.status) &&

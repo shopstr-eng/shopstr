@@ -1335,7 +1335,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             "shipping",
             shippingOption,
             params.shippingCost || oldCost || "0",
-            params.currency || oldShipping?.[3] || "",
+            params.currency || oldShipping?.[3] || oldPrice?.[2] || "",
           ]);
         }
         if (params.images) {
@@ -1444,6 +1444,9 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         // what these tools used to publish instead of "subscription"
         if (params.subscriptionEnabled !== undefined) {
           replaced.add("subscription_enabled");
+        }
+        if (params.quantity) {
+          replaced.add("stock");
         }
         tags.push(...carryOverTags(existing.tags, replaced));
 

@@ -109,4 +109,17 @@ describe("DisplayProductModal quantity", () => {
 
     expect(screen.queryByText("Quantity:")).not.toBeInTheDocument();
   });
+
+  it("shows Gamma stock when legacy quantity is absent and prefers stock over legacy quantity", () => {
+    const { unmount } = renderModal({ ...baseProduct, stock: 5 });
+
+    expect(screen.getByText("Quantity:")).toBeInTheDocument();
+    expect(screen.getByText("5")).toBeInTheDocument();
+    unmount();
+
+    renderModal({ ...baseProduct, stock: 0, quantity: 5 });
+
+    expect(screen.getByText("Quantity:")).toBeInTheDocument();
+    expect(screen.getByText("0")).toBeInTheDocument();
+  });
 });

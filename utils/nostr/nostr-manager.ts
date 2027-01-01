@@ -15,6 +15,7 @@ import {
 import { NostrNSecSigner } from "@/utils/nostr/signers/nostr-nsec-signer";
 import { NostrNIP07Signer } from "@/utils/nostr/signers/nostr-nip07-signer";
 import { newPromiseWithTimeout } from "../timeout";
+export { hasRelayQuorum } from "./relay-config";
 
 export type NostrRelay = {
   url: string;
@@ -36,6 +37,10 @@ export type NostrEventTemplate = NToolEvenTemplate;
 export type NostrFetchResult = {
   events: NostrEvent[];
   complete: boolean;
+};
+export type NostrRelayFetchResult = NostrFetchResult & {
+  respondedRelays: number;
+  totalRelays: number;
 };
 export type NostrManagerParams = {
   connectionTimeout?: number;
@@ -201,10 +206,32 @@ export class NostrManager {
     relayUrls?: string[],
     timeout?: number
   ): Promise<NostrFetchResult> {
+    const result = await this.fetchWithRelayStatus(
+      filters,
+      params,
+      relayUrls,
+      timeout
+    );
+    return { events: result.events, complete: result.complete };
+  }
+
+  public async fetchWithRelayStatus(
+    filters: NostrFilter[],
+    params?: SubscribeManyParams,
+    relayUrls?: string[],
+    timeout?: number
+  ): Promise<NostrRelayFetchResult> {
     const urls = [
       ...new Set(relayUrls ?? this.relays.map((relay) => relay.url)),
     ];
-    if (urls.length === 0) return { events: [], complete: false };
+    if (urls.length === 0) {
+      return {
+        events: [],
+        complete: false,
+        respondedRelays: 0,
+        totalRelays: 0,
+      };
+    }
     return await newPromiseWithTimeout(
       async (resolve, _reject, abortSignal) => {
         const onEvent = params?.onevent ?? (() => {});
@@ -213,6 +240,8 @@ export class NostrManager {
         const fetchedEvents: NostrEvent[] = [];
         const seen = new Set<string>();
         const ended = new Set<string>();
+        const succeededRelays = new Set<string>();
+        const failedRelays = new Set<string>();
         const subscriptions: NostrSub[] = [];
         let resolved = false;
         let failed = false;
@@ -226,7 +255,12 @@ export class NostrManager {
         const finish = (complete: boolean) => {
           if (resolved) return;
           resolved = true;
-          resolve({ events: fetchedEvents, complete });
+          resolve({
+            events: fetchedEvents,
+            complete,
+            respondedRelays: succeededRelays.size,
+            totalRelays: urls.length,
+          });
           closeSubscriptions();
         };
 
@@ -254,6 +288,9 @@ export class NostrManager {
                   // us observe that failure instead of certifying a complete read.
                   queueMicrotask(() => {
                     if (resolved) return;
+                    if (!failedRelays.has(url)) {
+                      succeededRelays.add(url);
+                    }
                     ended.add(url);
                     if (ended.size === urls.length) {
                       finish(!failed);
@@ -264,6 +301,8 @@ export class NostrManager {
                 onclose: (reasons) => {
                   if (resolved || ended.has(url)) return;
                   failed = true;
+                  failedRelays.add(url);
+                  succeededRelays.delete(url);
                   ended.add(url);
                   onClose?.(reasons);
                   if (ended.size === urls.length) finish(false);

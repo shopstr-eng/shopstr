@@ -10980,6 +10980,43 @@ describe("fetchAllRelays", () => {
       )
     ).rejects.toThrow("relay fetch threw for relays");
   });
+
+  it("shows a saved list with only read and write relays before relays answer", async () => {
+    jest.doMock("@/utils/db/db-client", () => ({
+      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
+    }));
+    const { fetchAllRelays } = await import("../fetch-service");
+    global.fetch = jest.fn().mockResolvedValue(
+      makeDbPayload([
+        makeRelayEvent({
+          tags: [
+            ["r", "wss://inbox.example", "read"],
+            ["r", "wss://outbox.example", "write"],
+          ],
+        }),
+      ])
+    ) as typeof global.fetch;
+    const editRelaysContext = jest.fn();
+    const nostr = {
+      fetch: jest.fn(async () => {
+        expect(editRelaysContext).toHaveBeenCalledWith(
+          [],
+          ["wss://inbox.example"],
+          ["wss://outbox.example"],
+          false
+        );
+        return [];
+      }),
+    } as any;
+
+    await fetchAllRelays(
+      nostr,
+      makeSigner(userPubkey) as any,
+      ["wss://relay.example"],
+      editRelaysContext
+    );
+    expect(nostr.fetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("fetchAllBlossomServers", () => {

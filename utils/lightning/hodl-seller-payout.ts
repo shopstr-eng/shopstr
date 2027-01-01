@@ -1,7 +1,7 @@
 import { Invoice, LightningAddress } from "@getalby/lightning-tools";
 import { verifyEvent } from "nostr-tools";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
-import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
+import { getDefaultRelays } from "@/utils/nostr/relay-config";
 import {
   withHodlPayout,
   listOwedHodlPayouts,
@@ -39,9 +39,9 @@ export type HodlSellerPayoutResult = {
 export async function resolveHodlSellerAddress(
   pubkey: string
 ): Promise<string | null> {
-  const nostr = new NostrManager(withBlastr(getDefaultRelays()));
+  const nostr = new NostrManager(getDefaultRelays());
   try {
-    const result = await nostr.fetchWithStatus(
+    const result = await nostr.fetchWithRelayStatus(
       [{ kinds: [0], authors: [pubkey] }],
       undefined,
       undefined,

@@ -7,7 +7,7 @@ const pathMap: { [key: string]: string } = {
   preferences: "Preferences",
   "shop-profile": "Shop Profile",
   community: "Community Management",
-  nwc: "Nostr Wallet Connect",
+  "nostr-wallet-connect": "Nostr Wallet Connect",
   "api-keys": "API Keys",
 };
 
@@ -32,7 +32,7 @@ export const SettingsBreadCrumbs = () => {
             <BreadcrumbItem
               key={i}
               onClick={() => {
-                router.push(`/${p}`);
+                router.push(`/${path.slice(0, i + 1).join("/")}`);
               }}
               classNames={{
                 item: itemClassName,

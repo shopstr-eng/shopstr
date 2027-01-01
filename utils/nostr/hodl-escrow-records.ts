@@ -7,6 +7,7 @@ import {
 } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import { finalizeAndSendNostrEvent } from "@/utils/nostr/nostr-helper-functions";
+import { hasRelayQuorum } from "@/utils/nostr/relay-config";
 import { sendGiftWrappedMessageEvent } from "@/utils/nostr/gift-wrap";
 import {
   HODL_ESCROW_GIFT_WRAP_KIND,
@@ -153,17 +154,33 @@ async function fetchHodlEvents(params: {
   filter: NostrFilter;
   timeoutMs?: number;
   description: string;
+  requireComplete?: boolean;
 }): Promise<NostrEvent[]> {
-  const { nostr, filter, timeoutMs, description } = params;
+  const {
+    nostr,
+    filter,
+    timeoutMs,
+    description,
+    requireComplete = false,
+  } = params;
 
   try {
-    const result = await nostr.fetchWithStatus(
-      [filter],
-      undefined,
-      undefined,
-      timeoutMs
-    );
-    if (!result.complete) throw new Error("Incomplete relay lookup");
+    const result =
+      typeof nostr.fetchWithRelayStatus === "function"
+        ? await nostr.fetchWithRelayStatus(
+            [filter],
+            undefined,
+            undefined,
+            timeoutMs
+          )
+        : await nostr.fetchWithStatus(
+            [filter],
+            undefined,
+            undefined,
+            timeoutMs
+          );
+    const ok = requireComplete ? result.complete : hasRelayQuorum(result);
+    if (!ok) throw new Error("Incomplete relay lookup");
     return result.events;
   } catch {
     // The underlying error is deliberately not chained on: it comes from relay
@@ -804,6 +821,7 @@ export async function fetchHodlReleaseEvents(params: {
     },
     timeoutMs,
     description: "look up arbiter rulings for this order",
+    requireComplete: true,
   });
 
   const newestByAuthor = new Map<string, ParsedHodlReleaseEvent>();

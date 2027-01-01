@@ -476,6 +476,27 @@ describe("pricing passthrough to ProductInvoiceCard", () => {
     expect(props.productData.bulkPrice).toBeUndefined();
   });
 
+  it("drops a bundle with more units than the listing's Gamma stock tag", () => {
+    renderCheckoutCard(
+      makeVariantProduct({
+        sizes: [],
+        sizeQuantities: new Map(),
+        stock: 2,
+        quantity: 10,
+      })
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "500ml" }));
+    fireEvent.click(screen.getByRole("button", { name: "1kg" }));
+    fireEvent.click(screen.getByRole("button", { name: "bulk-5" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Buy Now" }));
+
+    const props = latestCallProps(mockProductInvoiceCard);
+    expect(props.productData.selectedBulkOption).toBeUndefined();
+    expect(props.productData.bulkPrice).toBeUndefined();
+  });
+
   it("keeps the bundle during checkout when the listing updates with less stock", () => {
     const listing = (stock: number) =>
       makeProductData({

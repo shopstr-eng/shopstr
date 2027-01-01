@@ -489,4 +489,56 @@ describe("/api/listing/mint-quote", () => {
       mintUrl: "https://mint.minibits.cash/Bitcoin",
     });
   });
+
+  it("rejects sold-out Gamma stock tags even when a stale legacy quantity tag is present", async () => {
+    for (const stockTags of [
+      [["stock", "0"]],
+      [
+        ["stock", "0"],
+        ["quantity", "5"],
+      ],
+    ]) {
+      const soldOutEvent = {
+        ...productEvent,
+        tags: [...productEvent.tags, ...stockTags],
+      };
+      fetchProductByIdFromDbMock.mockResolvedValue(soldOutEvent);
+      fetchProductByDTagAndPubkeyMock.mockResolvedValue(soldOutEvent);
+      const res = createResponse();
+
+      await handler(
+        createRequest({ productId: "product-1", formType: "shipping" }),
+        res as unknown as NextApiResponse
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({ error: "Listing is sold out" });
+    }
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a bulk bundle exceeding Gamma stock even when legacy quantity is higher", async () => {
+    const limitedEvent = {
+      ...productEvent,
+      tags: [...productEvent.tags, ["stock", "2"], ["quantity", "10"]],
+    };
+    fetchProductByIdFromDbMock.mockResolvedValue(limitedEvent);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(limitedEvent);
+    const res = createResponse();
+
+    await handler(
+      createRequest({
+        productId: "product-1",
+        formType: "shipping",
+        selectedBulkOption: 3,
+      }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.jsonBody).toEqual({
+      error: "Insufficient stock for this bundle",
+    });
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+  });
 });

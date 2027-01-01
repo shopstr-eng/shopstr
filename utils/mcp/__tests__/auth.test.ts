@@ -300,7 +300,7 @@ describe("MCP auth helpers", () => {
       await initializeApiKeysTable();
 
       expect(mockConnect).toHaveBeenCalledTimes(1);
-      expect(mockQuery).toHaveBeenCalledTimes(5);
+      expect(mockQuery).toHaveBeenCalledTimes(6);
       expect(mockQuery.mock.calls[0]?.[0]).toContain(
         "CREATE TABLE IF NOT EXISTS mcp_api_keys"
       );
@@ -308,10 +308,13 @@ describe("MCP auth helpers", () => {
         "ADD COLUMN IF NOT EXISTS order_id"
       );
       expect(mockQuery.mock.calls[2]?.[0]).toContain(
+        "ADD COLUMN IF NOT EXISTS mint_outputs"
+      );
+      expect(mockQuery.mock.calls[3]?.[0]).toContain(
         "ADD COLUMN IF NOT EXISTS encrypted_nsec"
       );
-      expect(mockQuery.mock.calls[3]?.[0]).toContain("DROP CONSTRAINT");
-      expect(mockQuery.mock.calls[4]?.[0]).toContain("ADD CONSTRAINT");
+      expect(mockQuery.mock.calls[4]?.[0]).toContain("DROP CONSTRAINT");
+      expect(mockQuery.mock.calls[5]?.[0]).toContain("ADD CONSTRAINT");
       expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 
@@ -319,13 +322,14 @@ describe("MCP auth helpers", () => {
       mockQuery
         .mockResolvedValueOnce({}) // main CREATE TABLE block
         .mockResolvedValueOnce({}) // order_id migration
+        .mockResolvedValueOnce({}) // mint_outputs migration
         .mockRejectedValueOnce(new Error("column exists")) // encrypted_nsec migration
         .mockResolvedValueOnce({}) // DROP CONSTRAINT
         .mockResolvedValueOnce({}); // ADD CONSTRAINT
 
       await expect(initializeApiKeysTable()).resolves.toBeUndefined();
 
-      expect(mockQuery).toHaveBeenCalledTimes(5);
+      expect(mockQuery).toHaveBeenCalledTimes(6);
       expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 
@@ -333,12 +337,13 @@ describe("MCP auth helpers", () => {
       mockQuery
         .mockResolvedValueOnce({}) // main CREATE TABLE block
         .mockResolvedValueOnce({}) // order_id migration
-        .mockResolvedValueOnce({}) // ADD COLUMN
+        .mockResolvedValueOnce({}) // mint_outputs migration
+        .mockResolvedValueOnce({}) // encrypted_nsec migration
         .mockRejectedValueOnce(new Error("constraint missing")); // DROP CONSTRAINT throws, ADD CONSTRAINT never runs
 
       await expect(initializeApiKeysTable()).resolves.toBeUndefined();
 
-      expect(mockQuery).toHaveBeenCalledTimes(4);
+      expect(mockQuery).toHaveBeenCalledTimes(5);
       expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 

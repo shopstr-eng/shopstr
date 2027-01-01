@@ -775,6 +775,13 @@ describe("getDefaultRelays", () => {
     expect(relays.length).toBeGreaterThan(0);
     relays.forEach((relay) => expect(relay).toMatch(/^wss:\/\//));
   });
+
+  it("excludes dead or publish-only relays (relay.nostr.band and blastr)", () => {
+    const relays = getDefaultRelays();
+    expect(relays).not.toContain("wss://relay.nostr.band");
+    expect(relays.some((r) => r.includes("relay.nostr.band"))).toBe(false);
+    expect(relays.some((r) => r.includes("sendit.nosflare.com"))).toBe(false);
+  });
 });
 
 describe("getDefaultMint", () => {

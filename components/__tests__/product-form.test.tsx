@@ -66,7 +66,7 @@ jest.mock("@heroui/react", () => {
     }) => (
       <input
         aria-label={label}
-        defaultValue={[...(selectedKeys ?? defaultSelectedKeys ?? [])].join()}
+        value={[...(selectedKeys ?? defaultSelectedKeys ?? [])].join()}
         onChange={onChange}
       />
     ),
@@ -108,8 +108,8 @@ jest.mock("react-responsive-carousel", () => ({
 jest.mock(
   "../utility-components/dropdowns/location-dropdown",
   () =>
-    ({ onChange }: ComponentProps<"input">) => (
-      <input aria-label="Location" onChange={onChange} />
+    ({ onChange, value }: ComponentProps<"input">) => (
+      <input aria-label="Location" value={value ?? ""} onChange={onChange} />
     )
 );
 jest.mock(
@@ -271,6 +271,40 @@ it("turns off flash sale broadcasting when the seller hides a listing", async ()
   expect(finalizeAndSendNostrEvent).not.toHaveBeenCalled();
 });
 
+it("gives separate listings with the same name different addresses", async () => {
+  jest.mocked(PostListing).mockResolvedValue(previousEvent);
+  renderWithCheckoutContext(
+    <ProductForm showModal handleModalToggle={jest.fn()} />,
+    { signer: { pubkey: previousEvent.pubkey } }
+  );
+  for (const description of ["Blue ceramic mug", "Green ceramic mug"]) {
+    fireEvent.click(screen.getAllByRole("button", { name: "Upload" })[0]!);
+    for (const [field, value] of Object.entries({
+      "Product name": "Mug",
+      Description: description,
+      Price: "500",
+      Location: "USA",
+      Category: "Art",
+    })) {
+      fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "List Product" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Product name")).toHaveValue("")
+    );
+  }
+
+  const addresses = jest.mocked(PostListing).mock.calls.map(([tags]) => {
+    const d = tags.find(([key]) => key === "d")?.[1];
+    expect(d).toBeTruthy();
+    expect(tags.find(([key]) => key === "client")?.[2]).toBe(
+      `31990:${previousEvent.pubkey}:${d}`
+    );
+    return d;
+  });
+  expect(new Set(addresses).size).toBe(2);
+});
+
 it("publishes an edit at the same address and only removes the old card locally", async () => {
   const { handleDelete, removeDeletedProductEvent } = await saveEdit(
     previousEvent,
@@ -323,6 +357,97 @@ it.each(["0", "0.5"])(
     expect(PostListing).not.toHaveBeenCalled();
   }
 );
+
+describe("listings without a valid price or currency", () => {
+  function renderPriceEdit(priceTag?: string[]) {
+    const event = {
+      ...previousEvent,
+      tags: [...previousEvent.tags, ...(priceTag ? [priceTag] : [])],
+    };
+    const parsed = parseTags(event)!;
+    renderEdit(event, "my-listing", {
+      price: parsed.price,
+      currency: parsed.currency,
+    });
+  }
+  const priceInput = () => screen.getByRole("spinbutton", { name: "Price" });
+
+  it("edits a listing with no currency in the default currency", async () => {
+    renderPriceEdit(["price", "25"]);
+    expect(priceInput()).toHaveValue(25);
+    expect(screen.getByRole("combobox")).toHaveValue("SAT");
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+      "price",
+      "25",
+      "SAT",
+    ]);
+  });
+
+  it.each([
+    ["no price tag", undefined, "SAT"],
+    ["an invalid price", ["price", "ask me", "USD"], "USD"],
+  ])(
+    "asks for a price when the listing has %s",
+    async (_case, priceTag, currency) => {
+      renderPriceEdit(priceTag);
+      expect(priceInput()).toHaveValue(null);
+      submitEdit();
+      expect(
+        await screen.findByText("A price is required.")
+      ).toBeInTheDocument();
+      expect(PostListing).not.toHaveBeenCalled();
+
+      fireEvent.change(priceInput(), { target: { value: "40" } });
+      submitEdit();
+      await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+      expect(
+        jest
+          .mocked(PostListing)
+          .mock.calls[0]![0].filter(([name]) => name === "price")
+      ).toEqual([["price", "40", currency]]);
+    }
+  );
+
+  it.each([
+    ["BTC", ["price", "0.5", "BTC"]],
+    ["usd", ["price", "25", "usd"]],
+  ])(
+    "shows and publishes the unlisted currency %s",
+    async (currency, priceTag) => {
+      renderPriceEdit(priceTag);
+      expect(screen.getByRole("combobox")).toHaveValue(currency);
+
+      fireEvent.change(priceInput(), { target: { value: "50000" } });
+      submitEdit();
+      await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+      expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+        "price",
+        "50000",
+        currency,
+      ]);
+    }
+  );
+
+  it("lets the seller switch from an unlisted currency", async () => {
+    renderPriceEdit(["price", "0.5", "BTC"]);
+    fireEvent.change(priceInput(), { target: { value: "50000" } });
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "SAT" },
+    });
+    expect(screen.getByRole("combobox")).toHaveValue("SAT");
+    submitEdit();
+
+    await waitFor(() => expect(PostListing).toHaveBeenCalledTimes(1));
+    expect(jest.mocked(PostListing).mock.calls[0]![0]).toContainEqual([
+      "price",
+      "50000",
+      "SAT",
+    ]);
+  });
+});
 
 it("keeps a listing sold out after a description edit", async () => {
   renderEdit(
@@ -665,6 +790,25 @@ describe("saved tags", () => {
         "content-warning L l shipping_option shipping_option " +
         "subscription_frequency a"
     );
+  });
+
+  it("starts Quantity from Gamma stock and drops stale stock when restocking to the old quantity value", async () => {
+    const event = {
+      ...previousEvent,
+      tags: [...formTags, ["stock", "0"]],
+    };
+    renderEdit(event, "my-listing", parseTags(event));
+    toggleAdditionalOptions();
+
+    expect(screen.getByLabelText("Quantity")).toHaveValue(0);
+
+    change("Quantity", "5");
+    submitEdit();
+
+    const tags = await savedTags();
+    expect(tags.some(([name]) => name === "stock")).toBe(false);
+    expect(tags).toEqual(expect.arrayContaining([["quantity", "5"]]));
+    expect(parseTags({ ...previousEvent, tags })?.stock).toBe(5);
   });
 
   it("writes the same tags as before for a new listing", async () => {

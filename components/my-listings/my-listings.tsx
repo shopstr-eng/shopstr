@@ -1,9 +1,9 @@
 import router from "next/router";
-import { useContext, useState, useEffect, useRef } from "react";
+import { useCallback, useContext, useState, useEffect, useRef } from "react";
 import DisplayProducts from "../display-products";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
-import { Button, useDisclosure } from "@heroui/react";
-import { Bars3Icon } from "@heroicons/react/24/outline";
+import { Button, Input, useDisclosure } from "@heroui/react";
+import { Bars3Icon, MagnifyingGlassIcon } from "@heroicons/react/24/outline";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import SignInModal from "../sign-in/SignInModal";
 import { ShopMapContext } from "@/utils/context/context";
@@ -11,6 +11,11 @@ import { ShopProfile } from "../../utils/types/types";
 import { sanitizeUrl } from "@braintree/sanitize-url";
 import SideShopNav from "../home/side-shop-nav";
 import DiscountCodes from "./discount-codes";
+import { useDebounce } from "@/utils/hooks/useDebounce";
+import {
+  MyListingStatusCounts,
+  MyListingStatusFilter,
+} from "@/utils/parsers/product-filter-helpers";
 
 const MyListingsPage = () => {
   const { pubkey: usersPubkey } = useContext(SignerContext);
@@ -22,6 +27,38 @@ const MyListingsPage = () => {
     new Set<string>([])
   );
   const [categories, setCategories] = useState([""]);
+  const [listingSearch, setListingSearch] = useState("");
+  const debouncedSearch = useDebounce(listingSearch, 500);
+  const [statusFilter, setStatusFilter] =
+    useState<MyListingStatusFilter>("all");
+  const [listingCounts, setListingCounts] = useState<MyListingStatusCounts>({
+    all: 0,
+    active: 0,
+    sold: 0,
+    hidden: 0,
+    outdated: 0,
+  });
+
+  const handleListingCountsChange = useCallback(
+    (next: MyListingStatusCounts) => {
+      setListingCounts((prev) =>
+        prev.all === next.all &&
+        prev.active === next.active &&
+        prev.sold === next.sold &&
+        prev.hidden === next.hidden &&
+        prev.outdated === next.outdated
+          ? prev
+          : next
+      );
+    },
+    []
+  );
+
+  const handleClearListingFilters = useCallback(() => {
+    setListingSearch("");
+    setSelectedCategories(new Set<string>([]));
+    setStatusFilter("all");
+  }, []);
 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
@@ -276,14 +313,80 @@ const MyListingsPage = () => {
             />
           )}
           {usersPubkey && selectedSection === "Listings" && (
-            <DisplayProducts
-              focusedPubkey={usersPubkey}
-              selectedCategories={selectedCategories}
-              selectedLocation={""}
-              selectedSearch={""}
-              isMyListings={true}
-              setCategories={setCategories}
-            />
+            <div className="flex w-full flex-col">
+              <div className="flex flex-col gap-3 px-4 pt-3 pb-1 md:pl-4">
+                <Input
+                  aria-label="Search my listings"
+                  className="text-light-text dark:text-dark-text max-w-md"
+                  isClearable
+                  placeholder="Search listings by title, description, or price..."
+                  startContent={
+                    <MagnifyingGlassIcon
+                      aria-hidden="true"
+                      className="h-4 w-4 text-gray-400"
+                    />
+                  }
+                  value={listingSearch}
+                  onChange={(e) => setListingSearch(e.target.value)}
+                  onClear={() => setListingSearch("")}
+                />
+                <div
+                  className="flex flex-wrap items-center gap-2"
+                  role="group"
+                  aria-label="Filter listings by status"
+                >
+                  {(
+                    [
+                      { key: "all", label: "All", count: listingCounts.all },
+                      {
+                        key: "active",
+                        label: "Active",
+                        count: listingCounts.active,
+                      },
+                      { key: "sold", label: "Sold", count: listingCounts.sold },
+                      {
+                        key: "hidden",
+                        label: "Hidden",
+                        count: listingCounts.hidden,
+                      },
+                      {
+                        key: "outdated",
+                        label: "Outdated",
+                        count: listingCounts.outdated,
+                      },
+                    ] as const
+                  ).map(({ key, label, count }) => {
+                    const isActive = statusFilter === key;
+                    return (
+                      <Button
+                        key={key}
+                        aria-pressed={isActive}
+                        size="sm"
+                        className={
+                          isActive
+                            ? SHOPSTRBUTTONCLASSNAMES
+                            : "bg-light-fg dark:bg-dark-fg text-light-text dark:text-dark-text"
+                        }
+                        onClick={() => setStatusFilter(key)}
+                      >
+                        {label} ({count})
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+              <DisplayProducts
+                focusedPubkey={usersPubkey}
+                selectedCategories={selectedCategories}
+                selectedLocation={""}
+                selectedSearch={debouncedSearch}
+                statusFilter={statusFilter}
+                isMyListings={true}
+                setCategories={setCategories}
+                onMyListingsCountsChange={handleListingCountsChange}
+                onClearFilters={handleClearListingFilters}
+              />
+            </div>
           )}
           {selectedSection === "About" && shopAboutContent && (
             <div className="text-light-text dark:text-dark-text flex w-full flex-col justify-start bg-transparent px-4 py-8">

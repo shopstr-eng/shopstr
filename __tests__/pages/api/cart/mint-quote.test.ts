@@ -934,4 +934,57 @@ describe("/api/cart/mint-quote", () => {
     expect(loadMintMock).not.toHaveBeenCalled();
     expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
   });
+
+  it("rejects cart items that are sold out or over stock via Gamma stock tags", async () => {
+    const soldOutProduct = makeProductEvent({
+      id: "prod-stock-zero",
+      pubkey: "seller-1",
+      dTag: "d-stock-zero",
+      price: 100,
+      shippingType: "Free",
+      extraTags: [
+        ["stock", "0"],
+        ["quantity", "5"],
+      ],
+    });
+    fetchProductByIdFromDbMock.mockResolvedValue(soldOutProduct);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(soldOutProduct);
+
+    const soldOutRes = createResponse();
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-stock-zero", quantity: 1 }],
+        formType: "shipping",
+      }),
+      soldOutRes as unknown as NextApiResponse
+    );
+    expect(soldOutRes.statusCode).toBe(400);
+    expect(soldOutRes.jsonBody).toEqual({ error: "Listing is sold out" });
+
+    const limitedProduct = makeProductEvent({
+      id: "prod-stock-limited",
+      pubkey: "seller-1",
+      dTag: "d-stock-limited",
+      price: 100,
+      shippingType: "Free",
+      extraTags: [
+        ["stock", "2"],
+        ["quantity", "10"],
+      ],
+    });
+    fetchProductByIdFromDbMock.mockResolvedValue(limitedProduct);
+    fetchProductByDTagAndPubkeyMock.mockResolvedValue(limitedProduct);
+
+    const overStockRes = createResponse();
+    await handler(
+      createRequest({
+        items: [{ productId: "prod-stock-limited", quantity: 3 }],
+        formType: "shipping",
+      }),
+      overStockRes as unknown as NextApiResponse
+    );
+    expect(overStockRes.statusCode).toBe(400);
+    expect(overStockRes.jsonBody.error).toMatch(/Insufficient stock/i);
+    expect(createMintQuoteBolt11Mock).not.toHaveBeenCalled();
+  });
 });

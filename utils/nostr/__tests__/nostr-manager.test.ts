@@ -400,5 +400,47 @@ describe("NostrManager", () => {
       ]);
       mgr.close();
     });
+
+    it("tracks respondedRelays separately from failed relays in fetchWithRelayStatus and evaluates hasRelayQuorum", async () => {
+      const { hasRelayQuorum } = await import("../nostr-manager");
+      for (let i = 0; i < 5; i++) {
+        fakePoolInstance.subscribeMap.mockReturnValueOnce({ close: jest.fn() });
+      }
+
+      const promise = mgr.fetchWithRelayStatus(
+        [{ kinds: [0] }],
+        {},
+        ["r1", "r2", "r3", "r4", "r5"],
+        1234
+      );
+      await waitForSubscribeMap();
+
+      const calls = fakePoolInstance.subscribeMap.mock.calls;
+      calls[0][1].onevent({ id: "profile-1" });
+      calls[0][1].oneose();
+      calls[1][1].oneose();
+      calls[2][1].oneose();
+      // Simulate subscribeMap firing synthetic oneose immediately before onclose on failure.
+      calls[3][1].oneose();
+      calls[3][1].onclose(["error"]);
+      calls[4][1].oneose();
+      calls[4][1].onclose(["error"]);
+
+      const result = await promise;
+      expect(result).toEqual({
+        events: [{ id: "profile-1" }],
+        complete: false,
+        respondedRelays: 3,
+        totalRelays: 5,
+      });
+      expect(hasRelayQuorum(result)).toBe(true);
+      expect(
+        hasRelayQuorum({
+          complete: false,
+          respondedRelays: 2,
+          totalRelays: 5,
+        })
+      ).toBe(false);
+    });
   });
 });
