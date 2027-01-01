@@ -1387,6 +1387,7 @@ export const fetchGiftWrappedChatsAndMessages = async (
             subject !== "payment-change" &&
             subject !== "order-receipt" &&
             subject !== "shipping-info" &&
+            subject !== "order-completed" &&
             subject !== RETURN_REQUEST_SUBJECT &&
             subject !== ADDRESS_CHANGE_SUBJECT &&
             subject !== "zapsnag-order"

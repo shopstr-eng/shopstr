@@ -228,6 +228,42 @@ export function readAddressChange(
   return { orderId, sellerPubkey, address, event };
 }
 
+export type OrderShipment = {
+  orderId: string;
+  buyerPubkey: string;
+  tracking: string;
+  carrier: string;
+  event: NostrMessageEvent;
+};
+
+/** Reads a shipping update. The caller must check who sent it. */
+export function readOrderShipment(
+  event: NostrMessageEvent
+): OrderShipment | null {
+  const tags = buildTagMap(event);
+  const orderId = tags.get("order");
+  const buyerPubkey = tags.get("p");
+  const tracking = tags.get("tracking")?.trim();
+  if (
+    event.kind !== 14 ||
+    tags.get("subject") !== "shipping-info" ||
+    !orderId ||
+    !buyerPubkey ||
+    !tracking ||
+    !event.id ||
+    !Number.isFinite(event.created_at)
+  ) {
+    return null;
+  }
+  return {
+    orderId,
+    buyerPubkey,
+    tracking,
+    carrier: tags.get("carrier")?.trim() ?? "",
+    event,
+  };
+}
+
 export type ShippingInfo = {
   tracking: string;
   carrier: string;

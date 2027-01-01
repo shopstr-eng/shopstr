@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import { getSatoshiValue } from "@getalby/lightning-tools";
@@ -17,14 +18,15 @@ import {
 import type { NostrEvent, NostrMessageEvent } from "@/utils/types/types";
 import type { StoredHodlOrder } from "@/utils/db/hodl-order-store";
 import { fetchGiftWrappedChatsAndMessages } from "@/utils/nostr/fetch-service";
-import { constructGiftWrappedEvent } from "@/utils/nostr/gift-wrap";
+import {
+  constructGiftWrappedEvent,
+  createGiftWrapEvent,
+} from "@/utils/nostr/gift-wrap";
 import {
   buildEcashPaymentMessage,
   buildLightningPaymentMessage,
   buildPaymentEventOptions,
 } from "@/utils/payments/checkout-messages";
-import { generateKeys } from "@/utils/nostr/key-utilities";
-import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import type { NostrManager } from "@/utils/nostr/nostr-manager";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import {
@@ -50,10 +52,6 @@ jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   ...jest.requireActual("@/utils/nostr/nostr-helper-functions"),
   publishReviewEvent: (...args: unknown[]) => publishReviewEventMock(...args),
   deleteEvent: (...args: unknown[]) => deleteEventMock(...args),
-}));
-
-jest.mock("@/utils/nostr/key-utilities", () => ({
-  generateKeys: jest.fn(async () => ({ nsec: "nsec", npub: "npub" })),
 }));
 
 jest.mock("@/utils/cashu/p2pk-escrow-records", () => ({
@@ -153,7 +151,7 @@ function updateStatusCalls() {
     .map(([, init]) => JSON.parse(init.body));
 }
 
-function renderDashboard(
+function dashboard(
   viewer: string,
   messages: NostrMessageEvent[],
   {
@@ -175,7 +173,7 @@ function renderDashboard(
   } = {}
 ) {
   const chatsMap = new Map<string, NostrMessageEvent[]>([["chat", messages]]);
-  return render(
+  return (
     <SignerContext.Provider
       value={
         {
@@ -218,6 +216,47 @@ function renderDashboard(
       </NostrContext.Provider>
     </SignerContext.Provider>
   );
+}
+
+const renderDashboard = (...args: Parameters<typeof dashboard>) =>
+  render(dashboard(...args));
+
+function signerFor(key: Uint8Array): NostrSigner {
+  const pubkey = getPublicKey(key);
+  return {
+    connect: async () => pubkey,
+    getPubKey: async () => pubkey,
+    sign: async (event) => finalizeEvent(event, key),
+    encrypt: async (recipient, message) =>
+      nip44.encrypt(message, nip44.getConversationKey(key, recipient)),
+    decrypt: async (sender, ciphertext) =>
+      nip44.decrypt(ciphertext, nip44.getConversationKey(key, sender)),
+    close: async () => {},
+    toJSON: () => ({}),
+  };
+}
+
+async function loadInbox(wrap: NostrEvent, signer: NostrSigner) {
+  const nostr = {
+    fetch: jest.fn().mockResolvedValue([wrap]),
+    fetchWithStatus: jest.fn().mockResolvedValue({
+      events: [wrap],
+      complete: true,
+    }),
+  };
+  const editChatContext = jest.fn();
+  await fetchGiftWrappedChatsAndMessages(
+    nostr as unknown as NostrManager,
+    signer,
+    ["wss://relay.example"],
+    editChatContext,
+    await signer.getPubKey()
+  );
+  const inbox = editChatContext.mock.calls[0]?.[0] as Map<
+    string,
+    NostrMessageEvent[]
+  >;
+  return Array.from(inbox.values()).flat();
 }
 
 async function expectStatus(status: string) {
@@ -573,44 +612,6 @@ describe("OrdersDashboard status trust", () => {
 describe("OrdersDashboard buyer requests", () => {
   const receipt = () => orderMessage(ALICE, { subject: "order-receipt" });
   const accepted = [{ status: "fulfilled", value: "accepted" }];
-
-  function signerFor(key: Uint8Array): NostrSigner {
-    const pubkey = getPublicKey(key);
-    return {
-      connect: async () => pubkey,
-      getPubKey: async () => pubkey,
-      sign: async (event) => finalizeEvent(event, key),
-      encrypt: async (recipient, message) =>
-        nip44.encrypt(message, nip44.getConversationKey(key, recipient)),
-      decrypt: async (sender, ciphertext) =>
-        nip44.decrypt(ciphertext, nip44.getConversationKey(key, sender)),
-      close: async () => {},
-      toJSON: () => ({}),
-    };
-  }
-
-  async function loadInbox(wrap: NostrEvent, signer: NostrSigner) {
-    const nostr = {
-      fetch: jest.fn().mockResolvedValue([wrap]),
-      fetchWithStatus: jest.fn().mockResolvedValue({
-        events: [wrap],
-        complete: true,
-      }),
-    };
-    const editChatContext = jest.fn();
-    await fetchGiftWrappedChatsAndMessages(
-      nostr as unknown as NostrManager,
-      signer,
-      ["wss://relay.example"],
-      editChatContext,
-      await signer.getPubKey()
-    );
-    const inbox = editChatContext.mock.calls[0]?.[0] as Map<
-      string,
-      NostrMessageEvent[]
-    >;
-    return Array.from(inbox.values()).flat();
-  }
 
   function request(
     sender: string,
@@ -1479,47 +1480,6 @@ describe("OrdersDashboard seller payouts", () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it("includes the purchased quantity in the published shipping message", async () => {
-    for (const fill of [3, 4]) {
-      const key = new Uint8Array(32).fill(fill);
-      jest.mocked(generateKeys).mockResolvedValueOnce({
-        nsec: nip19.nsecEncode(key),
-        npub: nip19.npubEncode(getPublicKey(key)),
-      });
-    }
-    const payment = payout("ecash", "20000");
-    payment.tags.find(([tag]) => tag === "item")?.push("3");
-    const publish = jest
-      .fn()
-      .mockResolvedValue([{ status: "fulfilled", value: "accepted" }]);
-    renderDashboard(BOB, [payment], { ...sellerView, nostr: { publish } });
-
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Send Shipping Update" })
-    );
-    await userEvent.type(screen.getByLabelText(/Expected Delivery Time/i), "5");
-    await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
-    await userEvent.type(screen.getByLabelText(/Tracking Number/i), "12345XYZ");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Confirm Shipping" })
-    );
-
-    await waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
-    const wrap: NostrEvent = publish.mock.calls[0]?.[0];
-    await expect(
-      unwrapGiftWrap(wrap, {
-        decrypt: (pubkey, content) =>
-          nip44.decrypt(content, nip44.getConversationKey(buyerKey, pubkey)),
-      })
-    ).resolves.toMatchObject({
-      tags: expect.arrayContaining([
-        ["subject", "shipping-info"],
-        ["order", ORDER_ID],
-        ["item", PRODUCT_ADDRESS, "3"],
-      ]),
-    });
-  });
-
   it("still uses the amount saved with a Lightning escrow order", async () => {
     const escrow: StoredHodlOrder = {
       paymentHash: ORDER_ID.replaceAll("-", "").padStart(64, "0"),
@@ -1549,6 +1509,183 @@ describe("OrdersDashboard seller payouts", () => {
         name: new Date(escrow.createdAt * 1000).toLocaleDateString(),
       })
     ).toBeInTheDocument();
+  });
+});
+
+describe("OrdersDashboard shipping updates", () => {
+  const search = "Search by Order ID, product, pubkey/npub, or tracking...";
+  const paidOrder = () => orderMessage(ALICE, { subject: "order-payment" });
+
+  function shipment(
+    sender: string,
+    tracking: string,
+    options: { buyer?: string; createdAt?: number } = {}
+  ): NostrMessageEvent {
+    const message = orderMessage(sender, {
+      subject: "shipping-info",
+      status: "shipped",
+      createdAt: options.createdAt,
+    });
+    message.tags.push(
+      ["p", options.buyer ?? ALICE],
+      ["tracking", tracking],
+      ["carrier", "UPS"]
+    );
+    return message;
+  }
+
+  async function sendShippingUpdate() {
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Send Shipping Update" })
+    );
+    await userEvent.type(screen.getByLabelText(/Expected Delivery Time/i), "5");
+    await userEvent.type(screen.getByLabelText(/Shipping Carrier/i), "UPS");
+    await userEvent.type(screen.getByLabelText(/Tracking Number/i), "1Z999AA1");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm Shipping" })
+    );
+  }
+
+  async function findByTracking(tracking: string) {
+    const input = await screen.findByPlaceholderText(search);
+    await userEvent.clear(input);
+    await userEvent.type(input, tracking);
+    return screen.queryByText("No orders match your filters") === null;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    fetchOrderParticipantsMock.mockResolvedValue(trustedOrder);
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.startsWith("/api/db/fetch-messages")
+          ? []
+          : { orders: [], statuses: {} },
+    }));
+    global.fetch = fetchMock as typeof fetch;
+  });
+
+  it("sends an update that both parties find by its tracking number", async () => {
+    const publish = jest
+      .fn()
+      .mockResolvedValue([{ status: "fulfilled", value: "accepted" }]);
+    const payment = paidOrder();
+    payment.tags.find(([tag]) => tag === "item")?.push("3");
+    const seller = renderDashboard(BOB, [payment], {
+      sellerOnly: true,
+      signer: signerFor(sellerKey),
+      nostr: { publish },
+    });
+
+    await sendShippingUpdate();
+    await waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("shipped")).toBeInTheDocument();
+    const wraps = publish.mock.calls.map(([wrap]) => wrap);
+    seller.unmount();
+
+    for (const [index, key] of [buyerKey, sellerKey].entries()) {
+      const messages = await loadInbox(wraps[index], signerFor(key));
+      expect(messages[0]?.tags).toEqual(
+        expect.arrayContaining([
+          ["subject", "shipping-info"],
+          ["order", ORDER_ID],
+          ["item", PRODUCT_ADDRESS, "3"],
+        ])
+      );
+      const reloaded = renderDashboard(getPublicKey(key), [
+        paidOrder(),
+        ...messages,
+      ]);
+      expect(await screen.findByText("shipped")).toBeInTheDocument();
+      expect(screen.getByText("UPS: 1Z999AA1")).toBeInTheDocument();
+      expect(await findByTracking("1Z999AA1")).toBe(true);
+      reloaded.unmount();
+    }
+  });
+
+  it.each(["oldest first", "newest first"])(
+    "uses only the seller's newest tracking number, received %s",
+    async (order) => {
+      const shipments = [
+        shipment(BOB, "OLD-0001", { createdAt: 100 }),
+        shipment(BOB, "NEW-0002", { createdAt: 101 }),
+        shipment(BOB, "OTHER-BUYER", { buyer: MALLORY, createdAt: 102 }),
+        shipment(ALICE, "FROM-BUYER", { createdAt: 103 }),
+        shipment(MALLORY, "FROM-STRANGER", { createdAt: 104 }),
+      ];
+      if (order === "newest first") shipments.reverse();
+      renderDashboard(ALICE, [paidOrder(), ...shipments]);
+
+      await screen.findByText("shipped");
+      expect(screen.getByText("UPS: NEW-0002")).toBeInTheDocument();
+      expect(await findByTracking("NEW-0002")).toBe(true);
+      for (const { tags } of shipments) {
+        const tracking = tags.find(([key]) => key === "tracking")![1]!;
+        if (tracking === "NEW-0002") continue;
+        expect(await findByTracking(tracking)).toBe(false);
+      }
+    }
+  );
+
+  it("keeps an unverified order shipped when the saved status is still pending", async () => {
+    fetchOrderParticipantsMock.mockResolvedValue({});
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url === "/api/db/get-order-statuses"
+          ? { statuses: { [ORDER_ID]: "pending" } }
+          : { orders: [], statuses: {} },
+    }));
+    const listed = [orderMessage(ALICE, { subject: "order-receipt" })];
+    const publish = jest
+      .fn()
+      .mockResolvedValue([{ status: "fulfilled", value: "accepted" }]);
+
+    function Page() {
+      const [messages, setMessages] = useState(listed);
+      return dashboard(BOB, messages, {
+        sellerOnly: true,
+        signer: signerFor(sellerKey),
+        nostr: { publish },
+        addNewlyCreatedMessageEvent: jest.fn((message) =>
+          setMessages((current) => [...current, message])
+        ),
+      });
+    }
+    render(<Page />);
+    await sendShippingUpdate();
+
+    expect(await screen.findByText("shipped")).toBeInTheDocument();
+    const statusLoads = () =>
+      fetchMock.mock.calls.filter(
+        ([url]) => url === "/api/db/get-order-statuses"
+      ).length;
+    await waitFor(() => expect(statusLoads()).toBeGreaterThan(1));
+    await act(async () => {});
+    expect(screen.getByText("shipped")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Send Shipping Update" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the order as completed when the seller's message arrives", async () => {
+    const rumor = await constructGiftWrappedEvent(
+      BOB,
+      ALICE,
+      "Your order has been completed.",
+      "order-completed",
+      { isOrder: true, orderId: ORDER_ID, status: "completed" }
+    );
+    const wrap = await createGiftWrapEvent(JSON.stringify(rumor), ALICE, {
+      signer: signerFor(sellerKey),
+    });
+    const messages = await loadInbox(wrap, signerFor(buyerKey));
+    renderDashboard(ALICE, [paidOrder(), ...messages]);
+
+    expect(await screen.findByText("completed")).toBeInTheDocument();
   });
 });
 
