@@ -44,6 +44,10 @@ import { NostrManager } from "@/utils/nostr/nostr-manager";
 import { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import {
+  getQuarantinedSwapProofKeys,
+  proofKey,
+} from "@/utils/cashu/pending-wallet-swaps";
+import {
   ADDRESS_CHANGE_SUBJECT,
   RETURN_REQUEST_SUBJECT,
 } from "@/utils/messages/order-message-utils";
@@ -2547,8 +2551,15 @@ export const fetchCashuWallet = async (
         }
       }
 
-      // Final deduplication
+      // Final deduplication (exclude proofs currently quarantined in PENDING_WALLET_SWAPS)
       cashuProofs = getUniqueProofs(cashuProofs);
+      const quarantinedKeys = getQuarantinedSwapProofKeys(userPubkey);
+      if (quarantinedKeys.size > 0) {
+        cashuProofs = cashuProofs.filter((proof) => {
+          const key = proofKey(proof);
+          return !key || !quarantinedKeys.has(key);
+        });
+      }
 
       const walletKeys = {
         cashuPubkey: latestKeypair?.cashuPubkey,

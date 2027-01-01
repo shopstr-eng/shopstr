@@ -5,8 +5,13 @@ import {
   AmountLike,
   SendConfig,
   OutputConfig,
+  OutputData,
+  OutputType,
+  SerializedOutputData,
+  SwapPreview,
 } from "@cashu/cashu-ts";
 import { withMintRetry, MintRetryOptions } from "./mint-retry-service";
+import { cashuAmountToNumber, sumProofAmounts } from "./proof-amount";
 
 /**
  * Outcome of a `safeSwap` call. The `status` field reflects the **mint's
@@ -26,14 +31,47 @@ import { withMintRetry, MintRetryOptions } from "./mint-retry-service";
  */
 export type SwapOutcomeStatus = "swapped" | "unswapped" | "unknown";
 
+export interface SerializedSwapOutputs {
+  keysetId: string;
+  keepOutputs: SerializedOutputData[];
+  sendOutputs: SerializedOutputData[];
+}
+
 export interface SwapOutcome {
   status: SwapOutcomeStatus;
   /** Present when `status === "swapped"`. */
   keep: Proof[];
   /** Present when `status === "swapped"`. */
   send: Proof[];
+  /** Exact subset of inputProofs consumed or targeted by this swap attempt. */
+  selectedInputs?: Proof[];
+  /** Serialized swap outputs saved before completeSwap so NUT-09 can recover spent swaps. */
+  pendingOutputs?: SerializedSwapOutputs;
   /** Diagnostic message describing the outcome path. */
   errorMessage?: string;
+}
+
+function getLocalProofKey(proof: Partial<Proof>): string | undefined {
+  return proof.secret || proof.C;
+}
+
+function isDefaultRandomOutput(cfg?: OutputType): boolean {
+  return (
+    !cfg ||
+    (cfg.type === "random" &&
+      (!cfg.denominations || cfg.denominations.length === 0))
+  );
+}
+
+function serializeSwapOutputs(
+  swap: SwapPreview
+): SerializedSwapOutputs | undefined {
+  if (typeof OutputData?.serialize !== "function") return undefined;
+  return {
+    keysetId: swap.keysetId,
+    keepOutputs: (swap.keepOutputs ?? []).map((od) => OutputData.serialize(od)),
+    sendOutputs: (swap.sendOutputs ?? []).map((od) => OutputData.serialize(od)),
+  };
 }
 
 const DEFAULT_SWAP_OPTS: Required<
@@ -85,8 +123,106 @@ export async function safeSwap(
   const swapOpts = { ...DEFAULT_SWAP_OPTS, ...options.swapRetry };
   const checkOpts = { ...DEFAULT_CHECK_OPTS, ...options.checkRetry };
 
+  if (!inputProofs || inputProofs.length === 0) {
+    return {
+      status: "unswapped",
+      keep: [],
+      send: [],
+      selectedInputs: [],
+      errorMessage: "No proofs available for swap",
+    };
+  }
+
+  let swapInputs: Proof[] = inputProofs;
+  let pendingOutputs: SerializedSwapOutputs | undefined;
+
   let originalError: unknown;
   try {
+    // Replicate cashu-ts Wallet.send() exactMatch offline guards before attempting sendOffline.
+    const defaultType =
+      typeof (wallet as { defaultOutputType?: () => OutputType })
+        .defaultOutputType === "function"
+        ? (
+            wallet as { defaultOutputType: () => OutputType }
+          ).defaultOutputType()
+        : undefined;
+    const canTryOffline =
+      typeof (wallet as { sendOffline?: unknown }).sendOffline === "function" &&
+      !options.sendConfig?.keysetId &&
+      defaultType?.type !== "deterministic" &&
+      isDefaultRandomOutput(options.outputConfig?.send) &&
+      isDefaultRandomOutput(options.outputConfig?.keep);
+
+    if (canTryOffline) {
+      try {
+        const includeFees = Boolean(options.sendConfig?.includeFees);
+        const offline = wallet.sendOffline(amount, inputProofs, {
+          ...options.sendConfig,
+          includeFees,
+          exactMatch: true,
+          requireDleq: false,
+        });
+        const sendSum = sumProofAmounts(offline.send ?? []);
+        const expectedAmount = cashuAmountToNumber(amount);
+        const canVerifyFee =
+          !includeFees ||
+          typeof (wallet as { getFeesForProofs?: unknown }).getFeesForProofs ===
+            "function";
+        if (canVerifyFee) {
+          const fee = includeFees
+            ? cashuAmountToNumber(wallet.getFeesForProofs(offline.send ?? []))
+            : 0;
+          if (sendSum === expectedAmount + fee) {
+            const keepProofs = offline.keep ?? [];
+            const keepKeys = new Set(
+              keepProofs
+                .map((p) => getLocalProofKey(p))
+                .filter((k): k is string => Boolean(k))
+            );
+            const keepSet = new Set(keepProofs);
+            const selected = inputProofs.filter((p) => {
+              const key = getLocalProofKey(p);
+              return key ? !keepKeys.has(key) : !keepSet.has(p);
+            });
+            return {
+              status: "swapped",
+              keep: keepProofs,
+              send: offline.send ?? [],
+              selectedInputs: selected,
+            };
+          }
+        }
+      } catch {
+        // Offline exact match unavailable or insufficient; continue to prepared online swap.
+      }
+    }
+
+    if (
+      typeof (wallet as { prepareSwapToSend?: unknown }).prepareSwapToSend ===
+        "function" &&
+      typeof (wallet as { completeSwap?: unknown }).completeSwap === "function"
+    ) {
+      const prepared = await wallet.prepareSwapToSend(
+        amount,
+        inputProofs,
+        options.sendConfig,
+        options.outputConfig
+      );
+      swapInputs = prepared.inputs;
+      pendingOutputs = serializeSwapOutputs(prepared);
+
+      const response = await withMintRetry(
+        () => wallet.completeSwap(prepared, options.sendConfig?.privkey),
+        swapOpts
+      );
+      return {
+        status: "swapped",
+        keep: response.keep ?? [],
+        send: response.send ?? [],
+        selectedInputs: swapInputs,
+      };
+    }
+
     const response = await withMintRetry(
       () =>
         wallet.send(
@@ -101,6 +237,7 @@ export async function safeSwap(
       status: "swapped",
       keep: response.keep ?? [],
       send: response.send ?? [],
+      selectedInputs: swapInputs,
     };
   } catch (error) {
     originalError = error;
@@ -115,6 +252,8 @@ export async function safeSwap(
   const lowered = originalMessage.toLowerCase();
   if (
     lowered.includes("insufficient") ||
+    lowered.includes("not enough") ||
+    lowered.includes("no proofs") ||
     lowered.includes("invalid proof") ||
     lowered.includes("invalid amount") ||
     lowered.includes("amount too") ||
@@ -124,15 +263,16 @@ export async function safeSwap(
       status: "unswapped",
       keep: [],
       send: [],
+      selectedInputs: swapInputs,
       errorMessage: originalMessage,
     };
   }
 
-  // Ambiguous: ask the mint whether the inputs are still spendable.
+  // Ambiguous: ask the mint whether the selected swap inputs are still spendable.
   let states: { state: CheckStateEnum }[];
   try {
     states = await withMintRetry(
-      () => wallet.checkProofsStates(inputProofs),
+      () => wallet.checkProofsStates(swapInputs),
       checkOpts
     );
   } catch (checkError) {
@@ -142,6 +282,8 @@ export async function safeSwap(
       status: "unknown",
       keep: [],
       send: [],
+      selectedInputs: swapInputs,
+      pendingOutputs,
       errorMessage: `Swap failed and follow-up state check also failed. Inputs may be spent. Original: ${originalMessage}; Check: ${checkMsg}`,
     };
   }
@@ -155,22 +297,25 @@ export async function safeSwap(
       status: "unswapped",
       keep: [],
       send: [],
+      selectedInputs: swapInputs,
       errorMessage: `Swap failed; inputs confirmed UNSPENT on mint. Original: ${originalMessage}`,
     };
   }
 
   // If any input is SPENT (or PENDING), the swap may have partially or
-  // fully succeeded but the new outputs were lost on the wire and cannot
-  // be reconstructed client-side. Surface this as `unknown` so the caller
-  // quarantines the proofs and never feeds phantom outputs into a melt.
+  // fully succeeded and new outputs may have been lost on the wire.
+  // Surface `unknown` with selectedInputs & pendingOutputs so the caller
+  // quarantines only the swap inputs and can try NUT-09 recovery later.
   return {
     status: "unknown",
     keep: [],
     send: [],
+    selectedInputs: swapInputs,
+    pendingOutputs,
     errorMessage: `Swap failed but mint reports input proofs as ${
       hasSpent ? "SPENT" : "PENDING"
     }${
       hasPending && hasSpent ? "/PENDING" : ""
-    }; new outputs are unrecoverable client-side. Original: ${originalMessage}`,
+    }; new outputs were not received by client. Original: ${originalMessage}`,
   };
 }

@@ -64,6 +64,10 @@ import {
   ShopProfile,
 } from "../utils/types/types";
 import { Proof } from "@cashu/cashu-ts";
+import {
+  getQuarantinedSwapProofKeys,
+  proofKey,
+} from "../utils/cashu/pending-wallet-swaps";
 import TopNav from "@/components/nav-top";
 import PageLoadingBar from "@/components/page-loading-bar";
 import DynamicHead from "../components/dynamic-meta-head";
@@ -1089,12 +1093,17 @@ function Shopstr({ props }: { props: AppProps }) {
 
         if (walletResult?.cashuMints?.length && walletResult.cashuProofs) {
           const { tokens: currentTokens } = getLocalStorageData();
+          const quarantinedKeys = userPubkey
+            ? getQuarantinedSwapProofKeys(userPubkey)
+            : new Set<string>();
           const mergedProofs = getUniqueProofs([
             ...(currentTokens as Proof[]),
             ...walletResult.cashuProofs,
-          ]).filter(
-            (proof) => !walletResult.spentProofSecrets?.has(proof.secret)
-          );
+          ]).filter((proof) => {
+            if (walletResult.spentProofSecrets?.has(proof.secret)) return false;
+            const key = proofKey(proof);
+            return !key || !quarantinedKeys.has(key);
+          });
 
           storage.setJson(STORAGE_KEYS.MINTS, walletResult.cashuMints);
           storage.setJson(STORAGE_KEYS.TOKENS, mergedProofs);

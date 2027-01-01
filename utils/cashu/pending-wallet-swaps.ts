@@ -1,6 +1,16 @@
-import type { Proof, Wallet as CashuWallet } from "@cashu/cashu-ts";
+import {
+  OutputData,
+  type Proof,
+  type SerializedBlindedSignature,
+  type SerializedOutputData,
+  type Wallet as CashuWallet,
+} from "@cashu/cashu-ts";
 import { withMintRetry } from "@/utils/cashu/mint-retry-service";
+import type { SerializedSwapOutputs } from "@/utils/cashu/swap-retry-service";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import { storageEmitter } from "@/utils/storage-emitter";
+
+export type PendingWalletSwapStatus = "quarantined" | "spent_unrecovered";
 
 export type PendingWalletSwap = {
   swapId: string;
@@ -12,6 +22,9 @@ export type PendingWalletSwap = {
   errorMessage: string;
   createdAt: number;
   updatedAt: number;
+  status?: PendingWalletSwapStatus;
+  spentAmount?: number;
+  pendingOutputs?: SerializedSwapOutputs;
 };
 
 type RecordPendingWalletSwapInput = {
@@ -21,16 +34,52 @@ type RecordPendingWalletSwapInput = {
   ownerPubkey: string;
   quarantinedProofs: Proof[];
   errorMessage: string;
+  pendingOutputs?: SerializedSwapOutputs;
 };
 
 export type ReconcileWalletSwapsResult = {
   restored: number;
-  clearedSpent: number;
+  restoredSats: number;
+  recoveredOutputs: number;
+  recoveredOutputSats: number;
+  spentUnrecovered: number;
+  spentUnrecoveredSats: number;
   keptPending: number;
 };
 
+function emptyReconcileResult(): ReconcileWalletSwapsResult {
+  return {
+    restored: 0,
+    restoredSats: 0,
+    recoveredOutputs: 0,
+    recoveredOutputSats: 0,
+    spentUnrecovered: 0,
+    spentUnrecoveredSats: 0,
+    keptPending: 0,
+  };
+}
+
 export function proofKey(proof: Partial<Proof>): string | undefined {
   return proof.secret || proof.C;
+}
+
+function safeProofAmount(proof: Partial<Proof>): number {
+  const raw = proof.amount as unknown;
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    "toNumber" in raw &&
+    typeof (raw as { toNumber: () => number }).toNumber === "function"
+  ) {
+    const converted = (raw as { toNumber: () => number }).toNumber();
+    return Number.isFinite(converted) ? converted : 0;
+  }
+  const numeric = Number(raw ?? 0);
+  return Number.isFinite(numeric) ? numeric : 0;
+}
+
+function sumSafeProofAmounts(proofs: Proof[]): number {
+  return proofs.reduce((sum, p) => sum + safeProofAmount(p), 0);
 }
 
 export function dedupeProofs(proofs: Proof[]): Proof[] {
@@ -77,6 +126,35 @@ export function getPendingWalletSwaps(filter?: {
   }
 }
 
+/**
+ * Returns proof keys currently held by pending or unrecovered swap records for
+ * `ownerPubkey` so reloads reading kind-7375 events never re-insert them into TOKENS.
+ */
+export function getQuarantinedSwapProofKeys(ownerPubkey?: string): Set<string> {
+  if (!ownerPubkey) return new Set();
+  const keys = new Set<string>();
+  for (const record of getPendingWalletSwaps({ ownerPubkey })) {
+    for (const proof of record.quarantinedProofs ?? []) {
+      const key = proofKey(proof);
+      if (key) keys.add(key);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Writes using direct window.localStorage.setItem so QuotaExceededError still
+ * throws instead of being swallowed, then notifies same-tab subscribers.
+ */
+function writePendingWalletSwaps(records: PendingWalletSwap[]): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(
+    STORAGE_KEYS.PENDING_WALLET_SWAPS,
+    JSON.stringify(records)
+  );
+  storageEmitter.emit(STORAGE_KEYS.PENDING_WALLET_SWAPS);
+}
+
 export function recordPendingWalletSwap(
   input: RecordPendingWalletSwapInput
 ): PendingWalletSwap {
@@ -107,30 +185,51 @@ export function recordPendingWalletSwap(
   const record: PendingWalletSwap = {
     swapId,
     mintUrl: input.mintUrl,
-    amount: input.amount,
+    amount: Number(input.amount ?? 0),
     ownerPubkey: input.ownerPubkey,
     quarantinedProofs: input.quarantinedProofs,
     errorMessage: input.errorMessage,
+    pendingOutputs: input.pendingOutputs ?? previous?.pendingOutputs,
+    status: "quarantined",
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
   };
-  const next = [...existing.filter((item) => item.swapId !== swapId), record];
-  window.localStorage.setItem(
-    STORAGE_KEYS.PENDING_WALLET_SWAPS,
-    JSON.stringify(next)
-  );
+  writePendingWalletSwaps([
+    ...existing.filter((item) => item.swapId !== swapId),
+    record,
+  ]);
   return record;
 }
 
+export function dismissPendingWalletSwap(
+  swapId: string,
+  ownerPubkey: string
+): boolean {
+  if (typeof window === "undefined" || !ownerPubkey) return false;
+  const existing = getPendingWalletSwaps();
+  const target = existing.find(
+    (record) => record.swapId === swapId && record.ownerPubkey === ownerPubkey
+  );
+  if (!target) return false;
+  writePendingWalletSwaps(
+    existing.filter((record) => record.swapId !== swapId)
+  );
+  return true;
+}
+
+function updatePendingWalletSwapRecord(updated: PendingWalletSwap): void {
+  const existing = getPendingWalletSwaps();
+  const next = existing.map((record) =>
+    record.swapId === updated.swapId ? updated : record
+  );
+  writePendingWalletSwaps(next);
+}
+
 function clearPendingWalletSwap(swapId: string): void {
-  if (typeof window === "undefined") return;
   const remaining = getPendingWalletSwaps().filter(
     (record) => record.swapId !== swapId
   );
-  window.localStorage.setItem(
-    STORAGE_KEYS.PENDING_WALLET_SWAPS,
-    JSON.stringify(remaining)
-  );
+  writePendingWalletSwaps(remaining);
 }
 
 function countTargetKeys(
@@ -188,6 +287,152 @@ function restoreAndVerifyProofs(proofsToRestore: Proof[]): boolean {
   return [...targetKeys].every((key) => counts.get(key) === 1);
 }
 
+type OutputRecoveryOutcome =
+  | {
+      status: "recovered";
+      proofs: Proof[];
+      remainingPendingOutputs: SerializedOutputData[];
+    }
+  | { status: "retry" }
+  | { status: "unrecoverable" };
+
+async function recoverOutputsFromMint(
+  wallet: CashuWallet,
+  pendingOutputs?: SerializedSwapOutputs
+): Promise<OutputRecoveryOutcome> {
+  if (!pendingOutputs) return { status: "unrecoverable" };
+  const allSerialized = [
+    ...(pendingOutputs.keepOutputs ?? []),
+    ...(pendingOutputs.sendOutputs ?? []),
+  ];
+  if (
+    allSerialized.length === 0 ||
+    typeof (wallet as { mint?: { restore?: unknown } }).mint?.restore !==
+      "function" ||
+    typeof (wallet as { getKeyset?: unknown }).getKeyset !== "function"
+  ) {
+    return { status: "unrecoverable" };
+  }
+
+  let keyset: ReturnType<CashuWallet["getKeyset"]>;
+  try {
+    keyset = wallet.getKeyset(pendingOutputs.keysetId);
+  } catch {
+    return { status: "unrecoverable" };
+  }
+  if (!keyset) return { status: "unrecoverable" };
+
+  const deserialized: Array<{
+    od: OutputData;
+    serialized: SerializedOutputData;
+  }> = [];
+  for (const s of allSerialized) {
+    try {
+      const od = OutputData.deserialize(s);
+      if (od?.blindedMessage?.B_) {
+        deserialized.push({ od, serialized: s });
+      }
+    } catch {
+      // Ignore malformed serialized OutputData (e.g., CTSError)
+    }
+  }
+  if (deserialized.length === 0) return { status: "unrecoverable" };
+
+  let restoreResp: {
+    outputs?: Array<{ B_?: string }>;
+    signatures?: SerializedBlindedSignature[];
+  };
+  try {
+    restoreResp = await withMintRetry(
+      () =>
+        wallet.mint.restore({
+          outputs: deserialized.map((entry) => entry.od.blindedMessage),
+        }),
+      { maxAttempts: 3, perAttemptTimeoutMs: 10000, totalTimeoutMs: 25000 }
+    );
+  } catch {
+    // Transient network error calling mint restore; keep quarantined to retry later.
+    return { status: "retry" };
+  }
+
+  const sigByB_ = new Map<string, SerializedBlindedSignature>();
+  const respOutputs = Array.isArray(restoreResp?.outputs)
+    ? restoreResp.outputs
+    : [];
+  const respSigs = Array.isArray(restoreResp?.signatures)
+    ? restoreResp.signatures
+    : [];
+  for (let i = 0; i < respOutputs.length && i < respSigs.length; i++) {
+    const b_ = respOutputs[i]?.B_;
+    const sig = respSigs[i];
+    if (b_ && sig) {
+      sigByB_.set(b_, sig);
+    }
+  }
+
+  const reconstructed: Array<{
+    proof: Proof;
+    serialized: SerializedOutputData;
+  }> = [];
+  for (const entry of deserialized) {
+    const sig = sigByB_.get(entry.od.blindedMessage.B_);
+    if (!sig) continue;
+    try {
+      const proof = entry.od.toProof(sig, keyset);
+      reconstructed.push({ proof, serialized: entry.serialized });
+    } catch {
+      // Ignore signature/keyset conversion failures for an individual output
+    }
+  }
+
+  if (reconstructed.length === 0) {
+    return { status: "unrecoverable" };
+  }
+
+  let outputStates: Array<{ state?: string }>;
+  try {
+    outputStates = await withMintRetry(
+      () => wallet.checkProofsStates(reconstructed.map((r) => r.proof)),
+      { maxAttempts: 3, perAttemptTimeoutMs: 10000, totalTimeoutMs: 25000 }
+    );
+  } catch {
+    // Follow-up state check failed transiently: keep quarantined so outputs are not hidden permanently.
+    return { status: "retry" };
+  }
+
+  if (
+    !Array.isArray(outputStates) ||
+    outputStates.length !== reconstructed.length
+  ) {
+    return { status: "retry" };
+  }
+
+  const unspentOutputs: Proof[] = [];
+  const remainingPendingOutputs: SerializedOutputData[] = [];
+  for (let i = 0; i < reconstructed.length; i++) {
+    const state = outputStates[i]?.state;
+    if (state === "UNSPENT") {
+      unspentOutputs.push(reconstructed[i]!.proof);
+    } else if (state !== "SPENT") {
+      remainingPendingOutputs.push(reconstructed[i]!.serialized);
+    }
+  }
+
+  if (unspentOutputs.length === 0 && remainingPendingOutputs.length > 0) {
+    return { status: "retry" };
+  }
+
+  if (unspentOutputs.length === 0) {
+    return { status: "unrecoverable" };
+  }
+
+  return {
+    status: "recovered",
+    proofs: unspentOutputs,
+    remainingPendingOutputs,
+  };
+}
+
 const inFlightReconciliations = new Map<
   string,
   Promise<ReconcileWalletSwapsResult>
@@ -205,7 +450,7 @@ export function reconcilePendingWalletSwaps(params: {
 }): Promise<ReconcileWalletSwapsResult> {
   const { ownerPubkey, mintUrl } = params;
   if (!ownerPubkey) {
-    return Promise.resolve({ restored: 0, clearedSpent: 0, keptPending: 0 });
+    return Promise.resolve(emptyReconcileResult());
   }
 
   const key = `${ownerPubkey}:${mintUrl}`;
@@ -230,12 +475,11 @@ async function runReconcilePendingWalletSwaps(params: {
 }): Promise<ReconcileWalletSwapsResult> {
   const { ownerPubkey, mintUrl, wallet } = params;
   const matching = getPendingWalletSwaps({ ownerPubkey, mintUrl });
-  let restored = 0;
-  let clearedSpent = 0;
-  let keptPending = 0;
+  const result = emptyReconcileResult();
 
   for (const record of matching) {
     if (!record.ownerPubkey || record.ownerPubkey !== ownerPubkey) continue;
+    if (record.status === "spent_unrecovered") continue;
     if (record.quarantinedProofs.length === 0) {
       clearPendingWalletSwap(record.swapId);
       continue;
@@ -250,7 +494,7 @@ async function runReconcilePendingWalletSwaps(params: {
         !Array.isArray(states) ||
         states.length !== record.quarantinedProofs.length
       ) {
-        keptPending++;
+        result.keptPending++;
         continue;
       }
 
@@ -264,37 +508,126 @@ async function runReconcilePendingWalletSwaps(params: {
       }
 
       const unspentProofs: Proof[] = [];
-      let hasPending = false;
+      const pendingProofs: Proof[] = [];
+      const spentProofs: Proof[] = [];
       for (let i = 0; i < record.quarantinedProofs.length; i++) {
         const state = states[i]?.state;
+        const proof = record.quarantinedProofs[i]!;
         if (state === "UNSPENT") {
-          unspentProofs.push(record.quarantinedProofs[i]!);
-        } else if (state === "PENDING") {
-          hasPending = true;
+          unspentProofs.push(proof);
+        } else if (state === "SPENT") {
+          spentProofs.push(proof);
+        } else {
+          pendingProofs.push(proof);
         }
       }
 
-      if (hasPending) {
-        keptPending++;
+      // Restore UNSPENT proofs immediately even if sibling proofs are PENDING or SPENT.
+      let unspentVerified = true;
+      if (unspentProofs.length > 0) {
+        unspentVerified = restoreAndVerifyProofs(unspentProofs);
+        if (unspentVerified) {
+          result.restored += unspentProofs.length;
+          result.restoredSats += sumSafeProofAmounts(unspentProofs);
+        }
+      }
+
+      const remainingPending = unspentVerified
+        ? pendingProofs
+        : [...unspentProofs, ...pendingProofs];
+
+      if (remainingPending.length > 0) {
+        const remainingProofs = [...remainingPending, ...spentProofs];
+        if (
+          remainingProofs.length !== record.quarantinedProofs.length &&
+          remainingProofs.length > 0
+        ) {
+          updatePendingWalletSwapRecord({
+            ...record,
+            status: "quarantined",
+            quarantinedProofs: remainingProofs,
+            updatedAt: Date.now(),
+          });
+        }
+        result.keptPending++;
         continue;
       }
 
-      if (unspentProofs.length > 0) {
-        const verified = restoreAndVerifyProofs(unspentProofs);
-        if (verified) {
-          clearPendingWalletSwap(record.swapId);
-          restored += unspentProofs.length;
-        } else {
-          keptPending++;
-        }
-      } else {
+      if (spentProofs.length === 0) {
         clearPendingWalletSwap(record.swapId);
-        clearedSpent++;
+        continue;
       }
+
+      // All remaining proofs are SPENT. Attempt NUT-09 output recovery before flagging spent_unrecovered.
+      const narrowedRecord: PendingWalletSwap =
+        spentProofs.length !== record.quarantinedProofs.length
+          ? {
+              ...record,
+              status: "quarantined",
+              quarantinedProofs: spentProofs,
+              updatedAt: Date.now(),
+            }
+          : record;
+
+      const outputOutcome = await recoverOutputsFromMint(
+        wallet,
+        narrowedRecord.pendingOutputs
+      );
+
+      if (outputOutcome.status === "retry") {
+        if (narrowedRecord !== record) {
+          updatePendingWalletSwapRecord(narrowedRecord);
+        }
+        result.keptPending++;
+        continue;
+      }
+
+      if (outputOutcome.status === "recovered") {
+        const outputsVerified = restoreAndVerifyProofs(outputOutcome.proofs);
+        if (!outputsVerified) {
+          if (narrowedRecord !== record) {
+            updatePendingWalletSwapRecord(narrowedRecord);
+          }
+          result.keptPending++;
+          continue;
+        }
+        result.recoveredOutputs += outputOutcome.proofs.length;
+        result.recoveredOutputSats += sumSafeProofAmounts(outputOutcome.proofs);
+
+        if (outputOutcome.remainingPendingOutputs.length > 0) {
+          updatePendingWalletSwapRecord({
+            ...narrowedRecord,
+            status: "quarantined",
+            pendingOutputs: {
+              keysetId: narrowedRecord.pendingOutputs!.keysetId,
+              keepOutputs: outputOutcome.remainingPendingOutputs,
+              sendOutputs: [],
+            },
+            updatedAt: Date.now(),
+          });
+          result.keptPending++;
+        } else {
+          clearPendingWalletSwap(record.swapId);
+        }
+        continue;
+      }
+
+      // Mint marked inputs SPENT and no recoverable outputs exist: keep record visible with spentAmount.
+      const spentSats =
+        sumSafeProofAmounts(spentProofs) + Number(record.spentAmount ?? 0);
+      updatePendingWalletSwapRecord({
+        ...narrowedRecord,
+        status: "spent_unrecovered",
+        spentAmount: spentSats,
+        pendingOutputs: undefined,
+        updatedAt: Date.now(),
+      });
+      result.spentUnrecovered++;
+      result.spentUnrecoveredSats += spentSats;
     } catch {
-      keptPending++;
+      result.keptPending++;
     }
   }
 
-  return { restored, clearedSpent, keptPending };
+  return result;
 }

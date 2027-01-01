@@ -41,6 +41,7 @@ import {
   getPendingWalletSwaps,
   proofKey,
   reconcilePendingWalletSwaps,
+  type ReconcileWalletSwapsResult,
   recordPendingWalletSwap,
 } from "@/utils/cashu/pending-wallet-swaps";
 import { CashuWalletContext } from "../../utils/context/context";
@@ -55,6 +56,13 @@ const INSUFFICIENT_FUNDS_MESSAGE =
   "You don't have enough funds to send. Please try again with a new amount, or change your mint in settings.";
 const QUARANTINED_SWAP_MESSAGE =
   "Swap outcome was uncertain while contacting the mint. Affected proofs have been safely quarantined; reopen Send to re-check their status.";
+
+function sumProofSats(proofs: Proof[]): number {
+  return proofs.reduce((sum, p) => {
+    const n = Number(p.amount ?? 0);
+    return sum + (Number.isFinite(n) ? n : 0);
+  }, 0);
+}
 
 function isInsufficientBalanceError(message?: string): boolean {
   if (!message) return false;
@@ -86,21 +94,29 @@ function replaceWalletProofs(
     : remainingProofs;
 }
 
-const formatReconcileNotice = (outcome: {
-  restored: number;
-  clearedSpent: number;
-  keptPending: number;
-}): string => {
+const formatReconcileNotice = (outcome: ReconcileWalletSwapsResult): string => {
+  const parts: string[] = [];
   if (outcome.restored > 0) {
-    return `Recovered ${outcome.restored} unspent proof(s) from an interrupted send.`;
+    parts.push(
+      `Recovered ${outcome.restored} unspent proof(s) from an interrupted send.`
+    );
   }
-  if (outcome.clearedSpent > 0) {
-    return "A previous interrupted send was confirmed spent on the mint and cleared.";
+  if (outcome.recoveredOutputs > 0) {
+    parts.push(
+      `Recovered ${outcome.recoveredOutputSats} sats from completed swap outputs on the mint.`
+    );
+  }
+  if (outcome.spentUnrecovered > 0) {
+    parts.push(
+      `Mint already marked ${outcome.spentUnrecoveredSats} sats as spent before swap outputs arrived; see Pending Swaps on the Wallet page.`
+    );
   }
   if (outcome.keptPending > 0) {
-    return "A previous send is still awaiting mint confirmation and remains quarantined.";
+    parts.push(
+      "A previous send is still awaiting mint confirmation and remains quarantined."
+    );
   }
-  return "";
+  return parts.join(" ");
 };
 
 const SendButton = () => {
@@ -132,7 +148,10 @@ const SendButton = () => {
 
   useEffect(() => {
     if (!showSendModal || sendingRef.current) return;
-    if (getPendingWalletSwaps().length === 0) return;
+    const activeSwaps = getPendingWalletSwaps().filter(
+      (r) => r.status !== "spent_unrecovered"
+    );
+    if (activeSwaps.length === 0) return;
 
     let cancelled = false;
     (async () => {
@@ -145,8 +164,9 @@ const SendButton = () => {
           cancelled ||
           sendingRef.current ||
           !ownerPubkey ||
-          getPendingWalletSwaps({ ownerPubkey, mintUrl: activeMint }).length ===
-            0
+          getPendingWalletSwaps({ ownerPubkey, mintUrl: activeMint }).filter(
+            (r) => r.status !== "spent_unrecovered"
+          ).length === 0
         ) {
           return;
         }
@@ -219,11 +239,17 @@ const SendButton = () => {
       const wallet = new CashuWallet(mint);
       await wallet.loadMint();
 
-      if (getPendingWalletSwaps({ mintUrl: activeMint }).length > 0) {
+      if (
+        getPendingWalletSwaps({ mintUrl: activeMint }).some(
+          (r) => r.status !== "spent_unrecovered"
+        )
+      ) {
         const ownerPubkey = pubkey || (await signer?.getPubKey?.()) || "";
         if (
           ownerPubkey &&
-          getPendingWalletSwaps({ ownerPubkey, mintUrl: activeMint }).length > 0
+          getPendingWalletSwaps({ ownerPubkey, mintUrl: activeMint }).some(
+            (r) => r.status !== "spent_unrecovered"
+          )
         ) {
           const outcome = await reconcilePendingWalletSwaps({
             ownerPubkey,
@@ -245,8 +271,13 @@ const SendButton = () => {
         sendConfig: { includeFees: true },
       });
 
+      const usedInputs =
+        swapOutcome.selectedInputs && swapOutcome.selectedInputs.length > 0
+          ? swapOutcome.selectedInputs
+          : filteredProofs;
+
       if (swapOutcome.status === "unknown") {
-        if (filteredProofs.length > 0) {
+        if (usedInputs.length > 0) {
           const ownerPubkey = pubkey || (await signer?.getPubKey?.()) || "";
           if (!ownerPubkey) {
             setSendErrorMessage(
@@ -255,21 +286,24 @@ const SendButton = () => {
             setSendFailed(true);
             return;
           }
-          // Persist quarantine record BEFORE removing proofs from TOKENS so a
-          // storage write failure cannot drop proof records.
+          // Persist quarantine record BEFORE removing selected inputs from TOKENS
+          // so a storage write failure cannot drop proof records.
           recordPendingWalletSwap({
             mintUrl: activeMint,
             amount: sendTotal,
             ownerPubkey,
-            quarantinedProofs: filteredProofs,
+            quarantinedProofs: usedInputs,
+            pendingOutputs: swapOutcome.pendingOutputs,
             errorMessage:
               swapOutcome.errorMessage ?? "Token swap outcome ambiguous",
           });
-          storage.setJson(
-            STORAGE_KEYS.TOKENS,
-            replaceWalletProofs(filteredProofs)
+          storage.setJson(STORAGE_KEYS.TOKENS, replaceWalletProofs(usedInputs));
+          const quarantinedSats = sumProofSats(usedInputs);
+          setSendErrorMessage(
+            quarantinedSats > 0
+              ? `Swap outcome was uncertain while contacting the mint. Affected proofs have been safely quarantined (${quarantinedSats} sats); reopen Send or check Pending Swaps on your Wallet page to recover.`
+              : QUARANTINED_SWAP_MESSAGE
           );
-          setSendErrorMessage(QUARANTINED_SWAP_MESSAGE);
         } else {
           setSendErrorMessage(INSUFFICIENT_FUNDS_MESSAGE);
         }
@@ -296,9 +330,7 @@ const SendButton = () => {
           ...walletContext.proofEvents
             .filter((event) =>
               event.proofs.some((proof: Proof) =>
-                filteredProofs.some(
-                  (filteredProof) => filteredProof.secret === proof.secret
-                )
+                usedInputs.some((used) => used.secret === proof.secret)
               )
             )
             .map((event) => event.id),
@@ -324,7 +356,7 @@ const SendButton = () => {
         proofs: send,
       });
       const changeProofs = keep;
-      const proofArray = replaceWalletProofs(filteredProofs, changeProofs);
+      const proofArray = replaceWalletProofs(usedInputs, changeProofs);
       storage.setJson(STORAGE_KEYS.TOKENS, proofArray);
       const latestHistory = storage.getJson<any[]>(STORAGE_KEYS.HISTORY, []);
       storage.setJson(STORAGE_KEYS.HISTORY, [

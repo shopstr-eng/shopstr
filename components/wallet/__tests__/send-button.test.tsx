@@ -698,4 +698,113 @@ describe("SendButton", () => {
     );
     warnSpy.mockRestore();
   });
+
+  test("only quarantines swap inputs when wallet has more proofs than the swap needs", async () => {
+    const bigProof = {
+      id: "keyset_id_1",
+      amount: 1000,
+      secret: "unselected_big",
+      C: "C_big",
+    };
+    const medProof = {
+      id: "keyset_id_1",
+      amount: 500,
+      secret: "unselected_med",
+      C: "C_med",
+    };
+    const smallProof = {
+      id: "keyset_id_1",
+      amount: 10,
+      secret: "selected_small",
+      C: "C_small",
+    };
+    localStorage.setItem(
+      "tokens",
+      JSON.stringify([bigProof, medProof, smallProof])
+    );
+
+    const mockPrepareSwapToSend = jest.fn().mockResolvedValue({
+      amount: 10,
+      fees: 0,
+      keysetId: "keyset_id_1",
+      inputs: [smallProof],
+      keepOutputs: [],
+      sendOutputs: [],
+      unselectedProofs: [bigProof, medProof],
+    });
+    const mockCompleteSwap = jest
+      .fn()
+      .mockRejectedValue(new Error("Gateway timeout"));
+
+    MockCashuWallet.mockImplementation(() => ({
+      loadMint: jest.fn().mockResolvedValue(undefined),
+      keyChain: {
+        getKeysets: jest.fn().mockResolvedValue([{ id: "keyset_id_1" }]),
+      },
+      prepareSwapToSend: mockPrepareSwapToSend,
+      completeSwap: mockCompleteSwap,
+      checkProofsStates: jest.fn().mockResolvedValue([{ state: "SPENT" }]),
+    }));
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "10"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText("Send failed!")).toBeVisible();
+    expect(
+      screen.getByText(
+        /Affected proofs have been safely quarantined \(10 sats\)/i
+      )
+    ).toBeVisible();
+
+    const savedQuarantine = getPendingWalletSwaps({
+      ownerPubkey: "mock-pubkey",
+    });
+    expect(savedQuarantine).toHaveLength(1);
+    expect(savedQuarantine[0]!.quarantinedProofs).toEqual([smallProof]);
+
+    const savedTokens = JSON.parse(localStorage.getItem("tokens") || "[]");
+    expect(savedTokens).toEqual([bigProof, medProof]);
+  });
+
+  test("does not quarantine wallet when user enters more than available balance and mint check would fail", async () => {
+    const checkStates = jest
+      .fn()
+      .mockRejectedValue(new Error("mint unreachable"));
+    MockCashuWallet.mockImplementation(() => ({
+      loadMint: jest.fn().mockResolvedValue(undefined),
+      keyChain: {
+        getKeysets: jest.fn().mockResolvedValue([{ id: "keyset_id_1" }]),
+      },
+      prepareSwapToSend: jest
+        .fn()
+        .mockRejectedValue(new Error("Not enough funds available to send")),
+      completeSwap: jest.fn(),
+      checkProofsStates: checkStates,
+    }));
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "99999"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText("Send failed!")).toBeVisible();
+    expect(
+      screen.getByText(/You don't have enough funds to send/i)
+    ).toBeVisible();
+    expect(checkStates).not.toHaveBeenCalled();
+    expect(getPendingWalletSwaps()).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("tokens") || "[]")).toEqual([
+      { id: "keyset_id_1", amount: 1000, C: "C1" },
+    ]);
+  });
 });
