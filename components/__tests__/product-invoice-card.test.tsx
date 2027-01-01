@@ -1815,6 +1815,64 @@ describe("payment-confirmed session summary", () => {
     expect(summary.orderId).toBeTruthy();
   }, 10000);
 
+  it.each([
+    ["the shipping cost of a sats listing", "SATS", 1000, 100, 1100, "100"],
+    ["a USD shipping cost in sats", "USD", 10, 2, 12000, "2000"],
+    ["no shipping cost when it was waived", "USD", 10, 0, 10000, undefined],
+  ])(
+    "saves %s in the order summary",
+    async (_case, currency, price, shippingCost, amount, expected) => {
+      const { setInvoiceIsPaid } = renderProductInvoiceCard({
+        shippingType: "Added Cost",
+        currency,
+        price,
+        shippingCost: shippingCost || 2,
+      });
+      const quote = makeMintQuoteResponse({
+        amount,
+        pricing: {
+          currency,
+          unitPrice: price,
+          subtotal: price,
+          shippingCost,
+          total: price + shippingCost,
+        },
+      });
+      mockFetchJsonOnce(quote);
+      selectShipping();
+      fillShippingForm({
+        Name: "Ada Lovelace",
+        Address: "123 Main St",
+        City: "Metropolis",
+        "Postal Code": "12345",
+        "State/Province": "NY",
+        Country: "USA",
+      });
+      const payButton = screen.getByRole("button", {
+        name: /Pay with Lightning/,
+      });
+      await waitFor(() => expect(payButton).toBeEnabled());
+
+      mockGetSatoshiValue.mockResolvedValue(amount);
+      mockFetchJsonOnce(quote);
+      stubPaidWallet();
+      fireEvent.click(payButton);
+
+      await waitFor(() => expect(setInvoiceIsPaid).toHaveBeenCalledWith(true), {
+        timeout: 8000,
+      });
+      await waitFor(() =>
+        expect(sessionStorage.getItem("orderSummary")).not.toBeNull()
+      );
+
+      const summary = JSON.parse(sessionStorage.getItem("orderSummary")!);
+      expect(summary.amount).toBe(String(amount));
+      expect(summary.currency).toBe("sats");
+      expect(summary.shippingCost).toBe(expected);
+    },
+    10000
+  );
+
   it("sends the order/contact message via ChatsContext.addNewlyCreatedMessageEvent", async () => {
     mockGetLocalStorageData.mockReturnValue({ ...DEFAULT_LOCAL_STORAGE_DATA });
     const addNewlyCreatedMessageEvent = jest.fn();
