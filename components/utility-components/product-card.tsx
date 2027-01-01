@@ -100,7 +100,7 @@ export default function ProductCard({
       return null;
 
     return (
-      <div className="mb-2 flex items-center gap-2">
+      <div className="mt-2 flex items-center gap-2">
         <Chip color="secondary" size="sm" variant="flat">
           🔒 P2PK Escrow · {p2pk!.refundDelayDays}d reclaim opens
         </Chip>
@@ -363,7 +363,7 @@ export default function ProductCard({
               {!isZapsnag ? (
                 <CompactPriceDisplay monetaryInfo={productData} />
               ) : (
-                <div className="flex items-center justify-center rounded-md bg-black/10 px-2 py-1 dark:bg-white/10">
+                <div className="flex h-9 items-center justify-center rounded-md bg-black/10 px-2 dark:bg-white/10">
                   <span className="text-shopstr-purple dark:text-shopstr-yellow text-sm font-bold">
                     ⚡{" "}
                     {productData.price === undefined
@@ -376,39 +376,40 @@ export default function ProductCard({
           </>
         )}
 
-        {/* Seller – supporting text */}
-        <div
-          className="mb-2"
-          data-profile-dropdown
-          onClick={(e) => {
-            e.stopPropagation();
-          }}
-        >
-          <ProfileWithDropdown
-            pubkey={productData.pubkey}
-            hydrateMissingProfileFromRelays={hydrateProfileFromRelays}
-            dropDownKeys={
-              productData.pubkey === userPubkey
-                ? ["shop_profile"]
-                : ["shop", "inquiry", "copy_npub", "report_profile", "follow"]
-            }
-          />
-        </div>
+        {/* Seller and location */}
+        <div className="flex items-center justify-between gap-2">
+          <div
+            className="min-w-0"
+            data-profile-dropdown
+            onClick={(e) => {
+              e.stopPropagation();
+            }}
+          >
+            <ProfileWithDropdown
+              pubkey={productData.pubkey}
+              hydrateMissingProfileFromRelays={hydrateProfileFromRelays}
+              dropDownKeys={
+                productData.pubkey === userPubkey
+                  ? ["shop_profile"]
+                  : ["shop", "inquiry", "copy_npub", "report_profile", "follow"]
+              }
+            />
+          </div>
 
-        {p2pkIndicator()}
-
-        {/* Location */}
-        {router.pathname !== "/" && productData.location && (
-          <div className="mt-1">
+          {router.pathname !== "/" && productData.location && (
             <Chip
               key={productData.location}
               startContent={locationAvatar(productData.location)}
-              className="text-xs"
+              title={productData.location}
+              className="max-w-2/5 min-w-0 shrink-0 text-xs"
+              classNames={{ content: "truncate" }}
             >
               {productData.location}
             </Chip>
-          </div>
-        )}
+          )}
+        </div>
+
+        {p2pkIndicator()}
       </div>
     </>
   );

@@ -130,6 +130,10 @@ describe("ProductCard", () => {
       <ProductCard productData={mockProductData} />
     );
     expect(screen.getByTestId("chip")).toHaveTextContent("Online");
+    // Same row as the seller, so a missing location does not change the height.
+    expect(screen.getByTestId("chip").parentElement).toContainElement(
+      screen.getByTestId("profile-dropdown")
+    );
     unmount();
 
     renderWithContext(
