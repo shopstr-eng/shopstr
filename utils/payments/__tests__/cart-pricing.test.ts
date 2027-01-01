@@ -10,7 +10,11 @@ jest.mock("@/utils/db/db-service", () => ({
   validateDiscountCode: jest.fn(),
 }));
 
-import { computeCartPricing } from "@/utils/payments/cart-pricing";
+import {
+  CartListingsChangedError,
+  computeCartPricing,
+} from "@/utils/payments/cart-pricing";
+import type { NostrEvent } from "@/utils/types/types";
 import { PricingValidationError } from "@/utils/payments/listing-pricing";
 import { resolveLatestListing } from "@/utils/payments/listing-resolution";
 import type { ProductData } from "@/utils/parsers/product-parser-functions";
@@ -49,13 +53,16 @@ describe("computeCartPricing duplicate replaceable listing guard", () => {
     mockedResolveLatestListing.mockResolvedValue(latest);
 
     await expect(
-      computeCartPricing({
-        items: [
-          { productId: "older-event-id", quantity: 4 },
-          { productId: "latest-event-id", quantity: 4 },
-        ],
-        formType: "shipping",
-      })
+      computeCartPricing(
+        {
+          items: [
+            { productId: "older-event-id", quantity: 4 },
+            { productId: "latest-event-id", quantity: 4 },
+          ],
+          formType: "shipping",
+        },
+        { requireCurrentListings: false }
+      )
     ).rejects.toThrow(
       new PricingValidationError("Cart contains duplicate products")
     );
@@ -76,6 +83,50 @@ describe("computeCartPricing duplicate replaceable listing guard", () => {
     ).rejects.toThrow(
       new PricingValidationError("Cart contains duplicate products")
     );
+  });
+
+  describe.each([
+    {
+      name: "an old copy and the latest copy",
+      productIds: ["old", "latest-event-id"],
+      staleIds: ["old"],
+    },
+    {
+      name: "two old copies",
+      productIds: ["old1", "old2"],
+      staleIds: ["old1", "old2"],
+    },
+  ])("with requireCurrentListings and $name", ({ productIds, staleIds }) => {
+    it("returns the listing updates so the buyer can review the cart", async () => {
+      const event: NostrEvent = {
+        id: "latest-event-id",
+        pubkey: "seller-pubkey",
+        created_at: 1700000000,
+        kind: 30402,
+        content: "",
+        sig: "sig",
+        tags: [["d", "coffee-d-tag"]],
+      };
+      mockedResolveLatestListing.mockResolvedValue(
+        makeProduct({ rawEvent: event })
+      );
+
+      const error: unknown = await computeCartPricing(
+        {
+          items: productIds.map((productId) => ({ productId, quantity: 1 })),
+          formType: "shipping",
+        },
+        { requireCurrentListings: true }
+      ).then(
+        () => undefined,
+        (reason: unknown) => reason
+      );
+
+      expect(error).toBeInstanceOf(CartListingsChangedError);
+      expect((error as CartListingsChangedError).updates).toEqual(
+        staleIds.map((productId) => ({ productId, event }))
+      );
+    });
   });
 
   it("prices distinct listings normally when they resolve to different latest IDs", async () => {
