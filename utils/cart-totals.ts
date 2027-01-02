@@ -1,4 +1,7 @@
-import { getEffectiveShippingCost } from "@/utils/parsers/product-tag-helpers";
+import {
+  getEffectiveShippingCost,
+  normalizeCurrency,
+} from "@/utils/parsers/product-tag-helpers";
 
 export interface CartTotalsProduct {
   id: string;
@@ -237,11 +240,6 @@ export interface FreeShippingStatusEntry {
   sellerSubtotal: number;
   sellerName: string;
 }
-
-const normalizeCurrency = (currency?: string) => {
-  const lower = (currency || "").trim().toLowerCase();
-  return lower === "sat" ? "sats" : lower;
-};
 
 /**
  * Sellers whose free-shipping threshold is in a different currency than at

@@ -1,5 +1,6 @@
 import { nip19 } from "nostr-tools";
 import type { ProductData } from "./product-parser-functions";
+import { normalizeCurrency } from "./product-tag-helpers";
 
 export const isProductDiscoverable = (
   product: Pick<ProductData, "visibility">
@@ -67,12 +68,6 @@ export const productSatisfiesLocationFilter = (
   selectedLocation: string
 ) => {
   return !selectedLocation || productData.location === selectedLocation;
-};
-
-// Listings store sats as "sats", "SATS" or "SAT".
-const normalizeSearchCurrency = (currency: string) => {
-  const lower = currency.toLowerCase();
-  return lower === "sat" ? "sats" : lower;
 };
 
 // Only a standalone identifier-shaped query uses NIP-19 lookup. Phrases
@@ -162,8 +157,8 @@ export const productSatisfiesSearchFilter = (
       priceSearch &&
       Number(priceSearch[1]) === productData.price &&
       (!priceSearch[2] ||
-        normalizeSearchCurrency(priceSearch[2]) ===
-          normalizeSearchCurrency(productData.currency ?? ""))
+        normalizeCurrency(priceSearch[2]) ===
+          normalizeCurrency(productData.currency))
     ) {
       return true;
     }

@@ -9,6 +9,12 @@ export const SHIPPING_OPTIONS = [
   "Added Cost",
 ] as const satisfies readonly ShippingOptionsType[];
 
+// Listings store sats as "sats", "SATS" or "SAT".
+export function normalizeCurrency(currency?: string): string {
+  const lower = (currency || "").trim().toLowerCase();
+  return lower === "sat" ? "sats" : lower;
+}
+
 export type ParsedShippingTag = {
   shippingType: ShippingOptionsType;
   shippingCost: number;

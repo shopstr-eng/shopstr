@@ -1028,6 +1028,39 @@ test("get_company_details puts 'USD' and 'usd' prices in one range", async () =>
   assert.deepEqual(paymentInfo.priceRange, { min: 10, max: 25, currency });
 });
 
+test("get_company_details puts 'SAT' and 'sats' prices in one range", async () => {
+  const response = await handleGetCompanyDetails(
+    { sellerPubkey },
+    context((filters) =>
+      filters.some((filter) => filter.kinds?.includes(30402))
+        ? [
+            productEvent({
+              id: hex("a"),
+              tags: [
+                ["d", "form"],
+                ["title", "Made with the listing form"],
+                ["price", "5000", "SAT"],
+              ],
+            }),
+            productEvent({
+              id: hex("b"),
+              tags: [
+                ["d", "mcp"],
+                ["title", "Made over MCP"],
+                ["price", "900", "sats"],
+              ],
+            }),
+          ]
+        : []
+    )
+  );
+  const { paymentInfo } = JSON.parse(response.content[0].text);
+
+  assert.equal(paymentInfo.priceRanges.length, 1);
+  assert.equal(paymentInfo.priceRange.min, 900);
+  assert.equal(paymentInfo.priceRange.max, 5000);
+});
+
 test("get_company_details can return cached profiles when product and review relay fetches degrade", async () => {
   const cache = new MemoryCache(60_000);
   const warmContext = context(sellerFetch, cache);

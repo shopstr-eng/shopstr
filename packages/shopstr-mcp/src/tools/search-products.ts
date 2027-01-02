@@ -10,7 +10,7 @@ import {
   createSuccessResponse,
   type ToolTextResponse,
 } from "../errors.js";
-import { parseProductEvent } from "../parse-tags.js";
+import { normalizeCurrency, parseProductEvent } from "../parse-tags.js";
 import {
   fetchFromRelays,
   getNewestSaturatedFilterBoundary,
@@ -176,7 +176,10 @@ function productMatchesFilters(
   }
 
   if (filters.currency) {
-    if (product.currency?.toLowerCase() !== filters.currency.toLowerCase()) {
+    if (
+      normalizeCurrency(product.currency) !==
+      normalizeCurrency(filters.currency)
+    ) {
       return false;
     }
   }
@@ -486,7 +489,7 @@ export async function handleSearchProducts(
     filters.location?.toLowerCase(),
     filters.minPrice,
     filters.maxPrice,
-    filters.currency?.toLowerCase(),
+    filters.currency ? normalizeCurrency(filters.currency) : undefined,
     responseLimit,
     filters.sortBy,
   ]);

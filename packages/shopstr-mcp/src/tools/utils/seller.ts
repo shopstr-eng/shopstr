@@ -6,6 +6,7 @@ import {
   mergeAndDeduplicateReviews,
 } from "../../dedup.js";
 import {
+  normalizeCurrency,
   parseProductEvent,
   parseProfileEvent,
   parseReviewEvent,
@@ -403,7 +404,7 @@ export function buildPaymentInfo(products: readonly ProductResponse[]): {
   }>;
   priceRange: { min: number; max: number; currency: string } | null;
 } {
-  // "USD" and "usd" share one range, reported as the first listing spells it.
+  // "USD" and "usd", or "SAT" and "sats", share one range, reported as the first listing spells it.
   const priceBuckets = new Map<
     string,
     { currency: string; prices: number[] }
@@ -413,7 +414,7 @@ export function buildPaymentInfo(products: readonly ProductResponse[]): {
       continue;
     }
     const currency = product.currency ?? "sats";
-    const key = currency.toLowerCase();
+    const key = normalizeCurrency(currency);
     const bucket = priceBuckets.get(key) ?? { currency, prices: [] };
     bucket.prices.push(product.price);
     priceBuckets.set(key, bucket);
