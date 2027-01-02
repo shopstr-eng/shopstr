@@ -78,6 +78,26 @@ type NormalizedCartItem = {
   selectedBulkOption?: number;
 };
 
+function validateAvailableQuantity(
+  product: ProductData,
+  item: NormalizedCartItem
+): void {
+  const selectedSizeStock = item.selectedSize
+    ? product.sizeQuantities?.get(item.selectedSize)
+    : undefined;
+  const availableQuantity = selectedSizeStock ?? product.quantity;
+
+  // Listings without a published quantity remain available without a cap.
+  if (availableQuantity === undefined || item.quantity <= availableQuantity) {
+    return;
+  }
+
+  const variant = item.selectedSize ? ` for size "${item.selectedSize}"` : "";
+  throw new PricingValidationError(
+    `Insufficient stock${variant}: ${availableQuantity} available, ${item.quantity} requested`
+  );
+}
+
 function normalizeCartItems(items: unknown): NormalizedCartItem[] {
   if (!Array.isArray(items) || items.length === 0) {
     throw new PricingValidationError("Cart is empty");
@@ -186,28 +206,8 @@ export async function computeCartPricing(
         throw new Error("Updated listing event is missing");
       return [{ productId: item.productId, event: product.rawEvent }];
     });
-    if (updates.length > 0) throw new CartListingsChangedError(updates);
-  }
-
-  validateCartOrderType(request.formType, listings);
-
-  const resolved = listings.map(({ item, product }) => {
-    const unitPricing = computeListingUnitPricing(product, item);
-    // computeListingUnitPricing only rejects sold-out listings, so the
-    // requested quantity is checked here. A selected size has its own stock;
-    // a missing stock value means unlimited. With a bulk tier, the quantity
-    // counts bundles and each bundle takes its units from the stock.
-    const availableStock = getAvailableStock(product, item.selectedSize);
-    if (
-      availableStock !== undefined &&
-      getStockUnits(item.quantity, unitPricing.selectedBulkOption) >
-        availableStock
-    ) {
-      throw new PricingValidationError(
-        `Insufficient stock for "${product.title}"`
-      );
-    }
-    return {
+    validateAvailableQuantity(product, item);
+    resolved.push({
       product,
       quantity: item.quantity,
       unitPrice: unitPricing.unitPrice,
