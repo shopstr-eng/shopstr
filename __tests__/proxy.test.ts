@@ -13,6 +13,31 @@ function rewriteTarget(response: Response) {
 }
 
 describe("proxy host routing", () => {
+  const originalMaintenance = process.env.SHOPSTR_MAINTENANCE_MODE;
+  const originalReadOnly = process.env.SHOPSTR_READ_ONLY;
+
+  afterEach(() => {
+    if (originalMaintenance === undefined) {
+      delete process.env.SHOPSTR_MAINTENANCE_MODE;
+    } else {
+      process.env.SHOPSTR_MAINTENANCE_MODE = originalMaintenance;
+    }
+    if (originalReadOnly === undefined) delete process.env.SHOPSTR_READ_ONLY;
+    else process.env.SHOPSTR_READ_ONLY = originalReadOnly;
+  });
+
+  it("rewrites pages to /maintenance when maintenance mode is on", () => {
+    process.env.SHOPSTR_MAINTENANCE_MODE = "true";
+    const target = rewriteTarget(run("shopstr.market", "/marketplace"));
+    expect(target).toContain("/maintenance");
+  });
+
+  it("lets health checks through during maintenance", () => {
+    process.env.SHOPSTR_MAINTENANCE_MODE = "true";
+    const response = run("shopstr.market", "/api/health");
+    expect(response.status).toBe(200);
+  });
+
   it("rewrites a Shopstr subdomain to the shop page", () => {
     const target = rewriteTarget(run("farm.shopstr.market", "/items"));
     expect(target).toContain("/shop/farm/items");
@@ -45,12 +70,14 @@ describe("proxy host routing", () => {
     expect(target).toContain("/shop/_custom-domain");
   });
 
-  it.each(["localhost:3000", "127.0.0.1:5000", "abc.picard.replit.dev"])(
-    "leaves the dev host %s alone",
-    (host) => {
-      expect(rewriteTarget(run(host))).toBeNull();
-    }
-  );
+  it.each([
+    "localhost:3000",
+    "127.0.0.1:5000",
+    "abc.picard.replit.dev",
+    "shopstr.vercel.app",
+  ])("leaves the dev host %s alone", (host) => {
+    expect(rewriteTarget(run(host))).toBeNull();
+  });
 
   // These are the API routes a storefront on a custom domain calls.
   it.each([

@@ -1,5 +1,7 @@
 // Pure helpers (no Node imports) so proxy.ts can use them too.
 
+import { getConfiguredPlatformHosts } from "@/utils/hosting";
+
 export const SHOPSTR_DOMAINS = ["shopstr.market", "shopstr.store"];
 
 const LABEL_REGEX = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -27,13 +29,22 @@ export function getShopstrBaseDomain(host: string): string | null {
 /** Hosts that serve the app itself during development, never a custom domain. */
 export function isLocalOrReplitHost(host: string): boolean {
   const hostname = stripPort(host);
-  return (
+  if (
     hostname === "127.0.0.1" ||
     hostname === "localhost" ||
     hostname.endsWith(".localhost") ||
     ["replit.com", "replit.dev", "replit.app", "repl.co"].some((domain) =>
       isSameOrSubdomain(hostname, domain)
     )
+  ) {
+    return true;
+  }
+
+  if (isSameOrSubdomain(hostname, "vercel.app")) return true;
+
+  return getConfiguredPlatformHosts().some(
+    (platformHost) =>
+      hostname === platformHost || isSameOrSubdomain(hostname, platformHost)
   );
 }
 

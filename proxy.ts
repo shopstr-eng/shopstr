@@ -5,6 +5,12 @@ import {
   getShopstrBaseDomain,
   isLocalOrReplitHost,
 } from "@/utils/storefront-domains";
+import {
+  isMaintenanceExemptPath,
+  isMaintenanceMode,
+  isReadOnlyMode,
+  isSafeReadMethod,
+} from "@/utils/maintenance";
 
 const SUBDOMAIN_STATIC_ASSET_RE =
   /\.(?:ico|png|jpe?g|gif|webp|svg|css|js|map|json|txt|xml|woff2?|webmanifest)$/i;
@@ -13,6 +19,28 @@ export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const hostname = request.headers.get("host") || "";
   const normalizedHost = hostname.trim().toLowerCase().replace(/:\d+$/, "");
+
+  if (isMaintenanceMode() && !isMaintenanceExemptPath(pathname)) {
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        { error: "Shopstr is in maintenance mode" },
+        { status: 503 }
+      );
+    }
+    return NextResponse.rewrite(new URL("/maintenance", request.url));
+  }
+
+  if (
+    isReadOnlyMode() &&
+    pathname.startsWith("/api/") &&
+    !isSafeReadMethod(request.method) &&
+    !isMaintenanceExemptPath(pathname)
+  ) {
+    return NextResponse.json(
+      { error: "Shopstr is read-only during a planned database move" },
+      { status: 503 }
+    );
+  }
 
   if (pathname === "/.well-known/agent.json") {
     return NextResponse.rewrite(

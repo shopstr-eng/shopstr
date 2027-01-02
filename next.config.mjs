@@ -31,8 +31,10 @@ const withPWA = withPWAInit({
 const nextConfig = {
   bundlePagesRouterDependencies: true,
   output: "standalone",
+  serverExternalPackages: ["@grpc/grpc-js", "@grpc/proto-loader"],
   outputFileTracingIncludes: {
     "/*": ["./utils/lightning/lnd-proto/*.proto"],
+    "/api/**/*": ["./utils/lightning/lnd-proto/*.proto"],
   },
   // Pin the file tracer to this project root so Next.js bundles only what's
   // needed into .next/standalone (silences multi-lockfile warnings and keeps

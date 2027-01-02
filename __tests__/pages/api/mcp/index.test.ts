@@ -38,6 +38,16 @@ jest.mock("@modelcontextprotocol/sdk/server/streamableHttp.js", () => ({
   StreamableHTTPServerTransport: StreamableHTTPServerTransportMock,
 }));
 
+const invokeMcpCreateOrderMock = jest.fn();
+const invokeMcpVerifyPaymentMock = jest.fn();
+
+jest.mock("@/utils/mcp/internal-api", () => ({
+  invokeMcpCreateOrder: (...args: unknown[]) =>
+    invokeMcpCreateOrderMock(...args),
+  invokeMcpVerifyPayment: (...args: unknown[]) =>
+    invokeMcpVerifyPaymentMock(...args),
+}));
+
 // Only get_payment_methods, get_notifications, and list_seller_orders reach
 // these two modules (via dynamic import() inside their tool callbacks) —
 // mocked here so Phase 6 can drive them without a real Postgres pool.
@@ -1142,37 +1152,32 @@ function makeOrder(
   };
 }
 
-describe("registerPurchaseTools: fetch-proxying tools", () => {
-  const originalFetch = global.fetch;
-  // The tools under test build baseUrl from process.env.PORT || 5000 at
-  // request time; pin it so the hardcoded localhost:5000 expectations below
-  // hold even when the Jest environment/CI exports a different PORT.
-  const originalPort = process.env.PORT;
-  let fetchMock: jest.Mock;
+describe("registerPurchaseTools: in-process order tools", () => {
   let consoleErrorSpy: jest.SpiedFunction<typeof console.error>;
 
-  beforeEach(() => {
-    fetchMock = jest.fn();
-    global.fetch = fetchMock as unknown as typeof fetch;
-    process.env.PORT = "5000";
+  function apiResult(body: unknown) {
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => body,
+    };
+  }
 
+  beforeEach(() => {
+    invokeMcpCreateOrderMock.mockReset();
+    invokeMcpVerifyPaymentMock.mockReset();
     consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {
       /* audit log noise, expected */
     });
   });
 
   afterEach(() => {
-    global.fetch = originalFetch;
-    if (originalPort === undefined) {
-      delete process.env.PORT;
-    } else {
-      process.env.PORT = originalPort;
-    }
     consoleErrorSpy.mockRestore();
   });
 
   describe("create_order", () => {
-    it("returns permissionError without calling fetch when apiKey.permissions is 'read'", async () => {
+    it("returns permissionError without calling the order API when apiKey.permissions is 'read'", async () => {
       validateApiKeyMock.mockResolvedValueOnce(
         makeApiKey({ permissions: "read" })
       );
@@ -1180,7 +1185,7 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
 
       const result = await createOrder({ productId: "prod-1" });
 
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(invokeMcpCreateOrderMock).not.toHaveBeenCalled();
       expect(result.isError).toBe(true);
       expect(parseResultJson(result)).toEqual({
         error:
@@ -1189,22 +1194,24 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
     });
 
     it("POSTs to /api/mcp/create-order with the caller's bearer token and defaults quantity to 1 / paymentMethod to 'lightning'", async () => {
-      fetchMock.mockResolvedValueOnce({
-        json: async () => ({ success: true, orderId: "order-1" }),
-      });
+      invokeMcpCreateOrderMock.mockResolvedValueOnce(
+        apiResult({ success: true, orderId: "order-1" })
+      );
       const createOrder = await getToolCallback("create_order");
 
       await createOrder({ productId: "prod-1" });
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-      expect(url).toBe("http://localhost:5000/api/mcp/create-order");
+      expect(invokeMcpCreateOrderMock).toHaveBeenCalledTimes(1);
+      const [init] = invokeMcpCreateOrderMock.mock.calls[0] as [
+        {
+          method: string;
+          headers: Record<string, string>;
+          body: Record<string, unknown>;
+        },
+      ];
       expect(init.method).toBe("POST");
-      expect((init.headers as Record<string, string>).Authorization).toBe(
-        "Bearer test-token"
-      );
-      const body = JSON.parse(init.body as string);
-      expect(body).toMatchObject({
+      expect(init.headers.Authorization).toBe("Bearer test-token");
+      expect(init.body).toMatchObject({
         productId: "prod-1",
         quantity: 1,
         paymentMethod: "lightning",
@@ -1212,9 +1219,9 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
     });
 
     it("attaches _meta.responseTimeMs and dataSource:'live' to the proxied response", async () => {
-      fetchMock.mockResolvedValueOnce({
-        json: async () => ({ success: true, orderId: "order-1" }),
-      });
+      invokeMcpCreateOrderMock.mockResolvedValueOnce(
+        apiResult({ success: true, orderId: "order-1" })
+      );
       const createOrder = await getToolCallback("create_order");
 
       const result = await createOrder({ productId: "prod-1" });
@@ -1227,9 +1234,9 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
     });
 
     it("sets isError based on '!data.success && !data.status' (a 402 payment_required response with status but no success is NOT an error)", async () => {
-      fetchMock.mockResolvedValueOnce({
-        json: async () => ({ status: "payment_required" }),
-      });
+      invokeMcpCreateOrderMock.mockResolvedValueOnce(
+        apiResult({ status: "payment_required" })
+      );
       const createOrder = await getToolCallback("create_order");
 
       const result = await createOrder({ productId: "prod-1" });
@@ -1238,7 +1245,7 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
     });
 
     it("sets isError = true when the proxied response has neither success nor status", async () => {
-      fetchMock.mockResolvedValueOnce({ json: async () => ({}) });
+      invokeMcpCreateOrderMock.mockResolvedValueOnce(apiResult({}));
       const createOrder = await getToolCallback("create_order");
 
       const result = await createOrder({ productId: "prod-1" });
@@ -1246,8 +1253,8 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
       expect(result.isError).toBe(true);
     });
 
-    it("returns an error-shaped result when fetch itself throws (network failure), not an unhandled rejection", async () => {
-      fetchMock.mockRejectedValueOnce(new Error("network down"));
+    it("returns an error-shaped result when the in-process call throws, not an unhandled rejection", async () => {
+      invokeMcpCreateOrderMock.mockRejectedValueOnce(new Error("network down"));
       const createOrder = await getToolCallback("create_order");
 
       const result = await createOrder({ productId: "prod-1" });
@@ -1261,7 +1268,7 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
     });
 
     it("sets details to 'Unknown error' when the thrown value is not an Error instance", async () => {
-      fetchMock.mockRejectedValueOnce("boom");
+      invokeMcpCreateOrderMock.mockRejectedValueOnce("boom");
       const createOrder = await getToolCallback("create_order");
 
       const result = await createOrder({ productId: "prod-1" });
@@ -1273,7 +1280,7 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
   });
 
   describe("get_order_status", () => {
-    it("returns permissionError without calling fetch when apiKey.permissions is 'read'", async () => {
+    it("returns permissionError without calling the order API when apiKey.permissions is 'read'", async () => {
       validateApiKeyMock.mockResolvedValueOnce(
         makeApiKey({ permissions: "read" })
       );
@@ -1281,29 +1288,32 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
 
       const result = await getOrderStatus({ orderId: "order-1" });
 
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(invokeMcpCreateOrderMock).not.toHaveBeenCalled();
       expect(result.isError).toBe(true);
     });
 
     it("GETs /api/mcp/create-order?orderId=... with the bearer token, with isError = !data.success", async () => {
-      fetchMock.mockResolvedValueOnce({
-        json: async () => ({ success: true, order: { id: "order-1" } }),
-      });
+      invokeMcpCreateOrderMock.mockResolvedValueOnce(
+        apiResult({ success: true, order: { id: "order-1" } })
+      );
       const getOrderStatus = await getToolCallback("get_order_status");
 
       const result = await getOrderStatus({ orderId: "order-1" });
 
-      expect(fetchMock).toHaveBeenCalledWith(
-        "http://localhost:5000/api/mcp/create-order?orderId=order-1",
-        { headers: { Authorization: "Bearer test-token" } }
+      expect(invokeMcpCreateOrderMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "GET",
+          path: "/api/mcp/create-order?orderId=order-1",
+          headers: { Authorization: "Bearer test-token" },
+        })
       );
       expect(result.isError).toBe(false);
     });
 
     it("sets isError = true when data.success is falsy", async () => {
-      fetchMock.mockResolvedValueOnce({
-        json: async () => ({ success: false, error: "Order not found" }),
-      });
+      invokeMcpCreateOrderMock.mockResolvedValueOnce(
+        apiResult({ success: false, error: "Order not found" })
+      );
       const getOrderStatus = await getToolCallback("get_order_status");
 
       const result = await getOrderStatus({ orderId: "order-1" });
@@ -1311,8 +1321,8 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
       expect(result.isError).toBe(true);
     });
 
-    it("returns an error-shaped result when fetch itself throws, not an unhandled rejection", async () => {
-      fetchMock.mockRejectedValueOnce(new Error("network down"));
+    it("returns an error-shaped result when the in-process call throws, not an unhandled rejection", async () => {
+      invokeMcpCreateOrderMock.mockRejectedValueOnce(new Error("network down"));
       const getOrderStatus = await getToolCallback("get_order_status");
 
       const result = await getOrderStatus({ orderId: "order-1" });
@@ -1326,7 +1336,7 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
     });
 
     it("sets details to 'Unknown error' when the thrown value is not an Error instance", async () => {
-      fetchMock.mockRejectedValueOnce("boom");
+      invokeMcpCreateOrderMock.mockRejectedValueOnce("boom");
       const getOrderStatus = await getToolCallback("get_order_status");
 
       const result = await getOrderStatus({ orderId: "order-1" });
@@ -1338,7 +1348,7 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
   });
 
   describe("list_orders", () => {
-    it("returns permissionError without calling fetch when apiKey.permissions is 'read'", async () => {
+    it("returns permissionError without calling the order API when apiKey.permissions is 'read'", async () => {
       validateApiKeyMock.mockResolvedValueOnce(
         makeApiKey({ permissions: "read" })
       );
@@ -1346,21 +1356,24 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
 
       const result = await listOrders({});
 
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(invokeMcpCreateOrderMock).not.toHaveBeenCalled();
       expect(result.isError).toBe(true);
     });
 
     it("defaults limit/offset to 50/0 and reports _meta.resultCount from data.orders?.length", async () => {
-      fetchMock.mockResolvedValueOnce({
-        json: async () => ({ success: true, orders: [{}, {}, {}] }),
-      });
+      invokeMcpCreateOrderMock.mockResolvedValueOnce(
+        apiResult({ success: true, orders: [{}, {}, {}] })
+      );
       const listOrders = await getToolCallback("list_orders");
 
       const result = await listOrders({});
 
-      expect(fetchMock).toHaveBeenCalledWith(
-        "http://localhost:5000/api/mcp/create-order?limit=50&offset=0",
-        { headers: { Authorization: "Bearer test-token" } }
+      expect(invokeMcpCreateOrderMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "GET",
+          path: "/api/mcp/create-order?limit=50&offset=0",
+          headers: { Authorization: "Bearer test-token" },
+        })
       );
       const parsed = parseResultJson<{ _meta: { resultCount: number } }>(
         result
@@ -1369,21 +1382,24 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
     });
 
     it("uses the supplied limit/offset instead of the defaults when provided", async () => {
-      fetchMock.mockResolvedValueOnce({
-        json: async () => ({ success: true, orders: [] }),
-      });
+      invokeMcpCreateOrderMock.mockResolvedValueOnce(
+        apiResult({ success: true, orders: [] })
+      );
       const listOrders = await getToolCallback("list_orders");
 
       await listOrders({ limit: 5, offset: 10 });
 
-      expect(fetchMock).toHaveBeenCalledWith(
-        "http://localhost:5000/api/mcp/create-order?limit=5&offset=10",
-        { headers: { Authorization: "Bearer test-token" } }
+      expect(invokeMcpCreateOrderMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "GET",
+          path: "/api/mcp/create-order?limit=5&offset=10",
+          headers: { Authorization: "Bearer test-token" },
+        })
       );
     });
 
-    it("returns an error-shaped result when fetch itself throws, not an unhandled rejection", async () => {
-      fetchMock.mockRejectedValueOnce(new Error("network down"));
+    it("returns an error-shaped result when the in-process call throws, not an unhandled rejection", async () => {
+      invokeMcpCreateOrderMock.mockRejectedValueOnce(new Error("network down"));
       const listOrders = await getToolCallback("list_orders");
 
       const result = await listOrders({});
@@ -1397,7 +1413,7 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
     });
 
     it("sets details to 'Unknown error' when the thrown value is not an Error instance", async () => {
-      fetchMock.mockRejectedValueOnce("boom");
+      invokeMcpCreateOrderMock.mockRejectedValueOnce("boom");
       const listOrders = await getToolCallback("list_orders");
 
       const result = await listOrders({});
@@ -1409,7 +1425,7 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
   });
 
   describe("verify_payment", () => {
-    it("returns permissionError without calling fetch when apiKey.permissions is 'read'", async () => {
+    it("returns permissionError without calling the order API when apiKey.permissions is 'read'", async () => {
       validateApiKeyMock.mockResolvedValueOnce(
         makeApiKey({ permissions: "read" })
       );
@@ -1417,30 +1433,31 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
 
       const result = await verifyPayment({ orderId: "order-1" });
 
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(invokeMcpVerifyPaymentMock).not.toHaveBeenCalled();
       expect(result.isError).toBe(true);
     });
 
     it("POSTs to /api/mcp/verify-payment with { orderId }, with isError = !data.success", async () => {
-      fetchMock.mockResolvedValueOnce({
-        json: async () => ({ success: true }),
-      });
+      invokeMcpVerifyPaymentMock.mockResolvedValueOnce(
+        apiResult({ success: true })
+      );
       const verifyPayment = await getToolCallback("verify_payment");
 
       const result = await verifyPayment({ orderId: "order-1" });
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-      expect(url).toBe("http://localhost:5000/api/mcp/verify-payment");
+      expect(invokeMcpVerifyPaymentMock).toHaveBeenCalledTimes(1);
+      const [init] = invokeMcpVerifyPaymentMock.mock.calls[0] as [
+        { method: string; body: { orderId: string } },
+      ];
       expect(init.method).toBe("POST");
-      expect(JSON.parse(init.body as string)).toEqual({ orderId: "order-1" });
+      expect(init.body).toEqual({ orderId: "order-1" });
       expect(result.isError).toBe(false);
     });
 
     it("sets isError = true when data.success is falsy", async () => {
-      fetchMock.mockResolvedValueOnce({
-        json: async () => ({ success: false }),
-      });
+      invokeMcpVerifyPaymentMock.mockResolvedValueOnce(
+        apiResult({ success: false })
+      );
       const verifyPayment = await getToolCallback("verify_payment");
 
       const result = await verifyPayment({ orderId: "order-1" });
@@ -1448,8 +1465,10 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
       expect(result.isError).toBe(true);
     });
 
-    it("returns an error-shaped result when fetch itself throws, not an unhandled rejection", async () => {
-      fetchMock.mockRejectedValueOnce(new Error("network down"));
+    it("returns an error-shaped result when the in-process call throws, not an unhandled rejection", async () => {
+      invokeMcpVerifyPaymentMock.mockRejectedValueOnce(
+        new Error("network down")
+      );
       const verifyPayment = await getToolCallback("verify_payment");
 
       const result = await verifyPayment({ orderId: "order-1" });
@@ -1463,7 +1482,7 @@ describe("registerPurchaseTools: fetch-proxying tools", () => {
     });
 
     it("sets details to 'Unknown error' when the thrown value is not an Error instance", async () => {
-      fetchMock.mockRejectedValueOnce("boom");
+      invokeMcpVerifyPaymentMock.mockRejectedValueOnce("boom");
       const verifyPayment = await getToolCallback("verify_payment");
 
       const result = await verifyPayment({ orderId: "order-1" });
