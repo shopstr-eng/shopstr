@@ -2728,6 +2728,9 @@ describe("db-service helpers", () => {
           await expect(
             mod.fetchAllWalletEventsFromDb("wallet-owner")
           ).resolves.toEqual([]);
+          await expect(
+            mod.fetchAllWalletEventsFromDb("wallet-owner", { rethrow: true })
+          ).rejects.toThrow("fetch wallet failed");
         });
 
         expect(client.release).toHaveBeenCalled();

@@ -83,6 +83,10 @@ jest.mock("@/mcp/tools/purchase-tools", () => ({
   updateMcpOrderAddress: jest.fn(),
 }));
 
+jest.mock("@/utils/mcp/wallet-key", () => ({
+  getStoredCashuPrivkey: jest.fn(),
+}));
+
 jest.mock("@/utils/mcp/agent-cashu-wallet", () => ({
   ...jest.requireActual("@/utils/mcp/agent-cashu-wallet"),
   getAgentWalletBalance: jest.fn(),

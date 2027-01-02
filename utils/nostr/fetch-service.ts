@@ -59,6 +59,7 @@ import {
 import {
   applyWalletConfigContent,
   generateCashuWalletKeypair,
+  resolveWalletKeypair,
   type WalletConfigState,
 } from "@/utils/cashu/wallet-config";
 import {
@@ -2100,6 +2101,9 @@ export const fetchCashuWallet = async (
       };
       let cashuProofs: Proof[] = [...tokens]; // Start with existing tokens
       const incomingSpendingHistory: [][] = [];
+      // A saved wallet config we could not decrypt may hold the wallet key.
+      let newestUnreadableConfigAt = -1;
+      let walletDbRead = false;
 
       // Load wallet events from database first
       try {
@@ -2108,6 +2112,7 @@ export const fetchCashuWallet = async (
         );
         if (!response.ok) throw new Error("Failed to fetch wallet events");
         const walletEventsFromDb = await response.json();
+        walletDbRead = true;
 
         for (const event of walletEventsFromDb) {
           if (event.kind === 17375) {
@@ -2124,6 +2129,10 @@ export const fetchCashuWallet = async (
                 walletConfig
               );
             } catch (error) {
+              newestUnreadableConfigAt = Math.max(
+                newestUnreadableConfigAt,
+                event.created_at
+              );
               console.error(
                 `Failed to decrypt wallet config event from DB ${event.id}:`,
                 error
@@ -2207,11 +2216,18 @@ export const fetchCashuWallet = async (
         authors: [userPubkey],
       };
 
-      let walletRelayFetchSucceeded = false;
+      let walletRelayAnswered = false;
       let hEvents: NostrEvent[] = [];
       try {
-        hEvents = await nostr.fetch([walletConfigFilter], {}, relays);
-        walletRelayFetchSucceeded = true;
+        hEvents = await nostr.fetch(
+          [walletConfigFilter],
+          {
+            onanswer: () => {
+              walletRelayAnswered = true;
+            },
+          },
+          relays
+        );
       } catch (fetchError) {
         console.error(
           "Failed to fetch wallet config events from relay:",
@@ -2251,6 +2267,10 @@ export const fetchCashuWallet = async (
                 walletConfig
               );
             } catch (decryptError) {
+              newestUnreadableConfigAt = Math.max(
+                newestUnreadableConfigAt,
+                event.created_at
+              );
               console.error(
                 `Failed to decrypt wallet config event ${event.id}:`,
                 decryptError
@@ -2310,16 +2330,17 @@ export const fetchCashuWallet = async (
         ];
       }
 
-      let { latestKeypair } = walletConfig;
-      // Generate a new wallet identity only when the relay fetch definitively
-      // returned (even if empty). A failed relay fetch means we cannot confirm
-      // that no identity exists — generating one would silently replace a real
-      // identity on a broken relay.
-      const hasExistingKeypair =
-        latestKeypair?.cashuPubkey !== undefined &&
-        latestKeypair?.cashuPrivkey !== undefined;
+      // Generate a new wallet identity only when we know that none exists.
+      // Otherwise it would silently replace a real identity.
+      const resolvedKeypair = resolveWalletKeypair(
+        walletConfig.latestKeypair,
+        newestUnreadableConfigAt,
+        walletDbRead && walletRelayAnswered
+      );
+      let latestKeypair = resolvedKeypair.keypair;
+      const walletIdentityUnavailable = resolvedKeypair.unavailable;
 
-      if (!hasExistingKeypair && walletRelayFetchSucceeded && signer) {
+      if (!latestKeypair && !walletIdentityUnavailable && signer) {
         try {
           const { cashuPubkey, cashuPrivkey } = generateCashuWalletKeypair();
           await publishWalletEvent(
@@ -2336,9 +2357,15 @@ export const fetchCashuWallet = async (
         } catch (error) {
           console.error("Failed to generate Cashu wallet identity:", error);
         }
-      } else if (!hasExistingKeypair && !walletRelayFetchSucceeded) {
+      } else if (walletIdentityUnavailable) {
         console.warn(
-          "Wallet identity unavailable: relay fetch failed. Skipping identity generation to avoid overwriting an existing identity."
+          `Wallet identity unavailable: ${
+            newestUnreadableConfigAt >= 0
+              ? "saved wallet config could not be decrypted"
+              : walletDbRead
+                ? "relay fetch failed"
+                : "database read failed"
+          }. Skipping identity generation to avoid overwriting an existing identity.`
         );
       }
 
@@ -2553,8 +2580,7 @@ export const fetchCashuWallet = async (
       const walletKeys = {
         cashuPubkey: latestKeypair?.cashuPubkey,
         cashuPrivkey: latestKeypair?.cashuPrivkey,
-        walletIdentityUnavailable:
-          !hasExistingKeypair && !walletRelayFetchSucceeded ? true : undefined,
+        walletIdentityUnavailable: walletIdentityUnavailable || undefined,
       };
 
       editCashuWalletContext(

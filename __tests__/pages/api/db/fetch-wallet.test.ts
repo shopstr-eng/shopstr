@@ -155,7 +155,10 @@ describe("/api/db/fetch-wallet", () => {
 
     await handler(makeRequest({ pubkey: VALID_PUBKEY }), res);
 
-    expect(mockedFetchAllWalletEventsFromDb).toHaveBeenCalledWith(VALID_PUBKEY);
+    expect(mockedFetchAllWalletEventsFromDb).toHaveBeenCalledWith(
+      VALID_PUBKEY,
+      { rethrow: true }
+    );
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual(events);
   });
@@ -168,7 +171,8 @@ describe("/api/db/fetch-wallet", () => {
     await handler(makeRequest({ pubkey: padded }), res);
 
     expect(mockedFetchAllWalletEventsFromDb).toHaveBeenCalledWith(
-      "a".repeat(64)
+      "a".repeat(64),
+      { rethrow: true }
     );
     expect(res.statusCode).toBe(200);
   });

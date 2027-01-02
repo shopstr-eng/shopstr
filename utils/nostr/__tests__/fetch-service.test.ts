@@ -1,4 +1,5 @@
 import { NostrEvent, NostrManager } from "../nostr-manager";
+import type { NostrFetchParams } from "../nostr-manager";
 import {
   finalizeEvent,
   generateSecretKey,
@@ -79,6 +80,14 @@ const mockRelayInfoSupport = (
     );
   }) as unknown as typeof global.fetch;
 };
+
+// A relay fetch where the relay finished answering.
+const answeredWith =
+  (events: unknown[]) =>
+  async (_filters: unknown, params?: NostrFetchParams) => {
+    params?.onanswer?.("wss://relay.example");
+    return events;
+  };
 
 describe("getProductEventKey", () => {
   it("builds the correct key for every input shape", () => {
@@ -6309,7 +6318,7 @@ describe("fetchCashuWallet", () => {
         const nostr = {
           fetch: jest
             .fn()
-            .mockResolvedValueOnce(relayed)
+            .mockImplementationOnce(answeredWith(relayed))
             .mockResolvedValueOnce([]),
         } as unknown as NostrManager;
         const signer: NostrSigner = {
@@ -6511,7 +6520,10 @@ describe("fetchCashuWallet", () => {
       .fn()
       .mockResolvedValue(makeDbPayload([])) as typeof global.fetch;
     const nostr = {
-      fetch: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]),
+      fetch: jest
+        .fn()
+        .mockImplementationOnce(answeredWith([]))
+        .mockResolvedValueOnce([]),
     } as any;
     const editCashuWalletContext = jest.fn();
 
@@ -7706,7 +7718,7 @@ describe("fetchCashuWallet", () => {
     const nostr = {
       fetch: jest
         .fn()
-        .mockResolvedValueOnce([])
+        .mockImplementationOnce(answeredWith([]))
         .mockResolvedValueOnce([
           makeBaseEvent({
             id: "final-proof-event-id",

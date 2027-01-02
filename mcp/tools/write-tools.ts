@@ -60,6 +60,8 @@ import {
   payInvoiceFromAgentWallet,
   receiveAgentCashuToken,
 } from "@/utils/mcp/agent-cashu-wallet";
+import { getStoredCashuPrivkey } from "@/utils/mcp/wallet-key";
+import { buildWalletConfigV1 } from "@/utils/cashu/wallet-config";
 
 function noSignerError() {
   return {
@@ -3124,10 +3126,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
       try {
         const pubkey = signer.getPubKey();
-        const mintTags = params.mints.map((m: string) => ["mint", m]);
+        const cashuPrivkey = await getStoredCashuPrivkey(signer);
+        const walletConfig = cashuPrivkey
+          ? buildWalletConfigV1(cashuPrivkey, params.mints)
+          : params.mints.map((m: string) => ["mint", m]);
         const encryptedContent = signer.encrypt(
           pubkey,
-          JSON.stringify(mintTags)
+          JSON.stringify(walletConfig)
         );
 
         const relays = withBlastr(getDefaultRelays());

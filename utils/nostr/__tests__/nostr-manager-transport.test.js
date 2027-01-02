@@ -90,6 +90,30 @@ describe("NostrManager relay completion over WebSocket", () => {
     expect(result).toEqual({ events: [event], complete: false });
   });
 
+  it("reports only the relays that really answered", async () => {
+    const onanswer = jest.fn();
+    const dead = "ws://127.0.0.1:1/dead";
+    const instance = manager(["/good", "/closed", "/silent"]);
+    await instance.fetchWithStatus(
+      [{ kinds: [30409] }],
+      { onanswer },
+      [url + "/good", url + "/closed", url + "/silent", dead],
+      500
+    );
+    expect(onanswer.mock.calls).toEqual([[url + "/good"]]);
+  });
+
+  it("reports no answer when every relay fails", async () => {
+    const onanswer = jest.fn();
+    await manager(["/closed"]).fetchWithStatus(
+      [{ kinds: [30409] }],
+      { onanswer },
+      [url + "/closed", "ws://127.0.0.1:1/dead"],
+      500
+    );
+    expect(onanswer).not.toHaveBeenCalled();
+  });
+
   it("reports responded and total relay counts over WebSocket without certifying closed or silent relays", async () => {
     const result = await manager([
       "/good",

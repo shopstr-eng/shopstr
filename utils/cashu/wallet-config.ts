@@ -151,6 +151,27 @@ export function updateLatestWalletKeypair(
   return current;
 }
 
+/**
+ * Kind 17375 is replaceable, so publishing a config with another key (or none)
+ * deletes the saved one, and ecash locked to it can't be spent any more. The
+ * key is `unavailable` when a newer config than the one it came from couldn't
+ * be read, or when none was found but not every source could be checked. Don't
+ * publish a config or generate a key in that case.
+ */
+export function resolveWalletKeypair(
+  latestKeypair: LatestWalletKeypair | null,
+  newestUnreadableAt: number,
+  sourcesChecked: boolean
+): { keypair: LatestWalletKeypair | null; unavailable: boolean } {
+  if (newestUnreadableAt > (latestKeypair?.createdAt ?? -1)) {
+    return { keypair: null, unavailable: true };
+  }
+  return {
+    keypair: latestKeypair,
+    unavailable: !latestKeypair && !sourcesChecked,
+  };
+}
+
 export function applyWalletConfigContent(
   decrypted: string,
   event: WalletConfigEvent,

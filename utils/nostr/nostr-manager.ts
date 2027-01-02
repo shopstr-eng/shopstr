@@ -38,6 +38,13 @@ export type NostrFetchResult = {
   events: NostrEvent[];
   complete: boolean;
 };
+export type NostrFetchParams = SubscribeManyParams & {
+  /**
+   * Called for each relay that finished answering. `complete` needs every
+   * relay, so it can't tell "no such event" from "no relay was reachable".
+   */
+  onanswer?: (relayUrl: string) => void;
+};
 export type NostrRelayFetchResult = NostrFetchResult & {
   respondedRelays: number;
   totalRelays: number;
@@ -187,7 +194,7 @@ export class NostrManager {
 
   public async fetch(
     filters: NostrFilter[],
-    params?: SubscribeManyParams,
+    params?: NostrFetchParams,
     relayUrls?: string[],
     timeout?: number
   ): Promise<NostrEvent[]> {
@@ -202,7 +209,7 @@ export class NostrManager {
 
   public async fetchWithStatus(
     filters: NostrFilter[],
-    params?: SubscribeManyParams,
+    params?: NostrFetchParams,
     relayUrls?: string[],
     timeout?: number
   ): Promise<NostrFetchResult> {
@@ -217,7 +224,7 @@ export class NostrManager {
 
   public async fetchWithRelayStatus(
     filters: NostrFilter[],
-    params?: SubscribeManyParams,
+    params?: NostrFetchParams,
     relayUrls?: string[],
     timeout?: number
   ): Promise<NostrRelayFetchResult> {
@@ -289,6 +296,7 @@ export class NostrManager {
                   queueMicrotask(() => {
                     if (resolved) return;
                     if (!failedRelays.has(url)) {
+                      if (!succeededRelays.has(url)) params?.onanswer?.(url);
                       succeededRelays.add(url);
                     }
                     ended.add(url);
