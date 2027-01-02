@@ -79,5 +79,14 @@ export function parseOrderIdList(orderIds: unknown): OrderIdListResult {
     };
   }
 
+  // Postgres text cannot hold NUL, so one such id would fail the whole query.
+  if (normalized.some((id) => id.includes("\0"))) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Invalid order ID. Order IDs cannot contain NUL characters.",
+    };
+  }
+
   return { ok: true, orderIds: Array.from(new Set(normalized)) };
 }
