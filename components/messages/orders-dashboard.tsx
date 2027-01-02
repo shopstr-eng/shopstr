@@ -25,6 +25,7 @@ import {
 import {
   buildOrdersCsv,
   filterDashboardOrders,
+  getOrderProductLabels,
   getOrderStatusCounts,
   ORDER_STATUS_FILTER_OPTIONS,
   type OrderStatusFilter,
@@ -1964,9 +1965,8 @@ const OrdersDashboard = ({
                       order.messageEvent &&
                       chatsContext?.newOrderIds.has(order.messageEvent.id);
                     const reviewScore = getOrderReviewScore(order);
-                    const productLabel = `${order.productTitle ?? "Unknown Product"} x ${
-                      order.selectedBulkOption || order.quantity || 1
-                    }`;
+                    const { productLabel, bundleLabel } =
+                      getOrderProductLabels(order);
                     return (
                       <tr
                         key={order.orderId}
@@ -2159,10 +2159,7 @@ const OrdersDashboard = ({
                               specs.push(`Volume: ${order.selectedVolume}`);
                             if (order.selectedWeight)
                               specs.push(`Weight: ${order.selectedWeight}`);
-                            if (order.selectedBulkOption)
-                              specs.push(
-                                `Bundle: ${order.selectedBulkOption} units`
-                              );
+                            if (bundleLabel) specs.push(bundleLabel);
                             return specs.length > 0 ? specs.join(", ") : "N/A";
                           })()}
                         </td>

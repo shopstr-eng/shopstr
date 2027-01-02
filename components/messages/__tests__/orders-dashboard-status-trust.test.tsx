@@ -1042,8 +1042,8 @@ describe("OrdersDashboard seller payouts", () => {
   };
   const sellerView = { productEvents: [listing], sellerOnly: true };
 
-  function payout(method: string, amount?: string) {
-    const message = orderMessage(ALICE, { subject: "order-payment" });
+  function payout(method: string, amount?: string, orderId = ORDER_ID) {
+    const message = orderMessage(ALICE, { subject: "order-payment", orderId });
     message.tags.push(
       ["type", "2"],
       ["p", BOB, "wss://relay.example"],
@@ -1483,6 +1483,28 @@ describe("OrdersDashboard seller payouts", () => {
       [45000]
     );
   });
+
+  it.each([
+    ["cart", ORDER_ID, "3"],
+    ["MCP", "mcp_1700000000000_1234abcd", "18"],
+  ])(
+    "shows the total units and bundle count for a %s order",
+    async (_, orderId, quantity) => {
+      const payment = payout("ecash", "20000", orderId);
+      payment.tags.find(([tag]) => tag === "item")?.push(quantity);
+      payment.tags.push(["bulk", "6"]);
+
+      renderDashboard(BOB, [payment], sellerView);
+
+      expect(
+        await screen.findByRole("button", { name: "Coffee x 18" })
+      ).toBeInTheDocument();
+      expect(screen.getByText("3 bundles of 6 units")).toBeInTheDocument();
+      expect(
+        screen.getByRole("cell", { name: "20,000 sats" })
+      ).toBeInTheDocument();
+    }
+  );
 
   it.each([false, true])(
     "keeps the purchased quantity after fulfillment updates (reversed: %s)",
