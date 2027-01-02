@@ -27,6 +27,7 @@ export const STORAGE_KEYS = {
   WOT: "wot",
   PENDING_MINT_QUOTES: "shopstr.pendingMintQuotes",
   PENDING_WALLET_MELTS: "shopstr.pendingWalletMelts",
+  PENDING_WALLET_SWAPS: "shopstr.pendingWalletSwaps",
   P2PK_ESCROW_RECORDS: "shopstr.p2pkEscrowRecords",
   P2PK_ESCROW_RECORDS_ENCRYPTED: "shopstr.p2pkEscrowRecords.encrypted",
 

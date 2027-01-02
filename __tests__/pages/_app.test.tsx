@@ -202,6 +202,88 @@ describe("App wallet sync", () => {
       "s-unchecked",
     ]);
   });
+
+  it("does not re-insert quarantined swap proofs into TOKENS when reloading from kind-7375 events", async () => {
+    const quarantinedProof = {
+      id: "keyset",
+      secret: "s-quarantined",
+      C: "C-quarantined",
+      amount: 100,
+    };
+    const healthyProof = {
+      id: "keyset",
+      secret: "s-healthy",
+      C: "C-healthy",
+      amount: 500,
+    };
+    const ownerPubkey = "a".repeat(64);
+    localStorage.setItem(
+      STORAGE_KEYS.PENDING_WALLET_SWAPS,
+      JSON.stringify([
+        {
+          swapId: "swap-reload-guard",
+          mintUrl: "https://mint.example",
+          amount: 100,
+          ownerPubkey,
+          quarantinedProofs: [quarantinedProof],
+          errorMessage: "timeout",
+          status: "quarantined",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ])
+    );
+
+    Object.assign(mockSession, {
+      nostr: {},
+      signer: {
+        getPubKey: jest.fn().mockResolvedValue(ownerPubkey),
+        sign: jest.fn(),
+      },
+      isLoggedIn: true,
+    });
+    (getLocalStorageData as jest.Mock).mockReturnValue({
+      relays: ["wss://relay.example"],
+      readRelays: [],
+      writeRelays: [],
+      wot: 3,
+      tokens: [healthyProof],
+      mints: [],
+    });
+    (fetchAllRelays as jest.Mock).mockResolvedValue({
+      relayList: [],
+      readRelayList: [],
+      writeRelayList: [],
+    });
+    (fetchCashuWallet as jest.Mock).mockResolvedValue({
+      proofEvents: [],
+      cashuMints: ["https://mint.example"],
+      cashuProofs: [quarantinedProof, healthyProof],
+      spentProofSecrets: new Set<string>(),
+    });
+
+    render(
+      <App
+        Component={() => <div>Page Content</div>}
+        pageProps={{}}
+        router={{} as unknown as Router}
+      />
+    );
+
+    await waitFor(() =>
+      expect(storage.getJson(STORAGE_KEYS.MINTS, [])).toEqual([
+        "https://mint.example",
+      ])
+    );
+    const saved = storage.getJson<{ secret: string }[]>(
+      STORAGE_KEYS.TOKENS,
+      []
+    );
+    expect([...new Set(saved.map(({ secret }) => secret))]).toEqual([
+      "s-healthy",
+    ]);
+    expect(saved.some((p) => p.secret === "s-quarantined")).toBe(false);
+  });
 });
 
 describe("App relay sync", () => {

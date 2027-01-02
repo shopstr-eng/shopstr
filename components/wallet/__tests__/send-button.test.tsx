@@ -8,7 +8,11 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { CashuWalletContext } from "@/utils/context/context";
-import { Wallet as CashuWallet, getEncodedToken } from "@cashu/cashu-ts";
+import {
+  Wallet as CashuWallet,
+  getEncodedToken,
+  type Proof,
+} from "@cashu/cashu-ts";
 import {
   getStoredMints,
   getLocalStorageData,
@@ -17,6 +21,11 @@ import {
 import { NostrNIP46Signer } from "@/utils/nostr/signers/nostr-nip46-signer";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import { ChallengeHandler } from "@/utils/nostr/signers/nostr-signer";
+import {
+  getPendingWalletSwaps,
+  recordPendingWalletSwap,
+} from "@/utils/cashu/pending-wallet-swaps";
+import { STORAGE_KEYS } from "@/utils/storage";
 
 jest.setTimeout(20000);
 
@@ -105,18 +114,22 @@ const renderWithProviders = (
 describe("SendButton", () => {
   let setItemSpy: jest.SpyInstance;
   let mockSend: jest.Mock;
+  let mockCheckProofsStates: jest.Mock;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    localStorage.clear();
     jest.spyOn(Date, "now").mockImplementation(() => 1758309680000);
 
     mockSend = jest.fn();
+    mockCheckProofsStates = jest.fn();
     MockCashuWallet.mockImplementation(() => ({
       loadMint: jest.fn().mockResolvedValue(undefined),
       keyChain: {
         getKeysets: jest.fn().mockResolvedValue([{ id: "keyset_id_1" }]),
       },
       send: mockSend,
+      checkProofsStates: mockCheckProofsStates,
     }));
 
     setItemSpy = jest.spyOn(Storage.prototype, "setItem");
@@ -477,5 +490,321 @@ describe("SendButton", () => {
 
     expect(await screen.findByText("Send failed!")).toBeVisible();
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  test("prevents concurrent double-submits and blocks closing while send is in flight", async () => {
+    let resolveSend!: (value: { keep: any[]; send: any[] }) => void;
+    mockSend.mockReturnValue(
+      new Promise((resolve) => {
+        resolveSend = resolve;
+      })
+    );
+    mockGetEncodedToken.mockReturnValue("cashuA_single_send");
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "100"
+    );
+
+    const submitButton = within(modal).getByRole("button", { name: /Send/i });
+    const cancelButton = within(modal).getByRole("button", { name: /Cancel/i });
+
+    await userEvent.click(submitButton);
+    await waitFor(() => {
+      expect(mockSend).toHaveBeenCalledTimes(1);
+    });
+
+    expect(submitButton).toBeDisabled();
+    expect(cancelButton).toBeDisabled();
+
+    // Attempt a second submit and cancel while swap is still in flight
+    await userEvent.click(submitButton);
+    await userEvent.click(cancelButton);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    resolveSend({
+      keep: [{ id: "keyset_id_1", amount: 900, secret: "k1" }],
+      send: [{ id: "keyset_id_1", amount: 100, secret: "s1" }],
+    });
+
+    await screen.findByText("New token string is ready to be copied and sent!");
+  });
+
+  test("quarantines unknown swap proofs before removing from TOKENS and preserves concurrent same-mint proofs", async () => {
+    const spentCandidate = {
+      id: "keyset_id_1",
+      amount: 1000,
+      secret: "ambiguous_secret",
+      C: "C1",
+    };
+    const concurrentProof = {
+      id: "keyset_id_1",
+      amount: 300,
+      secret: "concurrent_secret",
+      C: "C_concurrent",
+    };
+    localStorage.setItem("tokens", JSON.stringify([spentCandidate]));
+
+    mockSend.mockImplementation(async () => {
+      const current = JSON.parse(localStorage.getItem("tokens") || "[]");
+      localStorage.setItem(
+        "tokens",
+        JSON.stringify([...current, concurrentProof])
+      );
+      throw new Error("Gateway timeout");
+    });
+    mockCheckProofsStates.mockResolvedValue([{ state: "SPENT" }]);
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "100"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText("Send failed!")).toBeVisible();
+    expect(
+      screen.getByText(/Affected proofs have been safely quarantined/i)
+    ).toBeVisible();
+
+    const savedQuarantine = getPendingWalletSwaps({
+      ownerPubkey: "mock-pubkey",
+    });
+    expect(savedQuarantine).toHaveLength(1);
+    expect(savedQuarantine[0]!.quarantinedProofs).toEqual([spentCandidate]);
+
+    const savedTokens = JSON.parse(localStorage.getItem("tokens") || "[]");
+    expect(savedTokens).toEqual([concurrentProof]);
+  });
+
+  test("does not remove proofs from TOKENS if writing quarantine record fails", async () => {
+    const originalSetItem = Storage.prototype.setItem;
+    setItemSpy.mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (key === STORAGE_KEYS.PENDING_WALLET_SWAPS) {
+        throw new Error("QuotaExceededError");
+      }
+      return originalSetItem.call(this, key, value);
+    });
+
+    mockSend.mockRejectedValue(new Error("Gateway timeout"));
+    mockCheckProofsStates.mockResolvedValue([{ state: "SPENT" }]);
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "100"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText("Send failed!")).toBeVisible();
+    expect(JSON.parse(localStorage.getItem("tokens") || "[]")).toEqual([
+      { id: "keyset_id_1", amount: 1000, C: "C1" },
+    ]);
+  });
+
+  test("preserves TOKENS on unswapped transient mint errors with non-balance messaging", async () => {
+    mockSend.mockRejectedValue(new Error("Mint temporarily unreachable"));
+    mockCheckProofsStates.mockResolvedValue([{ state: "UNSPENT" }]);
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "100"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText("Send failed!")).toBeVisible();
+    expect(
+      screen.queryByText(/You don't have enough funds to send/i)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Swap failed; inputs confirmed UNSPENT on mint/i)
+    ).toBeVisible();
+    expect(JSON.parse(localStorage.getItem("tokens") || "[]")).toEqual([
+      { id: "keyset_id_1", amount: 1000, C: "C1" },
+    ]);
+    expect(getPendingWalletSwaps()).toEqual([]);
+  });
+
+  test("reconciles UNSPENT quarantined proofs when Send modal opens and surfaces recovery notice", async () => {
+    const quarantinedProof = {
+      id: "keyset_id_1",
+      amount: 400,
+      secret: "reopen_secret",
+      C: "C_reopen",
+    } as unknown as Proof;
+    localStorage.setItem("tokens", JSON.stringify([]));
+    recordPendingWalletSwap({
+      mintUrl: "https://legend.lnbits.com/cashu/api/v1/4_sadf7asdf78",
+      amount: 400,
+      ownerPubkey: "mock-pubkey",
+      quarantinedProofs: [quarantinedProof],
+      errorMessage: "unknown",
+    });
+    mockCheckProofsStates.mockResolvedValue([{ state: "UNSPENT" }]);
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+
+    expect(
+      await screen.findByText(
+        "Recovered 1 unspent proof(s) from an interrupted send."
+      )
+    ).toBeVisible();
+    expect(JSON.parse(localStorage.getItem("tokens") || "[]")).toEqual([
+      quarantinedProof,
+    ]);
+    expect(getPendingWalletSwaps()).toEqual([]);
+  });
+
+  test("does not show Send failed when publishProofEvent rejects after swap succeeds", async () => {
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    mockSend.mockResolvedValue({
+      keep: [{ id: "keyset_id_1", amount: 900, secret: "keep_rel" }],
+      send: [{ id: "keyset_id_1", amount: 100, secret: "send_rel" }],
+    });
+    mockGetEncodedToken.mockReturnValue("cashuA_publish_fail_ok");
+    mockPublishProofEvent.mockRejectedValue(new Error("relays unreachable"));
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "100"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    await screen.findByText("New token string is ready to be copied and sent!");
+    expect(screen.getByText("cashuA_publish_fail_ok")).toBeVisible();
+    expect(screen.queryByText("Send failed!")).not.toBeInTheDocument();
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("proof event publish failed"),
+      expect.any(Error)
+    );
+    warnSpy.mockRestore();
+  });
+
+  test("only quarantines swap inputs when wallet has more proofs than the swap needs", async () => {
+    const bigProof = {
+      id: "keyset_id_1",
+      amount: 1000,
+      secret: "unselected_big",
+      C: "C_big",
+    };
+    const medProof = {
+      id: "keyset_id_1",
+      amount: 500,
+      secret: "unselected_med",
+      C: "C_med",
+    };
+    const smallProof = {
+      id: "keyset_id_1",
+      amount: 10,
+      secret: "selected_small",
+      C: "C_small",
+    };
+    localStorage.setItem(
+      "tokens",
+      JSON.stringify([bigProof, medProof, smallProof])
+    );
+
+    const mockPrepareSwapToSend = jest.fn().mockResolvedValue({
+      amount: 10,
+      fees: 0,
+      keysetId: "keyset_id_1",
+      inputs: [smallProof],
+      keepOutputs: [],
+      sendOutputs: [],
+      unselectedProofs: [bigProof, medProof],
+    });
+    const mockCompleteSwap = jest
+      .fn()
+      .mockRejectedValue(new Error("Gateway timeout"));
+
+    MockCashuWallet.mockImplementation(() => ({
+      loadMint: jest.fn().mockResolvedValue(undefined),
+      keyChain: {
+        getKeysets: jest.fn().mockResolvedValue([{ id: "keyset_id_1" }]),
+      },
+      prepareSwapToSend: mockPrepareSwapToSend,
+      completeSwap: mockCompleteSwap,
+      checkProofsStates: jest.fn().mockResolvedValue([{ state: "SPENT" }]),
+    }));
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "10"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText("Send failed!")).toBeVisible();
+    expect(
+      screen.getByText(
+        /Affected proofs have been safely quarantined \(10 sats\)/i
+      )
+    ).toBeVisible();
+
+    const savedQuarantine = getPendingWalletSwaps({
+      ownerPubkey: "mock-pubkey",
+    });
+    expect(savedQuarantine).toHaveLength(1);
+    expect(savedQuarantine[0]!.quarantinedProofs).toEqual([smallProof]);
+
+    const savedTokens = JSON.parse(localStorage.getItem("tokens") || "[]");
+    expect(savedTokens).toEqual([bigProof, medProof]);
+  });
+
+  test("does not quarantine wallet when user enters more than available balance and mint check would fail", async () => {
+    const checkStates = jest
+      .fn()
+      .mockRejectedValue(new Error("mint unreachable"));
+    MockCashuWallet.mockImplementation(() => ({
+      loadMint: jest.fn().mockResolvedValue(undefined),
+      keyChain: {
+        getKeysets: jest.fn().mockResolvedValue([{ id: "keyset_id_1" }]),
+      },
+      prepareSwapToSend: jest
+        .fn()
+        .mockRejectedValue(new Error("Not enough funds available to send")),
+      completeSwap: jest.fn(),
+      checkProofsStates: checkStates,
+    }));
+
+    renderWithProviders(<SendButton />);
+    await userEvent.click(screen.getByRole("button", { name: /Send/i }));
+    const modal = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(modal).getByLabelText(/Token amount in sats/i),
+      "99999"
+    );
+    await userEvent.click(within(modal).getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText("Send failed!")).toBeVisible();
+    expect(
+      screen.getByText(/You don't have enough funds to send/i)
+    ).toBeVisible();
+    expect(checkStates).not.toHaveBeenCalled();
+    expect(getPendingWalletSwaps()).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("tokens") || "[]")).toEqual([
+      { id: "keyset_id_1", amount: 1000, C: "C1" },
+    ]);
   });
 });
