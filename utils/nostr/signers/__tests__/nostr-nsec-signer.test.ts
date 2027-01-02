@@ -55,6 +55,35 @@ describe("NostrNSecSigner", () => {
 
   afterEach(() => jest.clearAllMocks());
 
+  it("rejects when the passphrase it was given is wrong, without trying it again", async () => {
+    const consoleError = jest.spyOn(console, "error").mockImplementation();
+    const decrypt = CryptoJS.AES.decrypt as jest.Mock;
+    // Only the first attempt fails: retrying forever would hang the test.
+    decrypt.mockImplementationOnce(() => ({ toString: () => "" }));
+
+    const signer = new NostrNSecSigner(
+      { encryptedPrivKey: encrypted, passphrase: "wrong" },
+      mockCH
+    );
+
+    await expect(signer._getPrivKey()).rejects.toThrow("Invalid passphrase");
+    expect(decrypt).toHaveBeenCalledTimes(1);
+    expect(mockCH).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it("asks again after a wrong passphrase typed into the prompt", async () => {
+    const consoleError = jest.spyOn(console, "error").mockImplementation();
+    const decrypt = CryptoJS.AES.decrypt as jest.Mock;
+    decrypt.mockImplementationOnce(() => ({ toString: () => "" }));
+
+    const signer = new NostrNSecSigner({ encryptedPrivKey: encrypted }, mockCH);
+
+    await expect(signer._getPrivKey()).resolves.toEqual(bytes);
+    expect(mockCH).toHaveBeenCalledTimes(2);
+    consoleError.mockRestore();
+  });
+
   describe("static getEncryptedNSEC", () => {
     it("hex string input", () => {
       const out = NostrNSecSigner.getEncryptedNSEC(hex, "pw");

@@ -196,6 +196,9 @@ export class NostrNSecSigner implements NostrSigner {
       } catch (e) {
         console.error(e);
         error = e as Error;
+        // A passphrase given to the constructor never changes and is used
+        // without prompting, so trying it again would loop forever.
+        if (this.passphrase) throw error;
       }
     } while (!aborted);
     throw new Error("Action cancelled by user");

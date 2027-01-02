@@ -142,23 +142,25 @@ describe("encryption-migration", () => {
       });
     });
 
-    it("returns false on decryption error, then allows a subsequent no-op call", async () => {
+    it("returns false on a wrong passphrase, then migrates when retried with the right one", async () => {
       helperMock.getLocalStorageData.mockReturnValue({
-        encryptedPrivateKey: "willFail",
+        encryptedPrivateKey: "oldEnc",
       });
-      instanceMock._getPrivKey.mockRejectedValue(new Error("decrypt failed"));
+      instanceMock._getPrivKey
+        .mockRejectedValueOnce(new Error("decrypt failed"))
+        .mockResolvedValueOnce(new Uint8Array([1, 2, 3]));
+      staticGetEncrypted.mockReturnValue({ encryptedPrivKey: "newEnc" });
 
       const first = await migrateToNip49(PASS);
       expect(first).toBe(false);
-      expect(constructorMock).toHaveBeenCalled();
-
-      constructorMock.mockClear();
-      helperMock.setLocalStorageDataOnSignIn.mockClear();
+      expect(helperMock.setLocalStorageDataOnSignIn).not.toHaveBeenCalled();
 
       const second = await migrateToNip49(PASS);
       expect(second).toBe(true);
-      expect(constructorMock).not.toHaveBeenCalled();
-      expect(helperMock.setLocalStorageDataOnSignIn).not.toHaveBeenCalled();
+      expect(helperMock.setLocalStorageDataOnSignIn).toHaveBeenCalledWith({
+        encryptedPrivateKey: "newEnc",
+        migrationComplete: true,
+      });
     });
   });
 });
