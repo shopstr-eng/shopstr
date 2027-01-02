@@ -1766,7 +1766,7 @@ describe("registerPurchaseTools: direct-DB tools", () => {
       expect(listMcpOrdersAsSellerMock).toHaveBeenCalledWith(BUYER_PUBKEY, 10);
     });
 
-    it("counts actionRequired.pendingPayments from buyer orders with payment_status OR order_status 'pending'", async () => {
+    it("counts actionRequired.pendingPayments from unpaid buyer orders that are not cancelled", async () => {
       listMcpOrdersMock.mockResolvedValueOnce([
         makeOrder({
           order_id: "b-1",
@@ -1780,8 +1780,8 @@ describe("registerPurchaseTools: direct-DB tools", () => {
         }),
         makeOrder({
           order_id: "b-3",
-          payment_status: "paid",
-          order_status: "confirmed",
+          payment_status: "pending",
+          order_status: "cancelled",
         }),
       ]);
       const getNotifications = await getToolCallback("get_notifications");
@@ -1791,7 +1791,7 @@ describe("registerPurchaseTools: direct-DB tools", () => {
       const parsed = parseResultJson<{
         actionRequired: { pendingPayments: number };
       }>(result);
-      expect(parsed.actionRequired.pendingPayments).toBe(2);
+      expect(parsed.actionRequired.pendingPayments).toBe(1);
     });
 
     it("counts actionRequired.ordersToFulfill from seller orders with order_status 'pending' or 'confirmed'", async () => {
