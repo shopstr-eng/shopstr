@@ -189,6 +189,14 @@ export async function computeCartPricing(
     if (updates.length > 0) throw new CartListingsChangedError(updates);
   }
 
+  const seenResolvedIds = new Set<string>();
+  for (const { product } of listings) {
+    if (seenResolvedIds.has(product.id)) {
+      throw new PricingValidationError("Cart contains duplicate products");
+    }
+    seenResolvedIds.add(product.id);
+  }
+
   validateCartOrderType(request.formType, listings);
 
   const resolved = listings.map(({ item, product }) => {
