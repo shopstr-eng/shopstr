@@ -70,7 +70,7 @@ const TopNav = ({
       const shopProfile: ShopProfile | undefined =
         shopMapContext.shopData.get(npub);
       if (shopProfile) {
-        setShopLogoURL(shopProfile.content.ui.picture);
+        setShopLogoURL(shopProfile.content.ui?.picture ?? "");
         setShopName(shopProfile.content.name);
       }
     } else if (
@@ -82,7 +82,7 @@ const TopNav = ({
       const shopProfile: ShopProfile | undefined =
         shopMapContext.shopData.get(userPubkey);
       if (shopProfile) {
-        setShopLogoURL(shopProfile.content.ui.picture);
+        setShopLogoURL(shopProfile.content.ui?.picture ?? "");
         setShopName(shopProfile.content.name);
       }
     } else {
