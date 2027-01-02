@@ -72,3 +72,18 @@ body {
 body.sf-active [data-main-nav] {
   display: none !important;
 }
+
+.age-restricted-media[data-blurred="true"] .age-restricted-blur img,
+.age-restricted-media[data-blurred="true"] img {
+  filter: blur(22px);
+  transform: scale(1.08);
+}
+
+.age-restricted-media[data-age-owner="true"] img,
+html[data-age-confirmed="21"] .age-restricted-media[data-age-owner="false"] img,
+html[data-age-confirmed="18"]
+  .age-restricted-media[data-age-threshold="18"][data-age-owner="false"]
+  img {
+  filter: none;
+  transform: none;
+}

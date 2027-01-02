@@ -34,7 +34,7 @@ export default function PrivacyPolicy() {
     {
       title: "Website Usage",
       content:
-        "Our website interface is static and does not use cookies or tracking mechanisms. Any data stored is kept locally in your browser and includes: local keys (if using in-browser storage), user preferences, relay selections, and interface settings. Shopstr has no access to this locally stored information.",
+        "Our website interface is static and does not use cookies or tracking mechanisms. Any data stored is kept locally in your browser and includes: local keys (if using in-browser storage), user preferences, relay selections, interface settings, and age-gate confirmations for 18+ or 21+ listings. Age confirmation is self-attestation stored in local storage with an expiry; it is not identity verification. Shopstr has no access to this locally stored information.",
     },
     {
       title: "Third-Party Services",

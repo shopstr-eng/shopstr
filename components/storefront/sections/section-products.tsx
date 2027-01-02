@@ -1,6 +1,7 @@
 import { StorefrontSection, StorefrontColorScheme } from "@/utils/types/types";
 import StorefrontProductGrid from "../storefront-product-grid";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
 
 interface SectionProductsProps {
   section: StorefrontSection;
@@ -75,11 +76,13 @@ function PreviewProductGridInline({
           <div className="md:flex">
             {featuredProduct.images?.[0] && (
               <div className="md:w-1/2">
-                <img
-                  src={featuredProduct.images[0]}
-                  alt={featuredProduct.title}
-                  className="h-64 w-full object-cover md:h-full"
-                />
+                <RestrictedMedia product={featuredProduct}>
+                  <img
+                    src={featuredProduct.images[0]}
+                    alt={featuredProduct.title}
+                    className="h-64 w-full object-cover md:h-full"
+                  />
+                </RestrictedMedia>
               </div>
             )}
             <div className="flex flex-col justify-center p-8 md:w-1/2">
@@ -122,11 +125,13 @@ function PreviewProductGridInline({
               style={{ borderColor: colors.primary + "22" }}
             >
               {product.images?.[0] && (
-                <img
-                  src={product.images[0]}
-                  alt={product.title}
-                  className="h-24 w-24 flex-shrink-0 rounded-lg object-cover"
-                />
+                <RestrictedMedia product={product}>
+                  <img
+                    src={product.images[0]}
+                    alt={product.title}
+                    className="h-24 w-24 flex-shrink-0 rounded-lg object-cover"
+                  />
+                </RestrictedMedia>
               )}
               <div className="flex flex-1 flex-col justify-center">
                 <h3 className="font-heading text-base font-bold">
@@ -151,11 +156,13 @@ function PreviewProductGridInline({
             >
               {product.images?.[0] && (
                 <div className="aspect-square overflow-hidden">
-                  <img
-                    src={product.images[0]}
-                    alt={product.title}
-                    className="h-full w-full object-cover transition-transform hover:scale-105"
-                  />
+                  <RestrictedMedia product={product} className="h-full w-full">
+                    <img
+                      src={product.images[0]}
+                      alt={product.title}
+                      className="h-full w-full object-cover transition-transform hover:scale-105"
+                    />
+                  </RestrictedMedia>
                 </div>
               )}
               <div className="p-4">

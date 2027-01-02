@@ -29,7 +29,7 @@ export default function Tos() {
     {
       title: "4. Prohibited Items",
       content:
-        "Though Shopstr has no technical ability to prevent listings, users agree not to list or sell illegal goods or services, harmful substances, counterfeit items, stolen property, or any items that violate applicable laws. The community-based nature of Nostr allows users to choose relays that align with their values.",
+        "Though Shopstr has no technical ability to prevent listings, users agree not to list or sell illegal goods or services, harmful substances, counterfeit items, stolen property, or any items that violate applicable laws. Age-restricted goods such as alcohol, tobacco, and adult products may be listed only when the seller marks the listing as 18+ or 21+ and follows the laws that apply to those goods. The community-based nature of Nostr allows users to choose relays that align with their values.",
     },
     {
       title: "5. Transaction Risks",
@@ -39,7 +39,7 @@ export default function Tos() {
     {
       title: "6. Listing Guidelines",
       content:
-        "Listings should contain accurate descriptions, clear images, precise pricing information, and transparent shipping details. Sellers are encouraged to respond promptly to inquiries and maintain professional communication standards.",
+        "Listings should contain accurate descriptions, clear images, precise pricing information, and transparent shipping details. Sellers must mark age-restricted products correctly as 18+ or 21+. Shopstr blurs those listings and asks visitors to confirm their age. That confirmation is self-attestation, not identity or age verification. Sellers remain responsible for following local laws for age-restricted goods, including verifying age at fulfillment where the law requires it. Mislabeling an age-restricted listing can result in the listing being hidden from marketplace views. Sellers are encouraged to respond promptly to inquiries and maintain professional communication standards.",
     },
     {
       title: "7. Technical Requirements",
@@ -88,7 +88,7 @@ export default function Tos() {
         </p>
 
         <div className="text-light-text/70 dark:text-dark-text/70 mb-4 text-right text-sm">
-          Last updated: 2025-04-25
+          Last updated: 2026-12-31
         </div>
 
         <div className="mb-6 overflow-hidden rounded-xl border border-gray-200 dark:border-gray-700">

@@ -2,6 +2,8 @@
 
 A global, permissionless Nostr marketplace for Bitcoin commerce.
 
+Sellers can mark a listing as age-restricted (18+ or 21+). Those listings stay visible with blurred images and an age badge until the visitor confirms their age. The confirmation is self-attestation stored in the browser; it is not identity verification. See the listing form, FAQ, and Terms of Service for seller duties.
+
 # Supported NIPs
 
 - [x] NIP-02: Follow List
@@ -12,7 +14,7 @@ A global, permissionless Nostr marketplace for Bitcoin commerce.
 - [x] NIP-19: bech32-encoded entities
 - [x] NIP-24: Extra metadata fields and tags
 - [x] NIP-31: Dealing with Unknown Events
-- [x] NIP-36: Sensitive Content
+- [x] NIP-36: Sensitive Content (age-restricted listings use `content-warning` plus `["age-restriction","18"]` or `["age-restriction","21"]`)
 - [x] NIP-40: Expiration Timestamp
 - [ ] NIP-42: Authentication of clients to relays
 - [x] NIP-46: Nostr Remote Signing

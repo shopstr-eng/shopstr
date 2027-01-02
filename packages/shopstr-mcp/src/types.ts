@@ -62,6 +62,8 @@ export type ProductResponse = {
   restrictions?: string;
   expiration?: number;
   contentWarning?: boolean;
+  /** Minimum buyer age when the listing is marked 18+ or 21+. */
+  ageRestriction?: 18 | 21;
   createdAt: number;
   pricing?: PricingBlock;
   subscription: {

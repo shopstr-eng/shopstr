@@ -60,12 +60,17 @@ jest.mock("@heroui/react", () => {
       selectedKeys,
       defaultSelectedKeys,
       onChange,
+      disallowEmptySelection,
     }: ComponentProps<"input"> & {
       selectedKeys?: Iterable<string>;
       defaultSelectedKeys?: Iterable<string>;
+      disallowEmptySelection?: boolean;
     }) => (
       <input
         aria-label={label}
+        data-disallow-empty-selection={
+          disallowEmptySelection ? "true" : undefined
+        }
         value={[...(selectedKeys ?? defaultSelectedKeys ?? [])].join()}
         onChange={onChange}
       />
@@ -169,6 +174,8 @@ function renderEdit(
         weights: parseTags(event)?.weights,
         weightPrices: parseTags(event)?.weightPrices,
         bulkPrices: parseTags(event)?.bulkPrices,
+        contentWarning: parseTags(event)?.contentWarning,
+        ageRestriction: parseTags(event)?.ageRestriction,
         rawEvent: event,
         ...overrides,
       })}
@@ -809,6 +816,233 @@ describe("saved tags", () => {
     expect(tags.some(([name]) => name === "stock")).toBe(false);
     expect(tags).toEqual(expect.arrayContaining([["quantity", "5"]]));
     expect(parseTags({ ...previousEvent, tags })?.stock).toBe(5);
+  });
+
+  it("writes age-restriction tags when the seller marks a listing 21+", async () => {
+    jest.mocked(PostListing).mockResolvedValue(previousEvent);
+    renderWithCheckoutContext(
+      <ProductForm showModal handleModalToggle={jest.fn()} />,
+      { product: { addNewlyCreatedProductEvent: jest.fn() } }
+    );
+    toggleAdditionalOptions();
+    fireEvent.click(screen.getAllByRole("button", { name: "Upload" })[0]!);
+    change("Product name", "Reserve");
+    change("Description", "Age restricted");
+    change("Price", "50");
+    change("Location", "Online");
+    change("Category", "Art");
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Age-restricted listing" })
+    );
+    fireEvent.change(screen.getByLabelText("Age restriction threshold"), {
+      target: { value: "21" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "List Product" }));
+
+    const tags = await savedTags();
+    expect(tags).toEqual(
+      expect.arrayContaining([
+        ["content-warning", "age-restricted"],
+        ["age-restriction", "21"],
+      ])
+    );
+    expect(parseTags({ ...previousEvent, tags })?.ageRestriction).toBe(21);
+  });
+
+  it("preserves an existing age restriction on edit", async () => {
+    const event = {
+      ...previousEvent,
+      tags: [
+        ["d", "my-listing"],
+        ["title", "Reserve"],
+        ["summary", "Age restricted"],
+        ["price", "50", "USD"],
+        ["location", "Online"],
+        ["shipping", "N/A", "0", "USD"],
+        ["image", "https://example.com/a.jpg"],
+        ["t", "Art"],
+        ["t", "shopstr"],
+        ["content-warning", "age-restricted"],
+        ["age-restriction", "18"],
+      ],
+    };
+    renderEdit(event, "my-listing");
+    expect(
+      screen.getByRole("checkbox", { name: "Age-restricted listing" })
+    ).toBeChecked();
+    submitEdit();
+    expect(await savedTags()).toEqual(
+      expect.arrayContaining([
+        ["content-warning", "age-restricted"],
+        ["age-restriction", "18"],
+      ])
+    );
+  });
+
+  it("keeps other content warnings when saving an age-restricted listing", async () => {
+    const event = {
+      ...previousEvent,
+      tags: [
+        ["d", "my-listing"],
+        ["title", "Reserve"],
+        ["summary", "Age restricted"],
+        ["price", "50", "USD"],
+        ["location", "Online"],
+        ["shipping", "N/A", "0", "USD"],
+        ["image", "https://example.com/a.jpg"],
+        ["t", "Art"],
+        ["t", "shopstr"],
+        ["content-warning", "age-restricted"],
+        ["content-warning", "weapons"],
+        ["L", "content-warning"],
+        ["l", "weapons", "content-warning"],
+        ["age-restriction", "21"],
+      ],
+    };
+    renderEdit(event, "my-listing");
+    submitEdit();
+    const tags = await savedTags();
+    expect(tags).toEqual(
+      expect.arrayContaining([
+        ["content-warning", "age-restricted"],
+        ["content-warning", "weapons"],
+        ["L", "content-warning"],
+        ["l", "weapons", "content-warning"],
+        ["age-restriction", "21"],
+      ])
+    );
+    expect(parseTags({ ...previousEvent, tags })?.ageRestriction).toBe(21);
+  });
+
+  it("keeps 21+ selected when the current age option is chosen again", async () => {
+    const event = {
+      ...previousEvent,
+      tags: [
+        ["d", "my-listing"],
+        ["title", "Reserve"],
+        ["summary", "Age restricted"],
+        ["price", "50", "USD"],
+        ["location", "Online"],
+        ["shipping", "N/A", "0", "USD"],
+        ["image", "https://example.com/a.jpg"],
+        ["t", "Art"],
+        ["t", "shopstr"],
+        ["content-warning", "age-restricted"],
+        ["age-restriction", "21"],
+      ],
+    };
+    renderEdit(event, "my-listing");
+    const threshold = screen.getByLabelText("Age restriction threshold");
+    expect(threshold).toHaveAttribute("data-disallow-empty-selection", "true");
+    expect(threshold).toHaveValue("21");
+    fireEvent.change(threshold, { target: { value: "" } });
+    expect(screen.getByLabelText("Age restriction threshold")).toHaveValue(
+      "21"
+    );
+    submitEdit();
+    expect(await savedTags()).toEqual(
+      expect.arrayContaining([["age-restriction", "21"]])
+    );
+  });
+
+  it("clears a 21+ label that came from an l content-warning tag", async () => {
+    const event = {
+      ...previousEvent,
+      tags: [
+        ["d", "my-listing"],
+        ["title", "Reserve"],
+        ["summary", "Age restricted"],
+        ["price", "50", "USD"],
+        ["location", "Online"],
+        ["shipping", "N/A", "0", "USD"],
+        ["image", "https://example.com/a.jpg"],
+        ["t", "Art"],
+        ["t", "shopstr"],
+        ["L", "content-warning"],
+        ["l", "21", "content-warning"],
+      ],
+    };
+    renderEdit(event, "my-listing");
+    expect(
+      screen.getByRole("checkbox", { name: "Age-restricted listing" })
+    ).toBeChecked();
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Age-restricted listing" })
+    );
+    submitEdit();
+    const cleared = await savedTags();
+    expect(cleared).not.toEqual(
+      expect.arrayContaining([["l", "21", "content-warning"]])
+    );
+    expect(parseTags({ ...previousEvent, tags: cleared })?.ageRestriction).toBe(
+      undefined
+    );
+  });
+
+  it("replaces an l-tag 21+ label when the seller switches to 18+", async () => {
+    const event = {
+      ...previousEvent,
+      tags: [
+        ["d", "my-listing"],
+        ["title", "Reserve"],
+        ["summary", "Age restricted"],
+        ["price", "50", "USD"],
+        ["location", "Online"],
+        ["shipping", "N/A", "0", "USD"],
+        ["image", "https://example.com/a.jpg"],
+        ["t", "Art"],
+        ["t", "shopstr"],
+        ["l", "21", "content-warning"],
+      ],
+    };
+    renderEdit(event, "my-listing");
+    fireEvent.change(screen.getByLabelText("Age restriction threshold"), {
+      target: { value: "18" },
+    });
+    submitEdit();
+    const tags = await savedTags();
+    expect(tags).not.toEqual(
+      expect.arrayContaining([["l", "21", "content-warning"]])
+    );
+    expect(tags).toEqual(
+      expect.arrayContaining([
+        ["content-warning", "age-restricted"],
+        ["age-restriction", "18"],
+      ])
+    );
+    expect(parseTags({ ...previousEvent, tags })?.ageRestriction).toBe(18);
+  });
+
+  it("clears an existing age restriction on edit", async () => {
+    const event = {
+      ...previousEvent,
+      tags: [
+        ["d", "my-listing"],
+        ["title", "Reserve"],
+        ["summary", "Age restricted"],
+        ["price", "50", "USD"],
+        ["location", "Online"],
+        ["shipping", "N/A", "0", "USD"],
+        ["image", "https://example.com/a.jpg"],
+        ["t", "Art"],
+        ["t", "shopstr"],
+        ["content-warning", "age-restricted"],
+        ["age-restriction", "18"],
+      ],
+    };
+    renderEdit(event, "my-listing");
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Age-restricted listing" })
+    );
+    submitEdit();
+    const cleared = await savedTags();
+    expect(cleared.some(([name]) => name === "age-restriction")).toBe(false);
+    expect(
+      cleared.some(
+        ([name, reason]) =>
+          name === "content-warning" && reason === "age-restricted"
+      )
+    ).toBe(false);
   });
 
   it("writes the same tags as before for a new listing", async () => {

@@ -1,6 +1,7 @@
 import {
   buildPricingBlock,
   getEffectiveShippingCost,
+  isAgeRelatedContentWarningTag,
   parseProductEvent,
   parseProductEventWithLimits,
   parseProfileEvent,
@@ -582,6 +583,46 @@ describe("canonical-product-parser", () => {
         enabled: false,
         frequencies: [],
       });
+    });
+
+    it("parses age-restriction tags and treats a bare content warning as 18+", () => {
+      expect(
+        parseProductEvent(
+          createNip99Event({
+            tags: [
+              ["content-warning", "age-restricted"],
+              ["age-restriction", "21"],
+            ],
+          })
+        )
+      ).toMatchObject({ contentWarning: true, ageRestriction: 21 });
+      expect(
+        parseProductEvent(
+          createNip99Event({ tags: [["age-restriction", "18"]] })
+        )
+      ).toMatchObject({ contentWarning: true, ageRestriction: 18 });
+      expect(
+        parseProductEvent(createNip99Event({ tags: [["content-warning"]] }))
+          .ageRestriction
+      ).toBe(18);
+      expect(
+        parseProductEvent(createNip99Event({ tags: [["title", "Mug"]] }))
+          .ageRestriction
+      ).toBeUndefined();
+      expect(
+        parseProductEvent(
+          createNip99Event({ tags: [["content-warning", "weapons"]] })
+        ).ageRestriction
+      ).toBeUndefined();
+      expect(
+        isAgeRelatedContentWarningTag(["l", "21", "content-warning"])
+      ).toBe(true);
+      expect(
+        isAgeRelatedContentWarningTag(["l", "weapons", "content-warning"])
+      ).toBe(false);
+      expect(
+        isAgeRelatedContentWarningTag(["content-warning", "weapons"])
+      ).toBe(false);
     });
 
     it("detects direct and NIP-32 content-warning tags while ignoring unrelated labels", () => {

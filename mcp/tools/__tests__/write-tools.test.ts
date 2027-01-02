@@ -1384,6 +1384,63 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(signAndPublishEvent).not.toHaveBeenCalled();
     });
 
+    it("keeps other content warnings when updating an age-restricted listing", async () => {
+      const template = await publishedUpdate(
+        { price: "15", ageRestriction: 21 },
+        [
+          ...listing.tags,
+          ["content-warning", "age-restricted"],
+          ["content-warning", "weapons"],
+          ["L", "content-warning"],
+          ["l", "weapons", "content-warning"],
+          ["age-restriction", "21"],
+        ]
+      );
+
+      expect(template.tags).toEqual(
+        expect.arrayContaining([
+          ["content-warning", "age-restricted"],
+          ["content-warning", "weapons"],
+          ["L", "content-warning"],
+          ["l", "weapons", "content-warning"],
+          ["age-restriction", "21"],
+        ])
+      );
+    });
+
+    it("clears a 21+ l content-warning label when ageRestriction is null", async () => {
+      const template = await publishedUpdate({ ageRestriction: null }, [
+        ...listing.tags,
+        ["L", "content-warning"],
+        ["l", "21", "content-warning"],
+      ]);
+
+      expect(template.tags).not.toEqual(
+        expect.arrayContaining([["l", "21", "content-warning"]])
+      );
+      expect(parseProductEvent(template).ageRestriction).toBeUndefined();
+    });
+
+    it("replaces a 21+ l content-warning label when switching to 18+", async () => {
+      const template = await publishedUpdate({ ageRestriction: 18 }, [
+        ...listing.tags,
+        ["l", "21", "content-warning"],
+        ["content-warning", "weapons"],
+      ]);
+
+      expect(template.tags).not.toEqual(
+        expect.arrayContaining([["l", "21", "content-warning"]])
+      );
+      expect(template.tags).toEqual(
+        expect.arrayContaining([
+          ["content-warning", "age-restricted"],
+          ["content-warning", "weapons"],
+          ["age-restriction", "18"],
+        ])
+      );
+      expect(parseProductEvent(template).ageRestriction).toBe(18);
+    });
+
     it("always includes the d tag even when no other fields are provided", async () => {
       const tool = getCallback();
       const result = await tool({ dTag: "existing-tag" });

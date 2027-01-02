@@ -9,6 +9,7 @@ import { useContext, useMemo, useState } from "react";
 import { ProductContext } from "@/utils/context/context";
 import { Pagination } from "@heroui/react";
 import { getNavTextColor } from "@/utils/storefront-colors";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
 
 interface StorefrontProductGridProps {
   products: ProductData[];
@@ -71,11 +72,16 @@ export default function StorefrontProductGrid({
           <div className="md:flex">
             {featuredProduct.images && featuredProduct.images.length > 0 && (
               <div className="md:w-1/2">
-                <img
-                  src={featuredProduct.images[0]}
-                  alt={featuredProduct.title}
-                  className="h-64 w-full object-cover md:h-full"
-                />
+                <RestrictedMedia
+                  product={featuredProduct}
+                  className="h-64 md:h-full"
+                >
+                  <img
+                    src={featuredProduct.images[0]}
+                    alt={featuredProduct.title}
+                    className="h-64 w-full object-cover md:h-full"
+                  />
+                </RestrictedMedia>
               </div>
             )}
             <div className="flex flex-col justify-center p-8 md:w-1/2">

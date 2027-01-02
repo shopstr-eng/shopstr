@@ -244,6 +244,7 @@ export default function ProductCard({
           productTitle={productData.title}
           classname="w-full h-[300px] rounded-t-2xl"
           showThumbs={false}
+          restrictionProduct={productData}
         />
       </div>
       <div className="flex flex-col p-4">

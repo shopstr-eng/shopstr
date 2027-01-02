@@ -88,6 +88,8 @@ Shipping costs and estimated delivery times are displayed at checkout. Risk of l
 
 ${name} is responsible for ensuring all products comply with applicable local, state, and federal regulations. Buyers are responsible for understanding any import restrictions or regulations in their jurisdiction.
 
+If ${name} lists age-restricted goods, those listings must be marked 18+ or 21+. Shopstr blurs the listing images and asks visitors to confirm their age. That confirmation is self-attestation, not verification. ${name} must follow local laws for age-restricted goods and verify age at fulfillment where the law requires it.
+
 ## 6. Limitation of Liability
 
 ${name} shall not be liable for any indirect, incidental, or consequential damages arising from the use of our products. Our total liability for any claim shall not exceed the amount you paid for the product in question.
