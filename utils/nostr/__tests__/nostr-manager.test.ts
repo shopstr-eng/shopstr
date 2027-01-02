@@ -383,6 +383,24 @@ describe("NostrManager", () => {
       expect(subClose).toHaveBeenCalledTimes(1);
     });
 
+    it("publishes to transient relays without retaining them", async () => {
+      const mgr: any = new NostrManager(["u1"]);
+
+      await expect(
+        mgr.publishTransient({ id: "message" }, ["wss://recipient.relay"])
+      ).resolves.toEqual([{ status: "fulfilled", value: "ok" }]);
+
+      expect(fakePoolInstance.publish).toHaveBeenCalledWith(
+        ["wss://recipient.relay"],
+        { id: "message" }
+      );
+      expect(mgr.relays.map((relay: any) => relay.url)).toEqual(["u1"]);
+      expect(fakePoolInstance.close).toHaveBeenCalledWith([
+        "wss://recipient.relay",
+      ]);
+      mgr.close();
+    });
+
     it("tracks respondedRelays separately from failed relays in fetchWithRelayStatus and evaluates hasRelayQuorum", async () => {
       const { hasRelayQuorum } = await import("../nostr-manager");
       for (let i = 0; i < 5; i++) {

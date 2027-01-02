@@ -40,9 +40,13 @@ import {
   getReviewScore,
 } from "@/utils/parsers/review-parser-functions";
 import { hashToCurve } from "@cashu/cashu-ts";
-import { NostrManager } from "@/utils/nostr/nostr-manager";
+import {
+  NostrManager,
+  type NostrFetchResult,
+} from "@/utils/nostr/nostr-manager";
 import { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
+import { excludeRelays, getMessageRelays } from "@/utils/nostr/message-relays";
 import {
   ADDRESS_CHANGE_SUBJECT,
   RETURN_REQUEST_SUBJECT,
@@ -111,6 +115,7 @@ let nip58BadgeHydrationStates = new WeakMap<
   Map<string, Nip58BadgeHydrationState>
 >();
 let nip58BadgeHydrationEpoch = 0;
+const MESSAGE_RELAYS_TIMEOUT_MS = 10_000;
 export const DEFAULT_NIP50_SEARCH_RELAYS = [
   "wss://relay.ditto.pub",
   "wss://relay.plebeian.market",
@@ -1327,19 +1332,48 @@ export const fetchGiftWrappedChatsAndMessages = async (
           }
         };
 
+        const messagesFilter = { kinds: [1059], "#p": [userPubkey] };
+        // Other apps send only to the relays in the user's own message list.
+        const fetchFromMessageRelays = async (): Promise<NostrFetchResult> => {
+          const messageRelays = signer
+            ? excludeRelays(
+                await getMessageRelays(nostr, userPubkey, relays),
+                relays
+              )
+            : [];
+          return messageRelays.length > 0
+            ? await nostr.fetchTransientWithStatus(
+                [messagesFilter],
+                {},
+                messageRelays,
+                MESSAGE_RELAYS_TIMEOUT_MS
+              )
+            : { events: [], complete: true };
+        };
+
         let relayFailure: { cause: unknown } | undefined;
-        const { events: fetchedEvents, complete } = await nostr
-          .fetchWithStatus([{ kinds: [1059], "#p": [userPubkey] }], {}, relays)
-          .catch((cause: unknown) => {
-            if (chatMessagesFromCache.size === 0) throw cause;
-            relayFailure = { cause };
-            return { events: [], complete: false };
-          });
+        const [relayResult, messageRelayResult] = await Promise.all([
+          nostr
+            .fetchWithStatus([messagesFilter], {}, relays)
+            .catch((cause: unknown): NostrFetchResult => {
+              if (chatMessagesFromCache.size === 0) throw cause;
+              relayFailure = { cause };
+              return { events: [], complete: false };
+            }),
+          fetchFromMessageRelays().catch((): NostrFetchResult => ({
+            events: [],
+            complete: false,
+          })),
+        ]);
 
         const eventsToUnwrap = new Map(
-          fetchedEvents.map((event) => [event.id, event])
+          [...relayResult.events, ...messageRelayResult.events].map((event) => [
+            event.id,
+            event,
+          ])
         );
-        if (!complete) {
+        const fetchedEvents = [...eventsToUnwrap.values()];
+        if (!relayResult.complete || !messageRelayResult.complete) {
           const now = Math.floor(Date.now() / 1000);
           for (const [id, event] of chatMessagesFromCache) {
             if (
