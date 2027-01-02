@@ -12,6 +12,17 @@ const createEvent = (content: string, id = "event-123"): NostrEvent => ({
 });
 
 describe("parseZapsnagNote", () => {
+  it.each([
+    ["1800000000", 1800000000],
+    ["", undefined],
+    ["invalid", undefined],
+    ["-1", undefined],
+  ])("reads the flash sale deadline %j", (value, expected) => {
+    const event = createEvent("Price: 100 SAT\n\n#zapsnag");
+    event.tags = [["valid_until", value]];
+    expect(parseZapsnagNote(event).expiration).toBe(expected);
+  });
+
   it.each(["", "0", "-1", "1.5", "2 left", "9007199254740992"])(
     "ignores an invalid stock quantity of %j",
     (quantity) => {

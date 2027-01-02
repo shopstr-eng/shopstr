@@ -54,6 +54,9 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
   const quantity = Number(
     event.tags.find(([name]) => name === "quantity")?.[1]
   );
+  const expiration = Number(
+    event.tags.find(([name]) => name === "valid_until")?.[1]
+  );
 
   return {
     id: event.id,
@@ -70,6 +73,7 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
     currency: currency,
     totalCost: price,
     ...(Number.isSafeInteger(quantity) && quantity > 0 && { quantity }),
+    ...(Number.isSafeInteger(expiration) && expiration > 0 && { expiration }),
     shippingType: "Free",
     d: "zapsnag",
     status: "active",
