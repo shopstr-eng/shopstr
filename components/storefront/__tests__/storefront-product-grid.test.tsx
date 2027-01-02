@@ -22,10 +22,12 @@ function renderGrid(
     firstHidden = false,
     limit,
     productEvents = [],
+    listing = {},
   }: {
     firstHidden?: boolean;
     limit?: number;
     productEvents?: NostrEvent[];
+    listing?: Partial<ProductData>;
   } = {}
 ) {
   const products: ProductData[] = Array.from({ length: count }, (_, index) => ({
@@ -42,6 +44,7 @@ function renderGrid(
     price: 100,
     totalCost: 100,
     visibility: firstHidden && index === 0 ? "hidden" : "on-sale",
+    ...listing,
   }));
 
   render(
@@ -100,6 +103,28 @@ describe("StorefrontProductGrid", () => {
       expect(listingLinks()).toEqual(["/listing/Product-1-seller"]);
     }
   );
+
+  // The Featured price used to be the total with shipping, without saying so.
+  it.each<[string, Partial<ProductData>]>([
+    [
+      "20 USD + 15 USD Shipping",
+      {
+        price: 20,
+        currency: "USD",
+        shippingType: "Added Cost",
+        shippingCost: 15,
+        totalCost: 35,
+      },
+    ],
+    [
+      "12,345 sats - Free Shipping",
+      { price: 12345, shippingType: "Free", totalCost: 12345 },
+    ],
+    ["No price", { price: undefined, currency: "USD", totalCost: 0 }],
+  ])("shows the Featured price as %s, like the cards", (expected, listing) => {
+    renderGrid("featured", 1, { listing });
+    expect(screen.getByText(expected)).toBeInTheDocument();
+  });
 
   it("applies the featured limit after excluding hidden products", () => {
     renderGrid("featured", 3, { firstHidden: true, limit: 1 });

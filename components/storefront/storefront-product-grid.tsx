@@ -3,6 +3,7 @@ import parseTags, {
   type ProductData,
 } from "@/utils/parsers/product-parser-functions";
 import { isProductDiscoverable } from "@/utils/parsers/product-filter-helpers";
+import { formatListingPrice } from "@/components/utility-components/display-monetary-info";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
 import { useContext, useMemo, useState } from "react";
@@ -102,12 +103,7 @@ export default function StorefrontProductGrid({
                   className="text-2xl font-bold"
                   style={{ color: colors.accent }}
                 >
-                  {featuredProduct.currency === "sat" ||
-                  featuredProduct.currency === "sats"
-                    ? `${featuredProduct.totalCost} sats`
-                    : `${featuredProduct.totalCost} ${
-                        featuredProduct.currency?.toUpperCase() || "USD"
-                      }`}
+                  {formatListingPrice(featuredProduct)}
                 </span>
               </div>
               <a

@@ -44,28 +44,33 @@ function formatCardPrice(price: number | undefined, currency: string) {
     : `${formatCardAmount(Number(price))} ${currency}`.trim();
 }
 
+function getShippingLabel({
+  shippingType,
+  shippingCost,
+  currency,
+}: ProductMonetaryInfo) {
+  if (shippingType === "Added Cost")
+    return `+ ${formatCardAmount(Number(shippingCost))} ${currency} Shipping`;
+  else if (shippingType === "Free") return "- Free Shipping";
+  else if (shippingType === "Pickup") return "- Pickup Only";
+  else if (shippingType == "Free/Pickup") return "- Free / Pickup";
+  else return "";
+}
+
+/** The price of a listing with its shipping option, e.g. "20 USD + 5 USD Shipping". */
+export function formatListingPrice(monetaryInfo: ProductMonetaryInfo): string {
+  const { price, currency } = monetaryInfo;
+  return `${formatCardPrice(price, currency)} ${getShippingLabel(monetaryInfo)}`.trim();
+}
+
 export default function CompactPriceDisplay({
   monetaryInfo,
 }: {
   monetaryInfo: ProductMonetaryInfo;
 }) {
-  const { shippingType, shippingCost, price, currency } = monetaryInfo;
-
-  const getShippingLabel = () => {
-    if (shippingType === "Added Cost")
-      return `+ ${formatCardAmount(Number(shippingCost))} ${currency} Shipping`;
-    else if (shippingType === "Free") return "- Free Shipping";
-    else if (shippingType === "Pickup") return "- Pickup Only";
-    else if (shippingType == "Free/Pickup") return "- Free / Pickup";
-    else return "";
-  };
-
   return (
     <div className="inline-block h-[30px] max-w-[70%] overflow-hidden rounded-md bg-black px-3 text-ellipsis whitespace-nowrap text-cyan-50 opacity-50">
-      <span className="font-semibold">
-        {formatCardPrice(price, currency)}{" "}
-        {monetaryInfo.shippingType ? getShippingLabel() : ""}{" "}
-      </span>
+      <span className="font-semibold">{formatListingPrice(monetaryInfo)}</span>
     </div>
   );
 }
