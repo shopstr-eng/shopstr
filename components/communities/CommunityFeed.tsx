@@ -442,6 +442,20 @@ const CommunityFeed: React.FC<CommunityFeedProps> = ({ community }) => {
                                 Approve
                               </Button>
                             )}
+                            {isModerator &&
+                              reply.approved &&
+                              reply.approvalEventId &&
+                              reply.approvedBy === pubkey && (
+                                <Button
+                                  size="sm"
+                                  color="warning"
+                                  onClick={() =>
+                                    handleRetractApproval(reply.approvalEventId)
+                                  }
+                                >
+                                  Retract Approval
+                                </Button>
+                              )}
                           </div>
                           {replyingTo === reply.id && (
                             <div className="mt-4 border-t-2 pt-4 dark:border-zinc-800">

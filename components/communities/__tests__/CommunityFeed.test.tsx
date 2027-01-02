@@ -501,6 +501,28 @@ describe("CommunityFeed", () => {
       );
     });
 
+    it("allows a moderator to retract the approval of a reply", async () => {
+      renderComponent(moderatorPubkey);
+
+      const reply = await screen.findByText(/This is an approved reply/i);
+      fireEvent.click(
+        within(reply.closest('[tabindex="-1"]') as HTMLElement).getByRole(
+          "button",
+          { name: /Retract Approval/i }
+        )
+      );
+
+      await waitFor(() => {
+        expect(mockedCommunityModule.retractApproval).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.anything(),
+          mockReplyPost.approvalEventId,
+          expect.any(String),
+          []
+        );
+      });
+    });
+
     it("does not show retract button for approvals by other moderators", async () => {
       renderComponent(moderatorPubkey);
       const approvedByOtherText = await screen.findByText(
