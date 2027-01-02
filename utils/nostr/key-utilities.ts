@@ -16,14 +16,24 @@ export async function generateKeys(): Promise<{ nsec: string; npub: string }> {
   return { nsec, npub };
 }
 
+// Decoding checks the bech32 checksum, so a key with a typo is rejected here
+// instead of passing the form and failing later when it is decoded.
+function isBech32Of(value: string, type: "npub" | "nsec"): boolean {
+  // the signers only decode values that start with a lower case prefix
+  if (!value.startsWith(`${type}1`)) return false;
+  try {
+    return nip19.decode(value).type === type;
+  } catch {
+    return false;
+  }
+}
+
 export function validateNPubKey(publicKey: string) {
-  const validPubKey = /^npub[a-zA-Z0-9]{59}$/;
-  return publicKey.match(validPubKey) !== null;
+  return isBech32Of(publicKey, "npub");
 }
 
 export function validateNSecKey(privateKey: string) {
-  const validPrivKey = /^nsec[a-zA-Z0-9]{59}$/;
-  return privateKey.match(validPrivKey) !== null;
+  return isBech32Of(privateKey, "nsec");
 }
 
 export const decryptNpub = (npub: string): string | null => {

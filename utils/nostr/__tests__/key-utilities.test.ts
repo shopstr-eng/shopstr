@@ -23,9 +23,26 @@ describe("generateKeys", () => {
   });
 });
 
+// One character of a bech32 string changed, so its checksum no longer matches
+const withTypo = (bech32: string) =>
+  bech32.slice(0, -1) + (bech32.endsWith("q") ? "p" : "q");
+
 describe("validateNPubKey", () => {
+  const npub = nip19.npubEncode("ab".repeat(32));
+
   it("returns true for a valid npub string", () => {
-    expect(validateNPubKey("npub" + "a".repeat(59))).toBe(true);
+    expect(validateNPubKey(npub)).toBe(true);
+  });
+
+  it("returns false for an npub with a typo", () => {
+    expect(validateNPubKey(withTypo(npub))).toBe(false);
+    expect(validateNPubKey("npub" + "a".repeat(59))).toBe(false);
+  });
+
+  it("returns false for an nsec", () => {
+    expect(validateNPubKey(nip19.nsecEncode(new Uint8Array(32).fill(1)))).toBe(
+      false
+    );
   });
 
   it("returns false for a string that is too short", () => {
@@ -38,8 +55,20 @@ describe("validateNPubKey", () => {
 });
 
 describe("validateNSecKey", () => {
+  const nsec = nip19.nsecEncode(new Uint8Array(32).fill(1));
+
   it("returns true for a valid nsec string", () => {
-    expect(validateNSecKey("nsec" + "a".repeat(59))).toBe(true);
+    expect(validateNSecKey(nsec)).toBe(true);
+  });
+
+  it("returns false for an nsec with a typo", () => {
+    // sign-in would accept it and then fail to decode it
+    expect(validateNSecKey(withTypo(nsec))).toBe(false);
+    expect(validateNSecKey("nsec" + "a".repeat(59))).toBe(false);
+  });
+
+  it("returns false for an npub", () => {
+    expect(validateNSecKey(nip19.npubEncode("ab".repeat(32)))).toBe(false);
   });
 
   it("returns false for a short or malformed string", () => {
