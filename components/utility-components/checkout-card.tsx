@@ -574,12 +574,12 @@ export default function CheckoutCard({
           <>
             <div className="max-w-screen pt-4">
               <div
-                className="mx-3 my-3 flex max-w-screen flex-row break-words whitespace-normal"
+                className="mx-3 my-3 flex max-w-screen flex-col gap-4 break-words whitespace-normal sm:flex-row sm:gap-0"
                 key={uniqueKey}
               >
-                <div className="w-1/2 pr-4">
+                <div className="w-full sm:w-1/2 sm:pr-4">
                   <div className="flex w-full flex-row">
-                    <div className="flex w-1/4 flex-col pr-4">
+                    <div className="flex w-1/4 flex-col pr-2 sm:pr-4">
                       <div
                         ref={containerRef}
                         className="flex-1 overflow-hidden"
@@ -638,7 +638,7 @@ export default function CheckoutCard({
                     </div>
                   </div>
                 </div>
-                <div className="w-1/2 px-3">
+                <div className="w-full px-2 sm:w-1/2 sm:px-3">
                   <div className="flex w-full flex-col gap-4">
                     <div className="flex flex-wrap items-center gap-3">
                       <ProfileWithDropdown
