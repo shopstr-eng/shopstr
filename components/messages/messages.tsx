@@ -269,7 +269,10 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
     setCurrentChatPubkey("");
   };
 
-  const handleSendGiftWrappedMessage = async (message: string) => {
+  // Returns whether the message was sent
+  const handleSendGiftWrappedMessage = async (
+    message: string
+  ): Promise<boolean> => {
     setIsSendingDMLoading(true);
     try {
       const decodedRandomPubkeyForSender = nip19.decode(randomNpubForSender);
@@ -326,10 +329,12 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
       );
 
       setIsSendingDMLoading(false);
+      return true;
     } catch {
       setFailureText("Error sending inquiry.");
       setShowFailureModal(true);
       setIsSendingDMLoading(false);
+      return false;
     }
   };
 
