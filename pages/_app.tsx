@@ -1108,6 +1108,12 @@ function Shopstr({ props }: { props: AppProps }) {
 
           const { relays, writeRelays } = getLocalStorageData();
           const retryNostr = new NostrManager([...relays, ...writeRelays]);
+          if (userPubkey) {
+            retryNostr.setAuthIdentity({
+              pubkey: userPubkey,
+              sign: (template) => signer.sign(template),
+            });
+          }
           try {
             await retryFailedRelayPublishes(retryNostr, signer);
           } finally {

@@ -16,7 +16,7 @@ Sellers can mark a listing as age-restricted (18+ or 21+). Those listings stay v
 - [x] NIP-31: Dealing with Unknown Events
 - [x] NIP-36: Sensitive Content (age-restricted listings use `content-warning` plus `["age-restriction","18"]` or `["age-restriction","21"]`)
 - [x] NIP-40: Expiration Timestamp
-- [ ] NIP-42: Authentication of clients to relays
+- [x] NIP-42: Authentication of clients to relays
 - [x] NIP-46: Nostr Remote Signing
 - [x] NIP-47: Wallet Connect
 - [x] NIP-49: Private Key Encryption

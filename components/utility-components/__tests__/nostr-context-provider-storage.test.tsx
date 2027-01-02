@@ -1,5 +1,8 @@
-import { render, waitFor } from "@testing-library/react";
-import { SignerContextProvider } from "../nostr-context-provider";
+import { act, render, waitFor } from "@testing-library/react";
+import {
+  NostrContextProvider,
+  SignerContextProvider,
+} from "../nostr-context-provider";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import { setLocalStorageDataOnSignIn } from "@/utils/nostr/nostr-helper-functions";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
@@ -86,5 +89,41 @@ describe("SignerContextProvider storage loading", () => {
       type: "nip46",
       encryptedSigner: expect.any(String),
     });
+  });
+
+  it("gives the relay manager the signed-in account for relay AUTH and clears it on sign-out", async () => {
+    const pubkey = "2".repeat(64);
+    jest.spyOn(NostrManager.prototype, "addRelays").mockImplementation();
+    const setAuthIdentity = jest
+      .spyOn(NostrManager.prototype, "setAuthIdentity")
+      .mockImplementation();
+    jest.spyOn(NostrManager, "signerFrom").mockReturnValue({
+      getPubKey: jest.fn().mockResolvedValue(pubkey),
+    } as unknown as NostrSigner);
+    localStorage.setItem(
+      "signer",
+      JSON.stringify({ type: "nsec", encryptedPrivKey: "encrypted", pubkey })
+    );
+
+    render(
+      <NostrContextProvider>
+        <SignerContextProvider>
+          <div>signed in</div>
+        </SignerContextProvider>
+      </NostrContextProvider>
+    );
+    await waitFor(() =>
+      expect(setAuthIdentity).toHaveBeenLastCalledWith(
+        expect.objectContaining({ pubkey })
+      )
+    );
+
+    localStorage.clear();
+    act(() => {
+      window.dispatchEvent(new Event("storage"));
+    });
+    await waitFor(() =>
+      expect(setAuthIdentity).toHaveBeenLastCalledWith(undefined)
+    );
   });
 });
