@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import type { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
+import { DISCOUNT_PERCENTAGE_ERROR } from "@/utils/cart-discounts";
 import DiscountCodes from "../discount-codes";
 
 describe("DiscountCodes", () => {
@@ -19,6 +20,11 @@ describe("DiscountCodes", () => {
     fetchMock.mockReset();
     fetchMock.mockResolvedValue({ ok: true, json: async () => [] });
     global.fetch = fetchMock as unknown as typeof fetch;
+    jest.spyOn(window, "alert").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it("saves a new code without the spaces around it", async () => {

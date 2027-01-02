@@ -21,6 +21,11 @@ import {
   SIGNED_EVENT_HEADER,
 } from "@/utils/nostr/request-auth";
 import ConfirmActionModal from "../utility-components/modals/confirm-action-modal";
+import FailureModal from "../utility-components/failure-modal";
+import {
+  DISCOUNT_PERCENTAGE_ERROR,
+  isValidDiscountPercentage,
+} from "@/utils/cart-discounts";
 
 interface DiscountCode {
   code: string;
@@ -60,6 +65,8 @@ export default function DiscountCodes() {
   const [statusFilter, setStatusFilter] = useState<CodeStatusFilter>("all");
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [discountError, setDiscountError] = useState("");
+  const [failureMessage, setFailureMessage] = useState("");
 
   useEffect(() => {
     if (pubkey && signer) {
@@ -111,7 +118,8 @@ export default function DiscountCodes() {
 
   const handleAddCode = async () => {
     const normalizedCode = newCode.trim().toUpperCase();
-    if (!pubkey || !signer || !normalizedCode || !newDiscount) return;
+    const trimmedDiscount = newDiscount.trim();
+    if (!pubkey || !signer || !normalizedCode || !trimmedDiscount) return;
 
     const discount = parseFloat(newDiscount);
     if (!Number.isFinite(discount) || discount <= 0 || discount > 100) {
@@ -169,7 +177,7 @@ export default function DiscountCodes() {
       }
     } catch (error) {
       console.error("Failed to add discount code:", error);
-      alert("Failed to add discount code");
+      setFailureMessage("Failed to add discount code");
     } finally {
       setIsSaving(false);
     }
@@ -199,11 +207,11 @@ export default function DiscountCodes() {
         }
         await fetchCodes();
       } else {
-        alert("Failed to delete discount code");
+        setFailureMessage("Failed to delete discount code");
       }
     } catch (error) {
       console.error("Failed to delete discount code:", error);
-      alert("Failed to delete discount code");
+      setFailureMessage("Failed to delete discount code");
     }
   };
 
@@ -290,7 +298,12 @@ export default function DiscountCodes() {
             max="100"
             step="0.01"
             value={newDiscount}
-            onChange={(e) => setNewDiscount(e.target.value)}
+            onChange={(e) => {
+              setNewDiscount(e.target.value);
+              if (discountError) setDiscountError("");
+            }}
+            isInvalid={Boolean(discountError)}
+            errorMessage={discountError}
             endContent={<span className="text-default-400">%</span>}
             className="text-light-text dark:text-dark-text"
           />
@@ -443,6 +456,11 @@ export default function DiscountCodes() {
           ))
         )}
       </div>
+      <FailureModal
+        bodyText={failureMessage}
+        isOpen={Boolean(failureMessage)}
+        onClose={() => setFailureMessage("")}
+      />
     </div>
   );
 }
