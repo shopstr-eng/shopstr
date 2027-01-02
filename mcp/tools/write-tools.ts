@@ -2932,6 +2932,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           )
         );
         const res = await invokeDiscountCodes({
+          apiKeyId: apiKey.id,
           method: "POST",
           path: "/api/db/discount-codes",
           headers: {
@@ -2994,6 +2995,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           )
         );
         const res = await invokeDiscountCodes({
+          apiKeyId: apiKey.id,
           method: "DELETE",
           path: "/api/db/discount-codes",
           headers: {
@@ -3039,6 +3041,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           )
         );
         const res = await invokeDiscountCodes({
+          apiKeyId: apiKey.id,
           method: "GET",
           path: `/api/db/discount-codes?pubkey=${pubkey}`,
           headers: {

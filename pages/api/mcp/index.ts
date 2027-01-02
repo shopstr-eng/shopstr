@@ -203,6 +203,7 @@ function registerPurchaseTools(
 
       try {
         const orderRes = await invokeMcpCreateOrder({
+          apiKeyId: apiKey.id,
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -273,6 +274,7 @@ function registerPurchaseTools(
 
       try {
         const orderRes = await invokeMcpCreateOrder({
+          apiKeyId: apiKey.id,
           method: "GET",
           path: `/api/mcp/create-order?orderId=${encodeURIComponent(orderId)}`,
           headers: { Authorization: `Bearer ${token}` },
@@ -336,6 +338,7 @@ function registerPurchaseTools(
         const l = limit || 50;
         const o = offset || 0;
         const orderRes = await invokeMcpCreateOrder({
+          apiKeyId: apiKey.id,
           method: "GET",
           path: `/api/mcp/create-order?limit=${l}&offset=${o}`,
           headers: { Authorization: `Bearer ${token}` },
@@ -390,6 +393,7 @@ function registerPurchaseTools(
 
       try {
         const verifyRes = await invokeMcpVerifyPayment({
+          apiKeyId: apiKey.id,
           method: "POST",
           headers: {
             "Content-Type": "application/json",
