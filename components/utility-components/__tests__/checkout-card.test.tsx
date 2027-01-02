@@ -461,6 +461,21 @@ describe("pricing passthrough to ProductInvoiceCard", () => {
     expect(props.productData.selectedBulkOption).toBe(5);
   });
 
+  it("offers sizes that have no stock number", () => {
+    renderCheckoutCard({
+      price: 1000,
+      sizes: ["S", "M", "L"],
+      sizeQuantities: new Map([["M", 0]]),
+    });
+
+    expect(screen.queryByRole("button", { name: "M" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Buy Now" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "L" }));
+    fireEvent.click(screen.getByRole("button", { name: "Buy Now" }));
+
+    expect(latestCallProps(mockProductInvoiceCard).selectedSize).toBe("L");
+  });
+
   it("drops a bundle with more units than the selected size's stock", () => {
     renderCheckoutCard(makeVariantProduct());
 

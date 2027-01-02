@@ -41,6 +41,7 @@ import {
   resolveLatestListing,
 } from "@/utils/payments/listing-resolution";
 import {
+  getAvailableStock,
   getListingStock,
   getMissingListingSelection,
   getStockUnits,
@@ -458,7 +459,7 @@ async function handleCreateOrder(
           availableSizes: product.sizes || [],
         });
       }
-      const sizeStock = product.sizeQuantities?.get(selectedSize);
+      const sizeStock = getAvailableStock(product, selectedSize);
       if (sizeStock !== undefined && sizeStock < stockUnits) {
         return res.status(400).json({
           error: `Insufficient stock for size "${selectedSize}"`,

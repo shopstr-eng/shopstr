@@ -122,4 +122,15 @@ describe("DisplayProductModal quantity", () => {
     expect(screen.getByText("Quantity:")).toBeInTheDocument();
     expect(screen.getByText("0")).toBeInTheDocument();
   });
+
+  it("shows a size without a stock number by its name only", () => {
+    renderModal({
+      ...baseProduct,
+      sizes: ["S", "M"],
+      sizeQuantities: new Map([["S", 0]]),
+    });
+
+    expect(screen.getByText("S: 0")).toBeInTheDocument();
+    expect(screen.getByText("M")).toBeInTheDocument();
+  });
 });

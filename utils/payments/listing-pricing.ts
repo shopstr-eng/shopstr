@@ -80,10 +80,16 @@ export function getAllowedFormTypes(
   return ["contact"];
 }
 
+/** A size listed without a stock number is not tracked, so it is available. */
+export function isSizeInStock(
+  product: Pick<ProductData, "sizeQuantities">,
+  size: string
+): boolean {
+  return (product.sizeQuantities?.get(size) ?? 1) > 0;
+}
+
 function getInStockSizes(product: ProductData): string[] {
-  return (product.sizes ?? []).filter(
-    (size) => (product.sizeQuantities?.get(size) ?? 0) > 0
-  );
+  return (product.sizes ?? []).filter((size) => isSizeInStock(product, size));
 }
 
 /**
@@ -157,16 +163,17 @@ export function getListingStock(
 }
 
 /**
- * Stock left for an order: the selected size's stock when a size is chosen,
- * otherwise the listing stock. Undefined means unlimited.
+ * Stock left for an order: the selected size's stock when the listing gives
+ * one, otherwise the listing stock. Undefined means unlimited.
  */
 export function getAvailableStock(
   product: Pick<ProductData, "stock" | "quantity" | "sizeQuantities">,
   selectedSize?: string
 ): number | undefined {
-  return selectedSize
-    ? product.sizeQuantities?.get(selectedSize)
-    : getListingStock(product);
+  return (
+    (selectedSize ? product.sizeQuantities?.get(selectedSize) : undefined) ??
+    getListingStock(product)
+  );
 }
 
 /**

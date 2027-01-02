@@ -50,7 +50,10 @@ import {
   refreshCartListings,
   type CartListingUpdate,
 } from "@/utils/payments/cart-listing-updates";
-import { getListingStock } from "@/utils/payments/listing-pricing";
+import {
+  getAvailableStock,
+  getListingStock,
+} from "@/utils/payments/listing-pricing";
 
 const CART_PRICE_CONVERSION_CONCURRENCY = 6;
 
@@ -64,12 +67,13 @@ function getCartItemStock(product: ProductData): number | undefined {
   }
 
   if (product.sizeQuantities instanceof Map) {
-    return product.sizeQuantities.get(product.selectedSize);
+    return getAvailableStock(product, product.selectedSize);
   }
 
   // JSON storage drops the Map entries. The saved event still has the size tags.
-  return product.rawEvent
-    ? parseTags(product.rawEvent)?.sizeQuantities?.get(product.selectedSize)
+  const savedListing = product.rawEvent && parseTags(product.rawEvent);
+  return savedListing
+    ? getAvailableStock(savedListing, product.selectedSize)
     : undefined;
 }
 

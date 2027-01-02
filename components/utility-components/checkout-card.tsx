@@ -14,7 +14,10 @@ import {
   toDisplaySavings,
 } from "@/utils/payments/display-amounts";
 import { computeDiscountAmount } from "@/utils/payments/discount-amount";
-import { getAvailableStock } from "@/utils/payments/listing-pricing";
+import {
+  getAvailableStock,
+  isSizeInStock,
+} from "@/utils/payments/listing-pricing";
 import ProductInvoiceCard from "../product-invoice-card";
 import { useRouter } from "next/router";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
@@ -309,9 +312,7 @@ export default function CheckoutCard({
       !!(
         productData.sizes &&
         productData.sizes.length > 0 &&
-        productData.sizes.some(
-          (size) => (productData.sizeQuantities?.get(size) || 0) > 0
-        )
+        productData.sizes.some((size) => isSizeInStock(productData, size))
       )
     );
   }, [productData.sizes, productData.sizeQuantities]);
@@ -517,7 +518,7 @@ export default function CheckoutCard({
     return (
       <div className="grid grid-cols-3 gap-2 py-1">
         {productData.sizes?.map((size) =>
-          (productData.sizeQuantities?.get(size) || 0) > 0 ? (
+          isSizeInStock(productData, size) ? (
             <button
               key={size}
               className={`rounded-md border p-2 text-sm ${

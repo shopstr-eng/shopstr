@@ -852,6 +852,25 @@ describe("handleCreateOrder validation & pricing", () => {
       });
     });
 
+    it("checks the listing quantity when the selected size has no stock number", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["quantity", "3"],
+          ["size", "S"],
+        ]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        selectedSize: "S",
+        quantity: 5,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({ available: 3, requested: 5 });
+    });
+
     it("falls back to the top-level quantity stock check only when selectedSize is not provided", async () => {
       listingRowsMock.mockResolvedValue([
         makeProductEvent([
@@ -970,6 +989,14 @@ describe("handleCreateOrder validation & pricing", () => {
     it.each([
       ["active", [["status", "active"]], {}],
       ["not yet expired", [["valid_until", future]], {}],
+      [
+        "sized without stock numbers",
+        [
+          ["size", "S"],
+          ["size", "M"],
+        ],
+        { selectedSize: "M" },
+      ],
       [
         "in stock in one size",
         [
