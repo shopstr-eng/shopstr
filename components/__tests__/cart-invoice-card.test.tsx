@@ -8,6 +8,7 @@ import {
 import "@testing-library/jest-dom";
 
 import CartInvoiceCard from "../cart-invoice-card";
+import UnconfirmedCartPayments from "../wallet/unconfirmed-cart-payments";
 import CartPage from "@/pages/cart";
 import {
   makeProductData,
@@ -1984,7 +1985,11 @@ describe("sendTokens — per-product loop", () => {
   it("keeps the seller token in quarantine across all failed sends and only returns the change", async () => {
     jest.useFakeTimers();
     try {
-      const { products } = renderDigitalReadyToPay();
+      const products = makeDigitalCart();
+      const seller = "a".repeat(64);
+      products[0].pubkey = seller;
+      const checkout = renderCartInvoiceCard(products);
+      fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
       stubPaidWallet();
       mockFetchJsonOnce(makeCartQuoteResponse(products));
       mockResolveSellerCheckoutProfile.mockResolvedValue({
@@ -2014,6 +2019,9 @@ describe("sendTokens — per-product loop", () => {
       });
       await screen.findByText(/seller payment could not be confirmed/);
       const saved = quarantinedPayments();
+      expect(
+        screen.getByRole("link", { name: "Review in Wallet" })
+      ).toHaveAttribute("href", "/wallet");
       expect(encryptToken).toHaveBeenCalledWith(
         BUYER_PUBKEY,
         "cashuAmocktoken"
@@ -2022,7 +2030,7 @@ describe("sendTokens — per-product loop", () => {
         expect.objectContaining({
           orderId: expect.any(String),
           buyerPubkey: BUYER_PUBKEY,
-          sellerPubkey: "seller_a",
+          sellerPubkey: seller,
           mintUrl: "https://mint.example.com",
           amountSats: 1000,
           encryptedToken: "encrypted-seller-token",
@@ -2036,6 +2044,37 @@ describe("sendTokens — per-product loop", () => {
         [change],
         500
       );
+      checkout.unmount();
+      renderWithCheckoutContext(<UnconfirmedCartPayments />, {
+        signer: { isLoggedIn: true, pubkey: BUYER_PUBKEY },
+      });
+      expect(screen.getByText(`Order ${saved[0].orderId}`)).toBeInTheDocument();
+      expect(screen.getAllByRole("listitem")).toHaveLength(1);
+      expect(quarantinedPayments()).toEqual(saved);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("shows the Wallet link instead of a generic failure dialog after ambiguous Cashu delivery", async () => {
+    jest.useFakeTimers();
+    try {
+      const { products, setCashuPaymentFailed } =
+        renderSingleSellerCashuCheckout();
+      mockFetchJsonOnce(makeCartQuoteResponse(products));
+      const error = new Error("Delivery timed out");
+      mockSendGiftWrappedMessageEvent
+        .mockRejectedValueOnce(error)
+        .mockRejectedValueOnce(error)
+        .mockRejectedValueOnce(error);
+      fireEvent.click(screen.getByRole("button", { name: /Pay with Cashu/ }));
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3000);
+      });
+      expect(
+        screen.getByRole("link", { name: "Review in Wallet" })
+      ).toHaveAttribute("href", "/wallet");
+      expect(setCashuPaymentFailed).not.toHaveBeenCalledWith(true);
     } finally {
       jest.useRealTimers();
     }
@@ -2092,6 +2131,9 @@ describe("sendTokens — per-product loop", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Pay with Lightning/ }));
     await screen.findByText(/seller payment could not be confirmed/);
+    expect(
+      screen.queryByRole("link", { name: "Review in Wallet" })
+    ).not.toBeInTheDocument();
     expect(mockRecoverProofsToBuyerWallet).not.toHaveBeenCalled();
     expect(mockConstructGiftWrappedEvent).not.toHaveBeenCalled();
     expect(updatePendingMintQuote).toHaveBeenCalledWith(

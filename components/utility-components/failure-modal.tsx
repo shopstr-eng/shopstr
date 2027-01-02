@@ -6,7 +6,7 @@ export default function FailureModal({
   isOpen,
   onClose,
 }: {
-  bodyText: string;
+  bodyText: React.ReactNode;
   isOpen: boolean;
   onClose: () => void;
 }) {
