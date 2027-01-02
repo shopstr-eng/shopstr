@@ -47,12 +47,23 @@ export function buildProductDetailsSuffix({
 }
 
 /** Splits a seller's total payout into the marketplace donation and the
- * seller's remaining share, rounding the donation up to the nearest sat. */
+ * seller's remaining share, rounding the donation up to the nearest sat.
+ *
+ * The percentage comes from the seller's public profile, so it can be any
+ * value: one outside 0-100 is ignored. Below 100% the rounding never takes the
+ * seller's last sat. */
 export function splitDonationAndSellerAmount(
   totalAmount: number,
   donationPercentage: number
 ): { donationAmount: number; sellerAmount: number } {
-  const donationAmount = Math.ceil((totalAmount * donationPercentage) / 100);
+  const percentage = Number(donationPercentage);
+  if (totalAmount <= 0 || !(percentage > 0 && percentage <= 100)) {
+    return { donationAmount: 0, sellerAmount: totalAmount };
+  }
+
+  const roundedUp = Math.ceil((totalAmount * percentage) / 100);
+  const donationAmount =
+    percentage < 100 ? Math.min(roundedUp, totalAmount - 1) : roundedUp;
   return { donationAmount, sellerAmount: totalAmount - donationAmount };
 }
 

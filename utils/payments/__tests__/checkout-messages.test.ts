@@ -88,6 +88,51 @@ describe("splitDonationAndSellerAmount", () => {
       sellerAmount: 1000,
     });
   });
+
+  it.each([
+    [1, 2.1, 0],
+    [2, 2.1, 1],
+    [50, 99, 49],
+  ])(
+    "leaves the seller at least 1 sat of %p sats at %p%%",
+    (totalAmount, percentage, donationAmount) => {
+      expect(splitDonationAndSellerAmount(totalAmount, percentage)).toEqual({
+        donationAmount,
+        sellerAmount: totalAmount - donationAmount,
+      });
+    }
+  );
+
+  it("splits a zero total into zeros", () => {
+    expect(splitDonationAndSellerAmount(0, 2.1)).toEqual({
+      donationAmount: 0,
+      sellerAmount: 0,
+    });
+  });
+
+  it("still allows a seller to donate everything at 100%", () => {
+    expect(splitDonationAndSellerAmount(1000, 100)).toEqual({
+      donationAmount: 1000,
+      sellerAmount: 0,
+    });
+  });
+
+  // The settings form saves the number input's value as a string.
+  it("accepts a percentage stored as a string", () => {
+    expect(
+      splitDonationAndSellerAmount(1000, "2.1" as unknown as number)
+    ).toEqual({ donationAmount: 21, sellerAmount: 979 });
+  });
+
+  it.each([-5, 150, NaN, Infinity, "abc" as unknown as number])(
+    "takes no donation when the percentage is %p",
+    (percentage) => {
+      expect(splitDonationAndSellerAmount(1000, percentage)).toEqual({
+        donationAmount: 0,
+        sellerAmount: 1000,
+      });
+    }
+  );
 });
 
 describe("isEligibleForLightningPayout", () => {
