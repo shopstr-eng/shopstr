@@ -12,7 +12,7 @@ import {
   isSafeReadMethod,
 } from "@/utils/maintenance";
 
-const SUBDOMAIN_STATIC_ASSET_RE =
+const STATIC_ASSET_RE =
   /\.(?:ico|png|jpe?g|gif|webp|svg|css|js|map|json|txt|xml|woff2?|webmanifest)$/i;
 
 export function proxy(request: NextRequest) {
@@ -66,7 +66,7 @@ export function proxy(request: NextRequest) {
         if (
           pathname.startsWith("/_next/") ||
           pathname.startsWith("/api/") ||
-          SUBDOMAIN_STATIC_ASSET_RE.test(pathname)
+          STATIC_ASSET_RE.test(pathname)
         ) {
           return NextResponse.next();
         }
@@ -112,6 +112,10 @@ export function proxy(request: NextRequest) {
           { status: 403 }
         );
       }
+      return NextResponse.next();
+    }
+
+    if (STATIC_ASSET_RE.test(pathname)) {
       return NextResponse.next();
     }
 
