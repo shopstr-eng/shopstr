@@ -38,6 +38,45 @@ describe("parseZapsnagNote", () => {
     expect(result.currency).toBe("USD");
   });
 
+  it("extracts decimal fiat prices without dropping cents or currency", () => {
+    const formEvent = createEvent(
+      "Sticker pack\n\nPrice: 19.99 USD\n\n#zapsnag\nhttps://img.com/a.jpg"
+    );
+    const formResult = parseZapsnagNote(formEvent);
+    expect(formResult.price).toBe(19.99);
+    expect(formResult.currency).toBe("USD");
+    expect(formResult.title).toBe("Sticker pack");
+
+    const inlineEvent = createEvent("Sticker pack price: 4.50 EUR #zapsnag");
+    const inlineResult = parseZapsnagNote(inlineEvent);
+    expect(inlineResult.price).toBe(4.5);
+    expect(inlineResult.currency).toBe("EUR");
+    expect(inlineResult.title).toBe("Sticker pack");
+  });
+
+  it("extracts other supported fiat currencies from currencySelection", () => {
+    const gbpEvent = createEvent(
+      "Tea set\n\nPrice: 24.50 GBP\n\n#zapsnag\nhttps://img.com/a.jpg"
+    );
+    const gbpResult = parseZapsnagNote(gbpEvent);
+    expect(gbpResult.price).toBe(24.5);
+    expect(gbpResult.currency).toBe("GBP");
+
+    const cadEvent = createEvent("Maple syrup price: 15 CAD #zapsnag");
+    const cadResult = parseZapsnagNote(cadEvent);
+    expect(cadResult.price).toBe(15);
+    expect(cadResult.currency).toBe("CAD");
+    expect(cadResult.title).toBe("Maple syrup");
+  });
+
+  it("does not misread lowercase prose words matching ISO currency codes in freeform notes", () => {
+    const event = createEvent("Vintage mug price: 100 all included #zapsnag");
+    const result = parseZapsnagNote(event);
+    expect(result.price).toBe(100);
+    expect(result.currency).toBe("sats");
+    expect(result.title).toBe("Vintage mug all included");
+  });
+
   it("handles prices with commas", () => {
     const event = createEvent("Lambo price: 1,000,000 sats");
     const result = parseZapsnagNote(event);
