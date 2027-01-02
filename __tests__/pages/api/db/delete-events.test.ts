@@ -151,6 +151,25 @@ describe("/api/db/delete-events", () => {
     });
   });
 
+  it("returns 500 when the delete itself fails", async () => {
+    const consoleError = jest.spyOn(console, "error").mockImplementation();
+    extractSignedEventFromRequestMock.mockReturnValue({
+      pubkey: "owner-pubkey",
+    });
+    verifySignedHttpRequestProofMock.mockReturnValue({ ok: true, status: 200 });
+    cachedEventsBelongToPubkeyMock.mockResolvedValue(true);
+    deleteCachedEventsByIdsMock.mockRejectedValueOnce(new Error("db down"));
+    const res = createResponse();
+
+    await handler(
+      createRequest("POST", { eventIds: ["evt-1"] }),
+      res as unknown as NextApiResponse
+    );
+
+    expect(res.statusCode).toBe(500);
+    consoleError.mockRestore();
+  });
+
   it("allows signed owners to delete their own cached events", async () => {
     extractSignedEventFromRequestMock.mockReturnValue({
       pubkey: "owner-pubkey",

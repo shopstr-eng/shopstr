@@ -3093,7 +3093,7 @@ describe("db-service helpers", () => {
         await withMockedDbService(client, async (mod) => {
           await expect(
             mod.deleteCachedEventsByIds(["cached-event-1"])
-          ).resolves.toBeUndefined();
+          ).rejects.toThrow("delete cached batch failed");
         });
 
         expect(client.release).toHaveBeenCalled();
@@ -3791,6 +3791,7 @@ describe("db-service helpers", () => {
         )
         .find((query) => query.includes("UNION ALL"));
       expect(unionQuery).toContain("contact_list_events");
+      expect(unionQuery).toContain("report_events");
       expect(client.release).toHaveBeenCalled();
     });
 
