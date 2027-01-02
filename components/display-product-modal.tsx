@@ -182,12 +182,14 @@ export default function DisplayProductModal({
                       ]
                 }
               />
-              <Chip
-                key={productData.location}
-                startContent={locationAvatar(productData.location)}
-              >
-                {productData.location}
-              </Chip>
+              {productData.location && (
+                <Chip
+                  key={productData.location}
+                  startContent={locationAvatar(productData.location)}
+                >
+                  {productData.location}
+                </Chip>
+              )}
               <CompactCategories categories={productData.categories} />
               <div>
                 <p className="text-md">{createdDate}</p>

@@ -894,19 +894,22 @@ export default function CheckoutCard({
                         </div>
                       )}
 
-                      <div className="mt-3">
-                        <Chip
-                          key={productData.location}
-                          startContent={locationAvatar(productData.location)}
-                          className="min-h-fit max-w-full"
-                          classNames={{
-                            base: "h-auto py-1",
-                            content: "whitespace-normal break-words text-wrap",
-                          }}
-                        >
-                          {productData.location}
-                        </Chip>
-                      </div>
+                      {productData.location && (
+                        <div className="mt-3">
+                          <Chip
+                            key={productData.location}
+                            startContent={locationAvatar(productData.location)}
+                            className="min-h-fit max-w-full"
+                            classNames={{
+                              base: "h-auto py-1",
+                              content:
+                                "whitespace-normal break-words text-wrap",
+                            }}
+                          >
+                            {productData.location}
+                          </Chip>
+                        </div>
+                      )}
                       {p2pkIndicator()}
                       {renderSizeGrid()}
                       <div className="mt-3 flex w-full flex-col gap-2">
