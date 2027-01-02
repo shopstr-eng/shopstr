@@ -1013,6 +1013,10 @@ export const fetchShopProfile = async (
         });
 
         latestEventsMap.forEach((event, pubkey) => {
+          // A relay can still hold a profile older than the cached one.
+          const cached = shopProfile.get(pubkey);
+          if (cached && cached.created_at >= event.created_at) return;
+
           try {
             const shopProfileSetting = {
               pubkey: event.pubkey,
