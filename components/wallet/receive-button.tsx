@@ -41,6 +41,13 @@ import {
 } from "@/utils/cashu/p2pk-checkout";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 
+const isStoredProof = (storedProofs: Proof[], proof: Proof) =>
+  storedProofs.some(
+    (stored) =>
+      (Boolean(proof.secret) && stored.secret === proof.secret) ||
+      (Boolean(proof.C) && stored.C === proof.C)
+  );
+
 const ReceiveButton = () => {
   const [showReceiveModal, setShowReceiveModal] = useState(false);
   const [isClaimed, setIsClaimed] = useState(false);
@@ -80,12 +87,7 @@ const ReceiveButton = () => {
     const { mints, tokens } = getLocalStorageData();
     const existingTokens = tokens as Proof[];
     const uniqueProofs = receivedProofs.filter(
-      (proof: Proof) =>
-        !existingTokens.some(
-          (token: Proof) =>
-            (Boolean(proof.secret) && token.secret === proof.secret) ||
-            (Boolean(proof.C) && token.C === proof.C)
-        )
+      (proof: Proof) => !isStoredProof(existingTokens, proof)
     );
     if (
       uniqueProofs.length === 0 ||
@@ -175,11 +177,21 @@ const ReceiveButton = () => {
           .filter((state) => state.state === "SPENT")
           .map((state) => state.Y)
       );
-      if (spentYs.size === 0) {
-        await storeReceivedProofs(tokenMint, tokenProofs, transactionAmount);
-      } else {
+      if (spentYs.size > 0) {
         setIsSpent(true);
+        return;
       }
+      const storedProofs = getLocalStorageData().tokens as Proof[];
+      if (
+        tokenProofs.some((proof: Proof) => isStoredProof(storedProofs, proof))
+      ) {
+        setIsDuplicateToken(true);
+        return;
+      }
+      // The sender still knows these proofs' secrets and could spend them
+      // again, so swap them at the mint and keep only the new proofs.
+      const freshProofs = await wallet.receive(tokenProofs);
+      await storeReceivedProofs(tokenMint, freshProofs, transactionAmount);
     } catch {
       setIsInvalidToken(true);
     }

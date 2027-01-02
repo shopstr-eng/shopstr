@@ -493,6 +493,44 @@ export default function ClaimButton({
     }
   };
 
+  // The mint has already spent the input proofs. Save the complete local
+  // receive before the first signer prompt, which may never be answered.
+  const storeAndPublishReceive = async (freshProofs: Proof[]) => {
+    const snapshot = getLocalStorageData();
+    const updatedMints = snapshot.mints.includes(tokenMint)
+      ? null
+      : [...snapshot.mints, tokenMint];
+    storage.setJson(STORAGE_KEYS.TOKENS, [...snapshot.tokens, ...freshProofs]);
+    if (updatedMints) {
+      storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
+    }
+    storage.setJson(STORAGE_KEYS.HISTORY, [
+      {
+        type: TRANSACTION_TYPES.RECEIVE,
+        amount: tokenAmount,
+        date: Math.floor(Date.now() / 1000),
+      },
+      ...snapshot.history,
+    ]);
+
+    await publishProofEvent(
+      nostr!,
+      signer!,
+      tokenMint,
+      freshProofs,
+      "in",
+      tokenAmount.toString()
+    );
+    if (updatedMints && cashuPrivkey) {
+      await publishWalletEvent(
+        nostr!,
+        signer!,
+        { cashuPubkey, cashuPrivkey },
+        { mints: updatedMints }
+      );
+    }
+  };
+
   const receive = async (isInvalid: boolean, isRefund = false) => {
     setOpenClaimTypeModal(false);
     setIsDuplicateToken(false);
@@ -518,27 +556,7 @@ export default function ClaimButton({
         const freshProofs = await wallet!.receive(proofs, {
           privkey: cashuPrivkey,
         });
-        await publishProofEvent(
-          nostr!,
-          signer!,
-          tokenMint,
-          freshProofs,
-          "in",
-          tokenAmount.toString()
-        );
-        storage.setJson(STORAGE_KEYS.TOKENS, [...tokens, ...freshProofs]);
-        if (!mints.includes(tokenMint)) {
-          const updatedMints = [...mints, tokenMint];
-          storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
-          if (cashuPrivkey) {
-            await publishWalletEvent(
-              nostr!,
-              signer!,
-              { cashuPubkey, cashuPrivkey },
-              { mints: updatedMints }
-            );
-          }
-        }
+        await storeAndPublishReceive(freshProofs);
         if (isRefund) {
           setIsRefunded(true);
         } else if (isInvalid) {
@@ -547,18 +565,11 @@ export default function ClaimButton({
           setIsReceived(true);
         }
         setIsRedeeming(false);
-        storage.setJson(STORAGE_KEYS.HISTORY, [
-          {
-            type: TRANSACTION_TYPES.RECEIVE,
-            amount: tokenAmount,
-            date: Math.floor(Date.now() / 1000),
-          },
-          ...history,
-        ]);
         return;
       }
 
-      // Non-P2PK path: plain proofs are immediately spendable; store directly.
+      // Non-P2PK path: the sender still knows these proofs' secrets and could
+      // spend them again, so they are swapped at the mint before storage.
       const proofsStates = await wallet?.checkProofsStates(proofs);
       const spentYs = proofsStates
         ? new Set(
@@ -576,42 +587,14 @@ export default function ClaimButton({
           setIsRedeeming(false);
           return;
         }
-        await publishProofEvent(
-          nostr!,
-          signer!,
-          tokenMint,
-          uniqueProofs,
-          "in",
-          tokenAmount.toString()
-        );
-        const tokenArray = [...tokens, ...uniqueProofs];
-        storage.setJson(STORAGE_KEYS.TOKENS, tokenArray);
-        if (!mints.includes(tokenMint)) {
-          const updatedMints = [...mints, tokenMint];
-          storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
-          if (cashuPrivkey) {
-            await publishWalletEvent(
-              nostr!,
-              signer!,
-              { cashuPubkey, cashuPrivkey },
-              { mints: updatedMints }
-            );
-          }
-        }
+        const freshProofs = await wallet!.receive(proofs);
+        await storeAndPublishReceive(freshProofs);
         if (isInvalid) {
           setIsInvalidSuccess(true);
         } else {
           setIsReceived(true);
         }
         setIsRedeeming(false);
-        storage.setJson(STORAGE_KEYS.HISTORY, [
-          {
-            type: TRANSACTION_TYPES.RECEIVE,
-            amount: tokenAmount,
-            date: Math.floor(Date.now() / 1000),
-          },
-          ...history,
-        ]);
       } else {
         setIsSpent(true);
         setIsRedeeming(false);
