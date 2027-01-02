@@ -42,6 +42,7 @@ import {
   refreshCustomDomainStatus,
 } from "@/utils/custom-domain-service";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
+import { RESERVED_STOREFRONT_SLUGS } from "@/utils/storefront-slug";
 import {
   DEFAULT_BLOSSOM_SERVER_URL,
   readBoundedResponseText,
@@ -854,31 +855,16 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           );
         }
 
+        // The shared list is what the settings form and
+        // /api/storefront/register-slug reject; the extra words were already
+        // reserved here and stay reserved for agents.
         const reserved = [
-          "shop",
-          "admin",
-          "api",
-          "www",
-          "mail",
-          "ftp",
-          "app",
+          ...RESERVED_STOREFRONT_SLUGS,
           "dashboard",
-          "settings",
-          "marketplace",
           "login",
           "signup",
-          "auth",
           "checkout",
-          "orders",
-          "cart",
-          "help",
-          "support",
-          "about",
-          "contact",
-          "blog",
           "news",
-          "terms",
-          "privacy",
           "legal",
         ];
         if (reserved.includes(slug)) {
