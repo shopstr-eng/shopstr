@@ -1,7 +1,13 @@
-import { useState, useEffect, useContext } from "react";
+import { useState, useEffect, useContext, useMemo } from "react";
 import { nip19 } from "nostr-tools";
 import { useRouter } from "next/router";
-import { Button, useDisclosure } from "@heroui/react";
+import { Button, Input, useDisclosure } from "@heroui/react";
+import { MagnifyingGlassIcon } from "@heroicons/react/24/outline";
+import {
+  ChatReadFilter,
+  countUnreadConversations,
+  filterConversations,
+} from "@/utils/messages/chat-filter-helpers";
 import { decryptNpub, generateKeys } from "@/utils/nostr/key-utilities";
 import {
   constructGiftWrappedEvent,
@@ -9,7 +15,7 @@ import {
   constructMessageGiftWrap,
   sendGiftWrappedMessageEvent,
 } from "@/utils/nostr/gift-wrap";
-import { ChatsContext } from "../../utils/context/context";
+import { ChatsContext, ProfileMapContext } from "../../utils/context/context";
 import ShopstrSpinner from "../utility-components/shopstr-spinner";
 import ChatPanel from "./chat-panel";
 import ChatButton from "./chat-button";
@@ -36,7 +42,10 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
   const [sortedChatsByLastMessage, setSortedChatsByLastMessage] = useState<
     [string, ChatObject][]
   >([]); // [chatPubkey, chat]
+  const profileMapContext = useContext(ProfileMapContext);
   const [currentChatPubkey, setCurrentChatPubkey] = useState("");
+  const [chatSearch, setChatSearch] = useState("");
+  const [unreadFilter, setUnreadFilter] = useState<ChatReadFilter>("all");
 
   const [isChatsLoading, setIsChatsLoading] = useState(true);
   const [isSendingDMLoading, setIsSendingDMLoading] = useState(false);
@@ -135,34 +144,51 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
     setSortedChatsByLastMessage(sortedChatsByLastMessage);
   }, [chatsMap]);
 
-  // useEffect used to traverse chats via arrow keys
+  const unreadConversationsCount = useMemo(
+    () => countUnreadConversations(sortedChatsByLastMessage),
+    [sortedChatsByLastMessage]
+  );
+
+  const visibleChats = useMemo(
+    () =>
+      filterConversations(sortedChatsByLastMessage, {
+        query: chatSearch,
+        unreadOnly: unreadFilter === "unread",
+        profileData: profileMapContext?.profileData,
+      }),
+    [
+      sortedChatsByLastMessage,
+      chatSearch,
+      unreadFilter,
+      profileMapContext?.profileData,
+    ]
+  );
+
+  // useEffect used to traverse visible chats via arrow keys
   useEffect(() => {
     if (chatsMap.size === 0 || isChatsLoading) return;
-    if (arrowUpPressed) {
+    if ((arrowUpPressed || arrowDownPressed) && visibleChats.length > 0) {
       if (currentChatPubkey === "") {
-        setCurrentChatPubkey(sortedChatsByLastMessage[0]![0]);
+        enterChat(visibleChats[0]![0]);
       } else {
-        const index = sortedChatsByLastMessage.findIndex(
-          ([pubkey, _]) => pubkey === currentChatPubkey
+        const index = visibleChats.findIndex(
+          ([pubkey]) => pubkey === currentChatPubkey
         );
-        if (index > 0) enterChat(sortedChatsByLastMessage[index - 1]![0]);
-      }
-    }
-    if (arrowDownPressed) {
-      if (currentChatPubkey === "") {
-        setCurrentChatPubkey(sortedChatsByLastMessage[0]![0]);
-      } else {
-        const index = sortedChatsByLastMessage.findIndex(
-          ([pubkey, _]) => pubkey === currentChatPubkey
-        );
-        if (index < sortedChatsByLastMessage.length - 1)
-          enterChat(sortedChatsByLastMessage[index + 1]![0]);
+        if (arrowUpPressed) {
+          if (index > 0) enterChat(visibleChats[index - 1]![0]);
+        } else if (arrowDownPressed) {
+          if (index === -1) {
+            enterChat(visibleChats[0]![0]);
+          } else if (index < visibleChats.length - 1) {
+            enterChat(visibleChats[index + 1]![0]);
+          }
+        }
       }
     }
     if (escapePressed) {
       goBackFromChatRoom();
     }
-  }, [arrowUpPressed, arrowDownPressed, escapePressed]);
+  }, [arrowUpPressed, arrowDownPressed, escapePressed, visibleChats]);
 
   const getDecryptedChatsFromContext: () => Promise<
     Map<string, ChatObject>
@@ -172,7 +198,7 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
       const chatPubkey = entry[0] as string;
       const chat = entry[1] as NostrMessageEvent[];
       const decryptedChat: NostrMessageEvent[] = [];
-      const unreadCount = 0;
+      let unreadCount = 0;
 
       for (const messageEvent of chat) {
         let plainText;
@@ -200,6 +226,9 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
         ) {
           if (plainText) {
             decryptedChat.push({ ...messageEvent, content: plainText });
+            if (!messageEvent.read && messageEvent.pubkey !== userPubkey) {
+              unreadCount += 1;
+            }
           }
         }
       }
@@ -392,18 +421,89 @@ const Messages = ({ isPayment }: { isPayment: boolean }) => {
         ) : (
           <div className="flex flex-row">
             <div className="dark:bg-dark-bg h-[85vh] w-full overflow-y-auto rounded-md pb-12 md:w-[450px] md:max-w-[33%] md:flex-shrink-0 md:pb-0 lg:pb-0">
-              {sortedChatsByLastMessage.map(
-                ([pubkeyOfChat, chatObject]: [string, ChatObject]) => {
-                  return (
-                    <ChatButton
-                      key={pubkeyOfChat}
-                      pubkeyOfChat={pubkeyOfChat}
-                      chatObject={chatObject}
-                      openedChatPubkey={currentChatPubkey}
-                      handleClickChat={enterChat}
+              <div className="mx-3 mb-3 flex flex-col gap-2">
+                <Input
+                  aria-label="Search conversations"
+                  className="text-light-text dark:text-dark-text"
+                  isClearable
+                  placeholder="Search name, npub, or message..."
+                  size="sm"
+                  startContent={
+                    <MagnifyingGlassIcon
+                      aria-hidden="true"
+                      className="h-4 w-4 text-gray-400"
                     />
-                  );
-                }
+                  }
+                  value={chatSearch}
+                  onChange={(e) => setChatSearch(e.target.value)}
+                  onClear={() => setChatSearch("")}
+                />
+                <div
+                  className="flex flex-wrap items-center gap-2"
+                  role="group"
+                  aria-label="Filter conversations"
+                >
+                  {(
+                    [
+                      {
+                        key: "all" as const,
+                        label: `All (${sortedChatsByLastMessage.length})`,
+                      },
+                      {
+                        key: "unread" as const,
+                        label: `Unread (${unreadConversationsCount})`,
+                      },
+                    ] as const
+                  ).map(({ key, label }) => {
+                    const isActive = unreadFilter === key;
+                    return (
+                      <Button
+                        key={key}
+                        aria-pressed={isActive}
+                        size="sm"
+                        className={
+                          isActive
+                            ? SHOPSTRBUTTONCLASSNAMES
+                            : "bg-light-fg dark:bg-dark-fg text-light-text dark:text-dark-text"
+                        }
+                        onClick={() => setUnreadFilter(key)}
+                      >
+                        {label}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+              {visibleChats.length === 0 ? (
+                <div className="border-light-fg dark:border-dark-fg mx-3 rounded-md border-2 px-4 py-6 text-center">
+                  <p className="text-light-text dark:text-dark-text text-sm font-medium">
+                    No conversations match your filter.
+                  </p>
+                  <Button
+                    size="sm"
+                    className={`${SHOPSTRBUTTONCLASSNAMES} mt-3`}
+                    onClick={() => {
+                      setChatSearch("");
+                      setUnreadFilter("all");
+                    }}
+                  >
+                    Clear
+                  </Button>
+                </div>
+              ) : (
+                visibleChats.map(
+                  ([pubkeyOfChat, chatObject]: [string, ChatObject]) => {
+                    return (
+                      <ChatButton
+                        key={pubkeyOfChat}
+                        pubkeyOfChat={pubkeyOfChat}
+                        chatObject={chatObject}
+                        openedChatPubkey={currentChatPubkey}
+                        handleClickChat={enterChat}
+                      />
+                    );
+                  }
+                )
               )}
             </div>
             <ChatPanel
