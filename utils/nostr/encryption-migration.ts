@@ -76,7 +76,7 @@ export async function migrateToNip49(passphrase: string): Promise<boolean> {
     migrationAttempted = true;
     return true;
   } catch {
-    migrationAttempted = true;
+    // Nothing was migrated, so the next attempt has to run in full.
     return false;
   }
 }
