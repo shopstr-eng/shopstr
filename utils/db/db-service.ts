@@ -1602,6 +1602,7 @@ export async function deleteCachedEventsByIds(
       }
     }
     console.error("Failed to delete cached events:", error);
+    throw error;
   } finally {
     if (client) {
       client.release();
@@ -1624,6 +1625,7 @@ export async function cachedEventsBelongToPubkey(
     "product_events",
     "contact_list_events",
     "review_events",
+    "report_events",
     "message_events",
     "profile_events",
     "wallet_events",
