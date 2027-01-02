@@ -1,4 +1,4 @@
-import { useContext, useState, useEffect, useRef } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useForm, Controller } from "react-hook-form";
 import {
   BanknotesIcon,
@@ -55,6 +55,24 @@ import {
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 
+async function sleepWithAbort(
+  ms: number,
+  signal: AbortSignal
+): Promise<boolean> {
+  if (signal.aborted) return false;
+  return await new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 const MintButton = () => {
   const [showMintModal, setShowMintModal] = useState(false);
   const [showInvoiceCard, setShowInvoiceCard] = useState(false);
@@ -69,7 +87,7 @@ const MintButton = () => {
   const [failureText, setFailureText] = useState("");
   const [showWalletLoadingModal, setShowWalletLoadingModal] = useState(false);
 
-  const { signer } = useContext(SignerContext);
+  const { signer, pubkey } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
   const walletContext = useContext(CashuWalletContext);
   // The invoice can be paid long after the click, so read the key when it is
@@ -79,6 +97,30 @@ const MintButton = () => {
     walletContextRef.current = walletContext;
   }, [walletContext]);
 
+  const pollAbortControllerRef = useRef<AbortController | null>(null);
+  const activeQuoteIdRef = useRef<string | null>(null);
+  const closeModalTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      pollAbortControllerRef.current?.abort();
+      pollAbortControllerRef.current = null;
+      if (activeQuoteIdRef.current) {
+        activeQuoteIdRef.current = null;
+        requestMintRecovery();
+      }
+      if (closeModalTimeoutRef.current) {
+        clearTimeout(closeModalTimeoutRef.current);
+        closeModalTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
   const { mints } = getLocalStorageData();
 
   const {
@@ -87,10 +129,31 @@ const MintButton = () => {
     reset: mintReset,
   } = useForm();
 
-  const handleToggleMintModal = () => {
+  const openMintModal = () => {
+    if (closeModalTimeoutRef.current) {
+      clearTimeout(closeModalTimeoutRef.current);
+      closeModalTimeoutRef.current = null;
+    }
     mintReset();
     setPaymentConfirmed(false);
-    setShowMintModal(!showMintModal);
+    setShowInvoiceCard(false);
+    setShowMintModal(true);
+  };
+
+  const closeMintModal = () => {
+    if (closeModalTimeoutRef.current) {
+      clearTimeout(closeModalTimeoutRef.current);
+      closeModalTimeoutRef.current = null;
+    }
+    pollAbortControllerRef.current?.abort();
+    pollAbortControllerRef.current = null;
+    if (activeQuoteIdRef.current) {
+      activeQuoteIdRef.current = null;
+      requestMintRecovery();
+    }
+    mintReset();
+    setPaymentConfirmed(false);
+    setShowMintModal(false);
     setShowInvoiceCard(false);
   };
 
@@ -132,7 +195,13 @@ const MintButton = () => {
       mintUrl,
       amount: invoiceAmount,
       invoice: pr,
+      ...(pubkey ? { ownerPubkey: pubkey } : {}),
     });
+    activeQuoteIdRef.current = hash;
+
+    pollAbortControllerRef.current?.abort();
+    const pollController = new AbortController();
+    pollAbortControllerRef.current = pollController;
 
     setInvoice(pr);
 
@@ -163,7 +232,13 @@ const MintButton = () => {
         console.error(e);
       }
     }
-    await invoiceHasBeenPaid(wallet, mintUrl, invoiceAmount, hash);
+    await invoiceHasBeenPaid(
+      wallet,
+      mintUrl,
+      invoiceAmount,
+      hash,
+      pollController.signal
+    );
   };
 
   /**
@@ -175,25 +250,38 @@ const MintButton = () => {
     wallet: CashuWallet,
     mintUrl: string,
     invoiceAmount: number,
-    hash: string
+    hash: string,
+    signal: AbortSignal
   ) {
     const pollMaxRounds = 30; // ~1 minute of UNPAID polling
     let roundsConsumed = 0;
     let claimDone = false;
 
     while (roundsConsumed < pollMaxRounds && !claimDone) {
+      if (signal.aborted) return;
+
       let quoteState:
         Awaited<ReturnType<typeof wallet.checkMintQuoteBolt11>> | undefined;
       try {
         quoteState = await withMintRetry(
           () => wallet.checkMintQuoteBolt11(hash),
-          { maxAttempts: 3, perAttemptTimeoutMs: 10000, totalTimeoutMs: 25000 }
+          {
+            maxAttempts: 3,
+            perAttemptTimeoutMs: 10000,
+            totalTimeoutMs: 25000,
+            signal,
+          }
         );
       } catch (error) {
+        if (signal.aborted) return;
         console.warn("Invoice check warning:", error);
         const checkCause =
           error instanceof MintOperationError ? error.cause : error;
         if (error instanceof TypeError || checkCause instanceof TypeError) {
+          if (activeQuoteIdRef.current === hash) {
+            activeQuoteIdRef.current = null;
+          }
+          if (!isMountedRef.current) return;
           setShowInvoiceCard(false);
           setInvoice("");
           setQrCodeUrl(null);
@@ -204,28 +292,32 @@ const MintButton = () => {
           return;
         }
         roundsConsumed++;
-        await new Promise((resolve) => setTimeout(resolve, 2100));
+        if (!(await sleepWithAbort(2100, signal))) return;
         continue;
       }
 
       if (quoteState.state === "UNPAID") {
         roundsConsumed++;
-        await new Promise((resolve) => setTimeout(resolve, 2100));
+        if (!(await sleepWithAbort(2100, signal))) return;
         continue;
       }
 
-      // Money is on the mint. Mark the durable record before claiming.
+      // Money is on the mint. Mark the durable record before claiming and keep
+      // the claim un-aborted even if the user closes the modal mid-claim.
       markMintQuotePaid(hash);
 
       const { isLoading, cashuPrivkey } = walletContextRef.current;
       if (isLoading) {
         // MintRecoveryBoot claims it with the wallet key once that is loaded.
-        // It may be loaded already if this page was left in the meantime.
+        // Leave activeQuoteIdRef set so closing before loading finishes can
+        // still notify recovery if needed.
         requestMintRecovery();
-        setShowInvoiceCard(false);
-        setInvoice("");
-        setQrCodeUrl(null);
-        setShowWalletLoadingModal(true);
+        if (!signal.aborted && isMountedRef.current) {
+          setShowInvoiceCard(false);
+          setInvoice("");
+          setQrCodeUrl(null);
+          setShowWalletLoadingModal(true);
+        }
         return;
       }
 
@@ -276,14 +368,21 @@ const MintButton = () => {
             }
           },
         });
+        if (activeQuoteIdRef.current === hash) {
+          activeQuoteIdRef.current = null;
+        }
+        claimDone = true;
+        if (!isMountedRef.current || signal.aborted) {
+          break;
+        }
         setPaymentConfirmed(true);
         setQrCodeUrl(null);
-        setTimeout(() => {
-          handleToggleMintModal();
-        }, 1900);
-        claimDone = true;
+        closeModalTimeoutRef.current = setTimeout(closeMintModal, 1900);
         break;
       } catch (mintError) {
+        if (activeQuoteIdRef.current === hash) {
+          activeQuoteIdRef.current = null;
+        }
         const cause =
           mintError instanceof MintOperationError ? mintError.cause : mintError;
         const message =
@@ -300,21 +399,21 @@ const MintButton = () => {
             status: "failed_terminal",
             lastErrorMessage: message,
           });
+          if (!isMountedRef.current || signal.aborted) return;
           setPaymentConfirmed(true);
           setQrCodeUrl(null);
           setFailureText(
             "Payment was received but your connection dropped! Please check your wallet balance."
           );
           setShowFailureModal(true);
-          setTimeout(() => {
-            handleToggleMintModal();
-          }, 1900);
+          closeModalTimeoutRef.current = setTimeout(closeMintModal, 1900);
           return;
         }
 
         // Transient claim failure. Pending record is preserved so the
         // boot-time recovery hook can finish the claim on next visit.
         console.warn("Mint claim failed; will retry on next session:", message);
+        if (!isMountedRef.current || signal.aborted) return;
         setShowInvoiceCard(false);
         setInvoice("");
         setQrCodeUrl(null);
@@ -327,13 +426,18 @@ const MintButton = () => {
     }
 
     if (!claimDone) {
-      setShowInvoiceCard(false);
-      setInvoice("");
-      setQrCodeUrl(null);
-      setFailureText(
-        "Payment timed out! Please check your wallet balance or try again."
-      );
-      setShowFailureModal(true);
+      if (activeQuoteIdRef.current === hash) {
+        activeQuoteIdRef.current = null;
+      }
+      if (!signal.aborted && isMountedRef.current) {
+        setShowInvoiceCard(false);
+        setInvoice("");
+        setQrCodeUrl(null);
+        setFailureText(
+          "Payment timed out! Please check your wallet balance or try again."
+        );
+        setShowFailureModal(true);
+      }
     }
   }
 
@@ -345,7 +449,7 @@ const MintButton = () => {
     <div>
       <Button
         className={SHOPSTRBUTTONCLASSNAMES + " m-2"}
-        onClick={() => setShowMintModal(!showMintModal)}
+        onClick={openMintModal}
         startContent={
           <BanknotesIcon className="h-6 w-6 hover:text-yellow-500 dark:hover:text-purple-500" />
         }
@@ -355,7 +459,7 @@ const MintButton = () => {
       <Modal
         backdrop="blur"
         isOpen={showMintModal}
-        onClose={handleToggleMintModal}
+        onClose={closeMintModal}
         classNames={{
           body: "py-6",
           backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
@@ -415,7 +519,7 @@ const MintButton = () => {
                 <div className="mx-4 my-2 flex items-center justify-center text-center">
                   <InformationCircleIcon className="text-light-text dark:text-dark-text h-6 w-6" />
                   <p className="text-light-text dark:text-dark-text ml-2 text-xs">
-                    If the token is taking a while to be minted, make sure to
+                    If the token is taking a while to be generated, make sure to
                     check your bunker application to approve the transaction
                     events.
                   </p>
@@ -487,11 +591,7 @@ const MintButton = () => {
             </ModalBody>
 
             <ModalFooter>
-              <Button
-                color="danger"
-                variant="light"
-                onClick={handleToggleMintModal}
-              >
+              <Button color="danger" variant="light" onClick={closeMintModal}>
                 Cancel
               </Button>
 

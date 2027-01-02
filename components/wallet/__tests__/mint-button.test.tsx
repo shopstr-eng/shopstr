@@ -817,4 +817,169 @@ describe("MintButton Component", () => {
 
     expect(callCount).toBeGreaterThanOrEqual(2);
   });
+
+  it("stops UNPAID polling immediately and requests recovery when modal is closed", async () => {
+    mockCreateMintQuote.mockResolvedValue({
+      request: "lnbc100...",
+      quote: "hashCancelPoll",
+    });
+    mockCheckMintQuote.mockResolvedValue({ state: "UNPAID" });
+    const recoveryListener = jest.fn();
+    const stopListening = onMintRecoveryRequest(recoveryListener);
+
+    try {
+      renderComponent();
+      fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+      await waitFor(() => expect(screen.getByRole("dialog")).toBeVisible());
+      fireEvent.change(screen.getByLabelText(/Token amount in sats/i), {
+        target: { value: "100" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+
+      await waitFor(() => {
+        expect(mockCheckMintQuote).toHaveBeenCalledTimes(1);
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+
+      expect(recoveryListener).toHaveBeenCalledTimes(1);
+
+      // Advance past all 30 polling rounds (~63s): no further checks or timeout errors
+      for (let i = 0; i < 32; i++) {
+        await act(async () => {
+          jest.advanceTimersByTime(2100);
+          await Promise.resolve();
+        });
+      }
+
+      expect(mockCheckMintQuote).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("failure-modal")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      stopListening();
+    }
+  });
+
+  it("stops UNPAID polling on unmount", async () => {
+    mockCreateMintQuote.mockResolvedValue({
+      request: "lnbc100...",
+      quote: "hashUnmountPoll",
+    });
+    mockCheckMintQuote.mockResolvedValue({ state: "UNPAID" });
+
+    const { unmount } = renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeVisible());
+    fireEvent.change(screen.getByLabelText(/Token amount in sats/i), {
+      target: { value: "100" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+
+    await waitFor(() => {
+      expect(mockCheckMintQuote).toHaveBeenCalledTimes(1);
+    });
+
+    unmount();
+
+    for (let i = 0; i < 32; i++) {
+      await act(async () => {
+        jest.advanceTimersByTime(2100);
+        await Promise.resolve();
+      });
+    }
+
+    expect(mockCheckMintQuote).toHaveBeenCalledTimes(1);
+  });
+
+  it("persists an in-flight mintProofsBolt11 claim without re-opening a closed modal", async () => {
+    let resolveMintProofs!: (proofs: any[]) => void;
+    const mintProofsPromise = new Promise<any[]>((resolve) => {
+      resolveMintProofs = resolve;
+    });
+
+    mockCreateMintQuote.mockResolvedValue({
+      request: "lnbc100...",
+      quote: "hashInFlightClose",
+    });
+    mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
+    mockMintProofs.mockReturnValue(mintProofsPromise);
+
+    renderComponent();
+    fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeVisible());
+    fireEvent.change(screen.getByLabelText(/Token amount in sats/i), {
+      target: { value: "100" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+
+    await waitFor(() => {
+      expect(mockMintProofs).toHaveBeenCalledWith(
+        100,
+        "hashInFlightClose",
+        undefined,
+        { type: "random" }
+      );
+    });
+
+    // User closes modal while mintProofsBolt11 is already in flight
+    fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    await act(async () => {
+      resolveMintProofs([{ id: "proof-in-flight", amount: 100, secret: "s1" }]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(mockPublishProofEvent).toHaveBeenCalledTimes(1);
+    });
+
+    // Advance past the 1900ms auto-close timer: modal must stay closed
+    await act(async () => {
+      jest.advanceTimersByTime(2500);
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("does not request recovery when closing the modal after mint finishes cleanly", async () => {
+    mockCreateMintQuote.mockResolvedValue({
+      request: "lnbc100...",
+      quote: "hashCleanExit",
+    });
+    mockCheckMintQuote.mockResolvedValue({ state: "PAID" });
+    mockMintProofs.mockResolvedValue([
+      { id: "proof1", amount: 100, secret: "sec-clean" },
+    ]);
+    const recoveryListener = jest.fn();
+    const stopListening = onMintRecoveryRequest(recoveryListener);
+
+    try {
+      renderComponent();
+      fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+      await waitFor(() => expect(screen.getByRole("dialog")).toBeVisible());
+      fireEvent.change(screen.getByLabelText(/Token amount in sats/i), {
+        target: { value: "100" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Mint/i }));
+
+      expect(await screen.findByText("Payment confirmed!")).toBeVisible();
+
+      fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+
+      expect(recoveryListener).not.toHaveBeenCalled();
+    } finally {
+      stopListening();
+    }
+  });
 });

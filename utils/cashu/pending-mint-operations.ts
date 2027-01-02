@@ -21,6 +21,7 @@ export interface PendingMintQuote {
   mintUrl: string;
   amount: number;
   invoice: string;
+  ownerPubkey?: string;
   createdAt: number;
   lastAttemptAt?: number;
   attempts: number;
@@ -52,6 +53,7 @@ export interface RecordPendingMintQuoteInput {
   mintUrl: string;
   amount: number;
   invoice: string;
+  ownerPubkey?: string;
   status?: PendingMintQuoteStatus;
 }
 
@@ -61,11 +63,15 @@ export function recordPendingMintQuote(
   const quotes = readAll();
   const existingIdx = quotes.findIndex((q) => q.quoteId === input.quoteId);
   const now = Date.now();
+  const existingOwner =
+    existingIdx >= 0 ? quotes[existingIdx]!.ownerPubkey : undefined;
+  const ownerPubkey = existingOwner ?? input.ownerPubkey;
   const next: PendingMintQuote = {
     quoteId: input.quoteId,
     mintUrl: input.mintUrl,
     amount: input.amount,
     invoice: input.invoice,
+    ...(ownerPubkey ? { ownerPubkey } : {}),
     createdAt: existingIdx >= 0 ? quotes[existingIdx]!.createdAt : now,
     attempts: existingIdx >= 0 ? quotes[existingIdx]!.attempts : 0,
     status: input.status ?? "awaiting_payment",
@@ -114,6 +120,14 @@ export function getPendingMintQuotes(filter?: {
   if (filter?.mintUrl)
     quotes = quotes.filter((q) => q.mintUrl === filter.mintUrl);
   return quotes;
+}
+
+export function isPendingMintQuoteVisibleTo(
+  quote: PendingMintQuote,
+  ownerPubkey?: string
+): boolean {
+  if (!quote.ownerPubkey) return true;
+  return Boolean(ownerPubkey && quote.ownerPubkey === ownerPubkey);
 }
 
 /**
@@ -166,6 +180,11 @@ export function claimPendingMintQuote({
 
 export interface RecoveryDeps {
   /**
+   * Optional signed-in pubkey. When provided, quotes bound to a different
+   * ownerPubkey are skipped so recovery cannot cross accounts.
+   */
+  ownerPubkey?: string;
+  /**
    * Build a `loadMint`-ready CashuWallet bound to the given mint URL.
    * Caller is responsible for the v3+ `await wallet.loadMint()` call.
    */
@@ -205,25 +224,34 @@ export function onMintRecoveryRequest(listener: () => void): () => void {
 }
 
 let inFlightRecovery: Promise<RecoveryResult> | null = null;
+let inFlightOwnerPubkey: string | undefined;
 
 /**
  * Walk every pending mint quote in localStorage and attempt to advance it to
  * a terminal state (claimed, abandoned, or still-pending-but-unpaid).
  *
  * Safe to invoke on every app boot; uses the mint as the source of truth.
- * Concurrent calls share the same in-flight pass so quotes are never claimed
- * twice in parallel.
+ * Concurrent calls for the same owner share the in-flight pass so quotes are
+ * never claimed twice in parallel; calls for a different account wait for the
+ * active pass to settle so switching accounts never skips the new owner's quotes.
  */
 export function recoverPendingMintQuotes(
   deps: RecoveryDeps
 ): Promise<RecoveryResult> {
   if (inFlightRecovery) {
+    if (deps.ownerPubkey !== inFlightOwnerPubkey) {
+      return inFlightRecovery
+        .catch(() => undefined)
+        .then(() => recoverPendingMintQuotes(deps));
+    }
     return inFlightRecovery;
   }
 
+  inFlightOwnerPubkey = deps.ownerPubkey;
   const run = runRecoverPendingMintQuotes(deps).finally(() => {
     if (inFlightRecovery === run) {
       inFlightRecovery = null;
+      inFlightOwnerPubkey = undefined;
     }
   });
   inFlightRecovery = run;
@@ -241,7 +269,9 @@ async function runRecoverPendingMintQuotes(
     stillPending: 0,
     abandoned: 0,
   };
-  const all = getPendingMintQuotes();
+  const all = getPendingMintQuotes().filter((quote) =>
+    isPendingMintQuoteVisibleTo(quote, deps.ownerPubkey)
+  );
   result.total = all.length;
   if (all.length === 0) return result;
 

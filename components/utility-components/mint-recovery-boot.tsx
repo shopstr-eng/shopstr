@@ -4,6 +4,7 @@ import {
   PendingMintQuote,
   recoverPendingMintQuotes,
   getPendingMintQuotes,
+  isPendingMintQuoteVisibleTo,
   markMintQuoteClaimed,
   onMintRecoveryRequest,
 } from "@/utils/cashu/pending-mint-operations";
@@ -17,55 +18,143 @@ import { CashuWalletContext } from "@/utils/context/context";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { Transaction, TRANSACTION_TYPES } from "@/utils/types/types";
 
+const MAX_BOOT_RETRIES = 3;
+const BASE_RETRY_DELAY_MS = 5_000;
+
 /**
- * Mounted once near the root of the app. On first signer/nostr availability,
- * walks any durable pending mint quotes (left behind by a tab close, network
- * blip, or mint outage during the claim step) and finishes the claim,
- * publishing the recovered proofs back to the user's nostr wallet event.
+ * Mounted once near the root of the app. On signer/nostr availability (and
+ * after login/account switches once the wallet key finishes loading), walks
+ * durable pending mint quotes visible to the active account, finishes claims,
+ * and publishes recovered proofs back to Nostr.
  *
- * Idempotent: a single in-flight guard prevents concurrent recovery passes,
- * and the recovery driver itself is safe to invoke when there is nothing
- * pending.
+ * Retries transient mint failures with bounded exponential backoff so an
+ * offline mint does not trigger unbounded polling on every render.
  */
 export function MintRecoveryBoot(): null {
-  const { signer, isAuthStateResolved, isLoggedIn } = useContext(SignerContext);
+  const { signer, isAuthStateResolved, isLoggedIn, pubkey } =
+    useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
   const { isLoading: isWalletLoading, cashuPrivkey } =
     useContext(CashuWalletContext);
-  const ranOnceRef = useRef(false);
-  const [requests, setRequests] = useState(0);
-
-  useEffect(
-    () =>
-      onMintRecoveryRequest(() => {
-        ranOnceRef.current = false;
-        setRequests((count) => count + 1);
-      }),
-    []
-  );
+  const completedPubkeyRef = useRef<string | null>(null);
+  const currentSessionRef = useRef<string | null>(null);
+  const retryCountRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
-    if (ranOnceRef.current) return;
-    if (!isAuthStateResolved || !isLoggedIn) return;
-    if (!signer || !nostr) return;
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      currentSessionRef.current = null;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window === "undefined") return;
+    if (!isAuthStateResolved || !isLoggedIn) return;
 
-    // The wallet key arrives with the wallet, and the claim needs it. A quote
-    // that is paid while the wallet loads is claimed here as well.
-    if (isWalletLoading) return;
+    const triggerRecovery = () => {
+      completedPubkeyRef.current = null;
+      retryCountRef.current = 0;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      if (isMountedRef.current) {
+        setRetryTick((tick) => tick + 1);
+      }
+    };
 
-    // Cheap pre-check before doing any wallet construction work.
-    const pending = getPendingMintQuotes();
-    if (pending.length === 0) {
-      ranOnceRef.current = true;
+    const unsubscribeRecoveryRequest = onMintRecoveryRequest(triggerRecovery);
+    window.addEventListener("online", triggerRecovery);
+    return () => {
+      unsubscribeRecoveryRequest();
+      window.removeEventListener("online", triggerRecovery);
+    };
+  }, [isAuthStateResolved, isLoggedIn]);
+
+  useEffect(() => {
+    if (
+      !isAuthStateResolved ||
+      !isLoggedIn ||
+      !signer ||
+      !nostr ||
+      typeof window === "undefined"
+    ) {
+      completedPubkeyRef.current = null;
+      currentSessionRef.current = null;
+      retryCountRef.current = 0;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
       return;
     }
 
-    ranOnceRef.current = true;
+    const sessionKey = pubkey || "__default__";
+    if (currentSessionRef.current !== sessionKey) {
+      retryCountRef.current = 0;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    }
+    currentSessionRef.current = sessionKey;
+
+    // The wallet key arrives with the wallet, and the claim needs it. Wait
+    // without locking out the session so recovery runs once wallet state settles.
+    if (isWalletLoading) return;
+
+    if (completedPubkeyRef.current === sessionKey) return;
+
+    // Cheap pre-check before doing any wallet construction work. Do not lock
+    // out the session when nothing is actionable yet so later quotes can recover.
+    const actionable = getPendingMintQuotes().filter(
+      (quote) =>
+        quote.status !== "claimed" &&
+        quote.status !== "failed_terminal" &&
+        isPendingMintQuoteVisibleTo(quote, pubkey)
+    );
+    if (actionable.length === 0) {
+      return;
+    }
+
+    completedPubkeyRef.current = sessionKey;
+
+    const scheduleBoundedRetry = () => {
+      if (!isMountedRef.current) return;
+      if (currentSessionRef.current !== sessionKey) return;
+      if (retryCountRef.current >= MAX_BOOT_RETRIES) return;
+      const attempt = retryCountRef.current;
+      retryCountRef.current += 1;
+      completedPubkeyRef.current = null;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+      retryTimerRef.current = setTimeout(
+        () => {
+          retryTimerRef.current = null;
+          if (
+            isMountedRef.current &&
+            currentSessionRef.current === sessionKey
+          ) {
+            setRetryTick((tick) => tick + 1);
+          }
+        },
+        BASE_RETRY_DELAY_MS * Math.pow(2, attempt)
+      );
+    };
 
     (async () => {
       try {
         const result = await recoverPendingMintQuotes({
+          ownerPubkey: pubkey,
           buildWallet: async (mintUrl: string) => {
             const wallet = createCashuWallet(mintUrl, cashuPrivkey);
             await wallet.loadMint();
@@ -73,9 +162,8 @@ export function MintRecoveryBoot(): null {
           },
           cashuPrivkey,
           onProofsClaimed: async (quote: PendingMintQuote, proofs: Proof[]) => {
-            // Once wallet.mintProofsBolt11 has returned bearer proofs, they
-            // must always be persisted even if this effect has already cleaned
-            // up (React StrictMode remount, dependency update, or unmount).
+            // Once minted proofs have arrived, always persist them to storage even if
+            // this effect cleaned up or the user switched accounts mid-flight.
             const tokens = storage.getJson<Proof[]>(STORAGE_KEYS.TOKENS, []);
             const existingSecrets = new Set(
               tokens
@@ -125,15 +213,21 @@ export function MintRecoveryBoot(): null {
             }
           },
         });
-
         if (result.recovered > 0 || result.abandoned > 0) {
-          console.warn(
-            `[mint-recovery] processed ${result.total} pending quote(s):`,
-            result
-          );
+          console.info("[mint-recovery] boot recovery summary:", result);
+        }
+
+        if (currentSessionRef.current !== sessionKey) return;
+
+        if (result.failed > 0) {
+          scheduleBoundedRetry();
+        } else {
+          retryCountRef.current = 0;
         }
       } catch (err) {
+        if (currentSessionRef.current !== sessionKey) return;
         console.warn("[mint-recovery] boot pass failed:", err);
+        scheduleBoundedRetry();
       }
     })();
   }, [
@@ -143,7 +237,8 @@ export function MintRecoveryBoot(): null {
     isLoggedIn,
     isWalletLoading,
     cashuPrivkey,
-    requests,
+    pubkey,
+    retryTick,
   ]);
 
   return null;
