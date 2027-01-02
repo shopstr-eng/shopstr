@@ -1149,6 +1149,134 @@ describe("ClaimButton — P2PK refund path", () => {
       screen.queryByRole("button", { name: /^Refund:/i })
     ).not.toBeInTheDocument();
   });
+
+  test("shows Refund button for an expired 2-of-3 multisig escrow token and refunds on click", async () => {
+    mockParseP2PKProofSet.mockReturnValue({
+      p2pk: {
+        ...mockBuyerMultisigP2PK,
+        locktime: mockParsedP2PKExpired.locktime,
+        refundKeys: ["02" + CASHU_PUBKEY],
+        expired: true,
+      },
+    });
+    renderClaimButton("cashuAtoken");
+    await screen.findByTestId("p2pk-detected");
+
+    expect(
+      screen.getByRole("button", { name: "Confirm Receipt" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Open Dispute" })
+    ).toBeInTheDocument();
+    const refundBtn = await screen.findByRole("button", { name: /^Refund:/i });
+    expect(refundBtn).toBeEnabled();
+
+    fireEvent.click(refundBtn);
+
+    const walletInstance = MockCashuWallet.mock.results[0]!.value;
+    await waitFor(() => expect(walletInstance.loadMint).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(walletInstance.receive).toHaveBeenCalledWith([mockP2PKProof], {
+        privkey: CASHU_PRIVKEY,
+      })
+    );
+    expect(await screen.findByText("Refund successful!")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Refunded:/i })).toBeDisabled();
+  });
+
+  test("shows Refund button for an expired 2-of-3 multisig escrow token even when a dispute is in progress", async () => {
+    mockParseP2PKProofSet.mockReturnValue({
+      p2pk: {
+        ...mockBuyerMultisigP2PK,
+        locktime: mockParsedP2PKExpired.locktime,
+        refundKeys: ["02" + CASHU_PUBKEY],
+        expired: true,
+      },
+    });
+    mockFindIncomingEscrowPayload.mockImplementation(
+      async (
+        _nostr: unknown,
+        _signer: unknown,
+        _userPubkey: string,
+        _orderId: string,
+        type: string
+      ) =>
+        type === "escrow-dispute"
+          ? {
+              type: "escrow-dispute",
+              orderId: "order-1",
+              reason: "Seller unresponsive",
+              token: "cashuAtoken",
+              amount: 100,
+            }
+          : null
+    );
+
+    renderClaimButton("cashuAtoken", {
+      orderId: "order-1",
+      buyerPubkey: "buyer-nostr-pubkey",
+      sellerPubkey: "seller-nostr-pubkey",
+    });
+    await screen.findByRole("button", { name: "Dispute in Progress" });
+
+    expect(
+      screen.getByRole("button", { name: /^Refund:/i })
+    ).toBeInTheDocument();
+  });
+
+  test("does not show Refund button for a non-expired 2-of-3 multisig escrow token", async () => {
+    mockParseP2PKProofSet.mockReturnValue({
+      p2pk: {
+        ...mockBuyerMultisigP2PK,
+        refundKeys: ["02" + CASHU_PUBKEY],
+        expired: false,
+      },
+    });
+    renderClaimButton("cashuAtoken");
+    await screen.findByRole("button", { name: "Confirm Receipt" });
+
+    expect(
+      screen.queryByRole("button", { name: /^Refund:/i })
+    ).not.toBeInTheDocument();
+  });
+
+  test("does not show Refund button for the seller on an expired 2-of-3 multisig escrow token", async () => {
+    mockParseP2PKProofSet.mockReturnValue({
+      p2pk: {
+        ...mockSellerMultisigP2PK,
+        locktime: mockParsedP2PKExpired.locktime,
+        refundKeys: ["02" + CASHU_PUBKEY],
+        expired: true,
+      },
+    });
+    renderClaimButton("cashuAtoken", { cashuPubkey: SELLER_CASHU_PUBKEY });
+    await screen.findByRole("button", { name: "Request Payment" });
+
+    expect(
+      screen.queryByRole("button", { name: /^Refund:/i })
+    ).not.toBeInTheDocument();
+  });
+
+  test("shows an error modal when a 2-of-3 multisig escrow refund fails", async () => {
+    MockCashuWallet.mockImplementation(() =>
+      makeMockWallet({
+        receive: jest.fn().mockRejectedValue(new Error("Token already spent")),
+      })
+    );
+    mockParseP2PKProofSet.mockReturnValue({
+      p2pk: {
+        ...mockBuyerMultisigP2PK,
+        locktime: mockParsedP2PKExpired.locktime,
+        refundKeys: ["02" + CASHU_PUBKEY],
+        expired: true,
+      },
+    });
+
+    renderClaimButton("cashuAtoken");
+    fireEvent.click(await screen.findByRole("button", { name: /^Refund:/i }));
+
+    expect(await screen.findByText("Token already spent")).toBeInTheDocument();
+  });
 });
 
 describe("ClaimButton — dispute escrow", () => {
