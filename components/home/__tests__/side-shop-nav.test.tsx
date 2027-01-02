@@ -129,6 +129,53 @@ describe("SideShopNav Component", () => {
       expect(screen.getByText("About")).toBeInTheDocument();
       expect(screen.getByText("Welcome to our test shop!")).toBeInTheDocument();
     });
+
+    it("copies storefront link and seller npub from SideShopNav", async () => {
+      const originalClipboard = Object.getOwnPropertyDescriptor(
+        navigator,
+        "clipboard"
+      );
+      const originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
+      const writeText = jest.fn().mockResolvedValue(undefined);
+
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+      Object.defineProperty(navigator, "share", {
+        value: undefined,
+        configurable: true,
+      });
+
+      try {
+        renderComponent({});
+
+        await userEvent.click(
+          screen.getByRole("button", { name: "Share storefront" })
+        );
+        expect(writeText).toHaveBeenCalledTimes(1);
+        expect(writeText.mock.calls[0][0]).toMatch(
+          new RegExp(`^${window.location.origin}/marketplace/npub1`)
+        );
+
+        await userEvent.click(
+          screen.getByRole("button", { name: "Copy seller npub" })
+        );
+        expect(writeText).toHaveBeenCalledTimes(2);
+        expect(writeText.mock.calls[1][0]).toMatch(/^npub1/);
+      } finally {
+        if (originalClipboard) {
+          Object.defineProperty(navigator, "clipboard", originalClipboard);
+        } else {
+          Reflect.deleteProperty(navigator, "clipboard");
+        }
+        if (originalShare) {
+          Object.defineProperty(navigator, "share", originalShare);
+        } else {
+          Reflect.deleteProperty(navigator, "share");
+        }
+      }
+    });
   });
 
   describe("Editing Mode", () => {

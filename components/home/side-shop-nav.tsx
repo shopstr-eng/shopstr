@@ -3,8 +3,14 @@ import { useContext, useEffect, useState } from "react";
 
 import { nip19 } from "nostr-tools";
 
+import {
+  CheckIcon,
+  ClipboardIcon,
+  ShareIcon,
+} from "@heroicons/react/24/outline";
 import useNavigation from "@/components/hooks/use-navigation";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
+import { useStorefrontShare } from "@/components/hooks/use-storefront-share";
 
 import { ShopMapContext } from "@/utils/context/context";
 import { Button, useDisclosure } from "@heroui/react";
@@ -44,6 +50,13 @@ const SideShopNav = ({
     isLoading: isFollowActionLoading,
     toggle: handleFollowToggle,
   } = useFollowToggle(focusedPubkey, { onRequireSignIn: onOpen });
+  const {
+    sellerNpub,
+    copiedShareUrl,
+    copiedNpub,
+    handleShareStorefront,
+    handleCopyNpub,
+  } = useStorefrontShare(focusedPubkey);
 
   useEffect(() => {
     if (categories) {
@@ -141,12 +154,6 @@ const SideShopNav = ({
                 </span>
               </Button>
             )}
-            {shopAbout && (
-              <div className="text-light-text dark:text-dark-text flex w-full flex-col justify-start bg-transparent py-8">
-                <h2 className="pb-2 text-2xl font-bold">About</h2>
-                <p className="text-base">{shopAbout}</p>
-              </div>
-            )}
           </>
         ) : (
           <>
@@ -191,13 +198,51 @@ const SideShopNav = ({
             >
               Edit Shop
             </Button>
-            {shopAbout && (
-              <div className="text-light-text dark:text-dark-text flex w-full flex-col justify-start bg-transparent py-8">
-                <h2 className="pb-2 text-2xl font-bold">About</h2>
-                <p className="text-base">{shopAbout}</p>
-              </div>
-            )}
           </>
+        )}
+        <div className="mt-2 flex w-full flex-col gap-2">
+          <Button
+            aria-label="Share storefront"
+            variant="flat"
+            className="text-light-text dark:text-dark-text flex w-full flex-row items-center justify-center gap-2"
+            startContent={
+              copiedShareUrl ? (
+                <CheckIcon className="h-5 w-5 shrink-0 text-green-500" />
+              ) : (
+                <ShareIcon className="h-5 w-5 shrink-0" />
+              )
+            }
+            onPress={handleShareStorefront}
+          >
+            <span className="hidden md:inline">
+              {copiedShareUrl ? "Copied!" : "Share"}
+            </span>
+          </Button>
+          {sellerNpub && (
+            <Button
+              aria-label="Copy seller npub"
+              variant="flat"
+              className="text-light-text dark:text-dark-text flex w-full flex-row items-center justify-center gap-2"
+              startContent={
+                copiedNpub ? (
+                  <CheckIcon className="h-5 w-5 shrink-0 text-green-500" />
+                ) : (
+                  <ClipboardIcon className="h-5 w-5 shrink-0" />
+                )
+              }
+              onPress={handleCopyNpub}
+            >
+              <span className="hidden md:inline">
+                {copiedNpub ? "Copied npub!" : "Copy npub"}
+              </span>
+            </Button>
+          )}
+        </div>
+        {shopAbout && (
+          <div className="text-light-text dark:text-dark-text flex w-full flex-col justify-start bg-transparent py-8">
+            <h2 className="pb-2 text-2xl font-bold">About</h2>
+            <p className="text-base">{shopAbout}</p>
+          </div>
         )}
       </div>
       <SignInModal isOpen={isOpen} onClose={onClose} />
