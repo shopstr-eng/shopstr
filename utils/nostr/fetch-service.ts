@@ -40,6 +40,7 @@ import {
   getReviewScore,
 } from "@/utils/parsers/review-parser-functions";
 import { hashToCurve } from "@cashu/cashu-ts";
+import { isSatUnit } from "@/utils/cashu/token-unit";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
@@ -2071,6 +2072,7 @@ export const fetchCashuWallet = async (
   cashuMints: string[];
   cashuProofs: Proof[];
   spentProofSecrets?: Set<string>;
+  otherUnitProofSecrets?: Set<string>;
   cashuPubkey?: string;
   cashuPrivkey?: string;
 }> => {
@@ -2088,6 +2090,19 @@ export const fetchCashuWallet = async (
     }
 
     try {
+      // Proofs another wallet saved in a unit like usd. They stay in their own
+      // event, but must not be counted as sats here.
+      const otherUnitProofSecrets = new Set<string>();
+      const skipOtherUnitProofs = (content: {
+        unit?: string;
+        proofs: Proof[];
+      }): boolean => {
+        if (isSatUnit(content.unit)) return false;
+        content.proofs.forEach((proof) =>
+          otherUnitProofSecrets.add(proof.secret)
+        );
+        return true;
+      };
       const enc = new TextEncoder();
       let mostRecentWalletEvent: NostrEvent | null = null;
       const proofEvents: any[] = [];
@@ -2150,6 +2165,7 @@ export const fetchCashuWallet = async (
                   cashuWalletEventContent?.mint &&
                   cashuWalletEventContent?.proofs
                 ) {
+                  if (skipOtherUnitProofs(cashuWalletEventContent)) continue;
                   proofEvents.push({
                     id: event.id,
                     mint: cashuWalletEventContent.mint,
@@ -2387,6 +2403,7 @@ export const fetchCashuWallet = async (
               cashuWalletEventContent?.mint &&
               cashuWalletEventContent?.proofs
             ) {
+              if (skipOtherUnitProofs(cashuWalletEventContent)) continue;
               proofEvents.push({
                 id: event.id,
                 mint: cashuWalletEventContent.mint,
@@ -2548,7 +2565,9 @@ export const fetchCashuWallet = async (
       }
 
       // Final deduplication
-      cashuProofs = getUniqueProofs(cashuProofs);
+      cashuProofs = getUniqueProofs(cashuProofs).filter(
+        (proof) => !otherUnitProofSecrets.has(proof.secret)
+      );
 
       const walletKeys = {
         cashuPubkey: latestKeypair?.cashuPubkey,
@@ -2570,6 +2589,7 @@ export const fetchCashuWallet = async (
         cashuMints: cashuMints,
         cashuProofs: cashuProofs,
         spentProofSecrets,
+        otherUnitProofSecrets,
         ...(latestKeypair?.cashuPubkey !== undefined &&
         latestKeypair?.cashuPrivkey !== undefined
           ? {

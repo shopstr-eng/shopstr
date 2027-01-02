@@ -28,6 +28,7 @@ import {
   Proof,
 } from "@cashu/cashu-ts";
 import { sumProofAmounts } from "@/utils/cashu/proof-amount";
+import { isSatUnit } from "@/utils/cashu/token-unit";
 import { TRANSACTION_TYPES } from "@/utils/types/types";
 import {
   NostrContext,
@@ -47,6 +48,7 @@ const ReceiveButton = () => {
   const [isSpent, setIsSpent] = useState(false);
   const [isInvalidToken, setIsInvalidToken] = useState(false);
   const [isDuplicateToken, setIsDuplicateToken] = useState(false);
+  const [unsupportedUnit, setUnsupportedUnit] = useState<string | null>(null);
 
   const { signer } = useContext(SignerContext);
   const { nostr } = useContext(NostrContext);
@@ -136,8 +138,13 @@ const ReceiveButton = () => {
     setIsClaimed(false);
     setIsSpent(false);
     setIsInvalidToken(false);
+    setUnsupportedUnit(null);
     try {
       const tokenMetadata = getTokenMetadata(tokenString);
+      if (!isSatUnit(tokenMetadata.unit)) {
+        setUnsupportedUnit(tokenMetadata.unit);
+        return;
+      }
       const wallet = new CashuWallet(new CashuMint(tokenMetadata.mint), {
         unit: tokenMetadata.unit,
       });
@@ -378,6 +385,39 @@ const ReceiveButton = () => {
               <ModalBody className="text-light-text dark:text-dark-text flex flex-col overflow-hidden">
                 <div className="flex items-center justify-center">
                   The token you are trying to claim is not a valid Cashu string.
+                </div>
+              </ModalBody>
+            </ModalContent>
+          </Modal>
+        </>
+      ) : null}
+      {unsupportedUnit ? (
+        <>
+          <Modal
+            backdrop="blur"
+            isOpen={unsupportedUnit !== null}
+            onClose={() => setUnsupportedUnit(null)}
+            // className="bg-light-fg dark:bg-dark-fg text-black dark:text-white"
+            classNames={{
+              body: "py-6 ",
+              backdrop: "bg-[#292f46]/50 backdrop-opacity-60",
+              header: "border-b-[1px] border-[#292f46]",
+              footer: "border-t-[1px] border-[#292f46]",
+              closeButton: "hover:bg-black/5 active:bg-white/10",
+            }}
+            isDismissable={true}
+            scrollBehavior={"normal"}
+            placement={"center"}
+            size="2xl"
+          >
+            <ModalContent>
+              <ModalHeader className="text-light-text dark:text-dark-text flex items-center justify-center">
+                <XCircleIcon className="h-6 w-6 text-red-500" />
+                <div className="ml-2">Token is not in sats!</div>
+              </ModalHeader>
+              <ModalBody className="text-light-text dark:text-dark-text flex flex-col overflow-hidden">
+                <div className="flex items-center justify-center">
+                  {`This token is in ${unsupportedUnit}, and your Shopstr wallet only holds sats. The token was not claimed, so you can still receive it in a wallet that supports ${unsupportedUnit}.`}
                 </div>
               </ModalBody>
             </ModalContent>

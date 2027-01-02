@@ -300,6 +300,52 @@ describe("ReceiveButton", () => {
     expect(mockGetDecodedToken).not.toHaveBeenCalled();
   });
 
+  test("does not add a token in another unit to the sats wallet", async () => {
+    const user = userEvent.setup();
+    mockGetTokenMetadata.mockReturnValue({
+      mint: "https://testmint.com",
+      unit: "usd",
+    });
+    mockGetDecodedToken.mockReturnValue({
+      mint: "https://testmint.com",
+      unit: "usd",
+      proofs: [
+        {
+          id: "usd-keyset",
+          amount: { toNumber: () => 1000 },
+          secret: "usd-secret",
+          C: "C-usd",
+        },
+      ],
+    });
+    MockCashuWallet.mockImplementation(() =>
+      makeMockWallet({
+        checkProofsStates: jest
+          .fn()
+          .mockResolvedValue([{ state: "UNSPENT", Y: "Y1" }]),
+      })
+    );
+
+    renderWithProviders(<ReceiveButton />);
+    fireEvent.click(screen.getByRole("button", { name: /Receive/i }));
+    const receiveModal = await screen.findByRole("dialog");
+    await user.type(
+      within(receiveModal).getByLabelText(/Cashu token string/i),
+      VALID_TOKEN
+    );
+    fireEvent.click(
+      within(receiveModal).getByRole("button", { name: /Receive/i })
+    );
+
+    expect(await screen.findByText("Token is not in sats!")).toBeVisible();
+    expect(screen.getByText(/This token is in usd/)).toBeVisible();
+    expect(
+      screen.queryByText("Token successfully claimed!")
+    ).not.toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("tokens") ?? "[]")).toEqual([]);
+    expect(mockPublishProofEvent).not.toHaveBeenCalled();
+  });
+
   test("successfully receives a valid token and closes the success modal", async () => {
     const user = userEvent.setup();
     const mockProofs = [

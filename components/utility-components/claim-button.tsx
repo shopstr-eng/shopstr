@@ -57,6 +57,7 @@ import {
   parseP2PKProofSet,
   pubkeysEqual,
 } from "@/utils/cashu/p2pk-checkout";
+import { isSatUnit } from "@/utils/cashu/token-unit";
 import { sumProofAmounts } from "@/utils/cashu/proof-amount";
 import { hashEscrowToken } from "@/utils/cashu/escrow-order-commitment";
 import { ParsedP2PK } from "@/utils/types/types";
@@ -124,6 +125,7 @@ export default function ClaimButton({
   const [isSpent, setIsSpent] = useState(false);
   const [isInvalidToken, setIsInvalidToken] = useState(false);
   const [isDuplicateToken, setIsDuplicateToken] = useState(false);
+  const [unsupportedUnit, setUnsupportedUnit] = useState<string | null>(null);
   const [isP2pkKeyMissing, setIsP2pkKeyMissing] = useState(false);
   const [p2pk, setP2PK] = useState<ParsedP2PK | null>(null);
   const { mints, tokens, history } = getLocalStorageData();
@@ -400,9 +402,14 @@ export default function ClaimButton({
     const decodeToken = async () => {
       try {
         setIsInvalidToken(false);
+        setUnsupportedUnit(null);
         setProofs([]);
         setWallet(undefined);
         const tokenMetadata = getTokenMetadata(token);
+        if (!isSatUnit(tokenMetadata.unit)) {
+          setUnsupportedUnit(tokenMetadata.unit);
+          return;
+        }
         const newWallet = new CashuWallet(new CashuMint(tokenMetadata.mint), {
           unit: tokenMetadata.unit,
         });
@@ -1297,12 +1304,14 @@ export default function ClaimButton({
         <>
           <Button
             className={
-              isRedeemed || isInvalidToken
+              isRedeemed || isInvalidToken || unsupportedUnit
                 ? "mt-2 min-w-fit cursor-not-allowed bg-gray-400 text-gray-600 opacity-60"
                 : buttonClassName + " mt-2 min-w-fit"
             }
             onClick={handleClaimButtonClick}
-            isDisabled={isRedeemed || isInvalidToken}
+            isDisabled={
+              isRedeemed || isInvalidToken || unsupportedUnit !== null
+            }
           >
             {isRedeeming ? (
               <>
@@ -1314,6 +1323,8 @@ export default function ClaimButton({
               </>
             ) : isInvalidToken ? (
               <>Invalid Token</>
+            ) : unsupportedUnit ? (
+              <>Token is in {unsupportedUnit}, not sats</>
             ) : isRedeemed ? (
               <>Claimed: {formattedTokenAmount}</>
             ) : (
