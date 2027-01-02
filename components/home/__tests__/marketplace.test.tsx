@@ -26,15 +26,18 @@ jest.mock(
     function MockDisplayProducts({
       sortBy,
       isSortReady,
+      selectedCategories,
     }: {
       sortBy?: string;
       isSortReady?: boolean;
+      selectedCategories?: Set<string>;
     }) {
       return (
         <div
           data-testid="mock-display-products"
           data-sort-by={sortBy}
           data-sort-ready={String(isSortReady)}
+          data-categories={Array.from(selectedCategories ?? []).join(",")}
         />
       );
     }
@@ -374,5 +377,27 @@ describe("MarketplacePage Component", () => {
     expect(() => renderComponent({ routerQuery })).not.toThrow();
     expect(nip19.decode).not.toHaveBeenCalled();
     expect(findPubkeyByProfileSlug).not.toHaveBeenCalled();
+  });
+});
+
+describe("MarketplacePage category query sync", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("pre-selects a valid category from router.query.category", () => {
+    renderComponent({ routerQuery: { category: "Clothing" } });
+    expect(screen.getByTestId("mock-display-products")).toHaveAttribute(
+      "data-categories",
+      "Clothing"
+    );
+  });
+
+  it("ignores unknown category query values", () => {
+    renderComponent({ routerQuery: { category: "not-a-real-category" } });
+    expect(screen.getByTestId("mock-display-products")).toHaveAttribute(
+      "data-categories",
+      ""
+    );
   });
 });

@@ -17,7 +17,7 @@ import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { getAvailableStock } from "@/utils/payments/listing-pricing";
 import ProductInvoiceCard from "../product-invoice-card";
 import { useRouter } from "next/router";
-import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
+import { CATEGORIES, SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import {
   Button,
   Chip,
@@ -894,19 +894,60 @@ export default function CheckoutCard({
                         </div>
                       )}
 
-                      <div className="mt-3">
-                        <Chip
-                          key={productData.location}
-                          startContent={locationAvatar(productData.location)}
-                          className="min-h-fit max-w-full"
-                          classNames={{
-                            base: "h-auto py-1",
-                            content: "whitespace-normal break-words text-wrap",
-                          }}
-                        >
-                          {productData.location}
-                        </Chip>
-                      </div>
+                      {(() => {
+                        const validCategories = Array.from(
+                          new Set(
+                            (productData.categories ?? []).filter((category) =>
+                              CATEGORIES.includes(category)
+                            )
+                          )
+                        );
+                        return (
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <Chip
+                              key={productData.location}
+                              startContent={locationAvatar(
+                                productData.location
+                              )}
+                              className="min-h-fit max-w-full"
+                              classNames={{
+                                base: "h-auto py-1",
+                                content:
+                                  "whitespace-normal break-words text-wrap",
+                              }}
+                            >
+                              {productData.location}
+                            </Chip>
+                            {validCategories.map((category) => (
+                              <button
+                                key={category}
+                                type="button"
+                                onClick={() =>
+                                  router.push(
+                                    `/marketplace?category=${encodeURIComponent(
+                                      category
+                                    )}`
+                                  )
+                                }
+                                aria-label={`Filter marketplace by category ${category}`}
+                                className="focus-visible:outline-shopstr-purple dark:focus-visible:outline-shopstr-yellow cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2"
+                              >
+                                <Chip
+                                  variant="flat"
+                                  className="min-h-fit max-w-full transition hover:opacity-80"
+                                  classNames={{
+                                    base: "h-auto py-1",
+                                    content:
+                                      "whitespace-normal break-words text-wrap",
+                                  }}
+                                >
+                                  {category}
+                                </Chip>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
                       {p2pkIndicator()}
                       {renderSizeGrid()}
                       <div className="mt-3 flex w-full flex-col gap-2">
