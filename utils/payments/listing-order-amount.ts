@@ -68,13 +68,18 @@ async function convertListingTotalToSats(total: number, currency: string) {
   return toCashuMintAmountSats(sats);
 }
 
-async function qualifiesForFreeShipping(
-  product: ProductData,
-  pricing: ListingPricingResult,
-  discountPercentage: number
+/**
+ * Whether an order for one listing reaches the seller's free-shipping
+ * threshold. As in the cart, a bulk tier's price is the unit price and the
+ * quantity counts bundles.
+ */
+export async function qualifiesForFreeShipping(
+  product: Pick<ProductData, "id" | "pubkey">,
+  { currency, unitPrice }: Pick<ListingPricingResult, "currency" | "unitPrice">,
+  discountPercentage: number,
+  quantity = 1
 ): Promise<boolean> {
   const { id, pubkey } = product;
-  const { currency, unitPrice } = pricing;
   const shop = await fetchShopFreeShippingContent(pubkey);
   if (!shop?.freeShippingThreshold || shop.freeShippingThreshold <= 0) {
     return false;
@@ -96,7 +101,7 @@ async function qualifiesForFreeShipping(
       priceSats: await convertCartAmountToSats(unitPrice, currency),
       shippingSats: 0,
       discountPercent: discountPercentage,
-      quantity: 1,
+      quantity,
     });
     if (converted.status === "priced")
       productTotalsInSats[id] = converted.price;
@@ -105,7 +110,7 @@ async function qualifiesForFreeShipping(
   return (
     computeSellerFreeShippingStatus({
       products,
-      quantities: { [id]: 1 },
+      quantities: { [id]: quantity },
       appliedDiscounts: { [pubkey]: discountPercentage },
       getShopProfileContent,
       productTotalsInSats,
