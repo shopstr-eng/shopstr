@@ -171,13 +171,15 @@ async function fetchHodlEvents(params: {
             [filter],
             undefined,
             undefined,
-            timeoutMs
+            timeoutMs,
+            { waitForAllRelays: true }
           )
         : await nostr.fetchWithStatus(
             [filter],
             undefined,
             undefined,
-            timeoutMs
+            timeoutMs,
+            { waitForAllRelays: true }
           );
     const ok = requireComplete ? result.complete : hasRelayQuorum(result);
     if (!ok) throw new Error("Incomplete relay lookup");

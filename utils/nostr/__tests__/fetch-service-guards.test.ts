@@ -149,14 +149,18 @@ describe("fetchCashuWallet wallet state", () => {
     dbEvents = [],
     relayConfigEvents = [],
     relayProofEvents = [],
+    lateConfigEvents,
     spentSecrets = [],
   }: {
     dbEvents?: unknown[];
     relayConfigEvents?: unknown[];
     relayProofEvents?: unknown[];
+    lateConfigEvents?: unknown[] | Error;
     spentSecrets?: string[];
   }) => {
     const deleteEvent = jest.fn().mockResolvedValue(undefined);
+    const publishWalletEvent = jest.fn().mockResolvedValue(undefined);
+    const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@cashu/cashu-ts", () => ({
       Mint: jest.fn(),
       Wallet: jest.fn(() => ({
@@ -176,20 +180,26 @@ describe("fetchCashuWallet wallet state", () => {
       getLocalStorageData: jest.fn(() => ({ tokens: [] })),
       deleteEvent,
       verifyNip05Identifier: jest.fn(),
-      publishWalletEvent: jest.fn().mockResolvedValue(undefined),
+      publishWalletEvent,
     }));
-    jest.doMock("@/utils/db/db-client", () => ({
-      cacheEventsToDatabase: jest.fn().mockResolvedValue(undefined),
-    }));
+    jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
     const { fetchCashuWallet } = await import("../fetch-service");
 
     global.fetch = jest
       .fn()
       .mockResolvedValue(dbResponse(dbEvents)) as typeof global.fetch;
     const nostr = {
-      fetch: jest.fn(async (filters: { kinds: number[] }[]) =>
-        filters[0]!.kinds.includes(7375) ? relayProofEvents : relayConfigEvents
-      ),
+      fetch: jest.fn(async () => relayProofEvents),
+      fetchWithStatus: jest.fn(async (...args: any[]) => {
+        if (!args[4]?.waitForAllRelays) {
+          return { events: relayConfigEvents, complete: !lateConfigEvents };
+        }
+        if (lateConfigEvents instanceof Error) throw lateConfigEvents;
+        return {
+          events: [...relayConfigEvents, ...(lateConfigEvents ?? [])],
+          complete: false,
+        };
+      }),
     } as any;
     const signer = {
       getPubKey: jest.fn().mockResolvedValue(USER_PUBKEY),
@@ -205,8 +215,82 @@ describe("fetchCashuWallet wallet state", () => {
     const proofFetchRelays = nostr.fetch.mock.calls.find(
       ([filters]: [{ kinds: number[] }[]]) => filters[0]!.kinds.includes(7375)
     )?.[2];
-    return { result, deleteEvent, proofFetchRelays };
+    return {
+      result,
+      deleteEvent,
+      publishWalletEvent,
+      cacheEventsToDatabase,
+      configReads: nostr.fetchWithStatus.mock.calls.length,
+      proofFetchRelays,
+    };
   };
+
+  const configEvent = makeEvent({
+    id: "config",
+    kind: 17375,
+    content: JSON.stringify([
+      ["privkey", "11".repeat(32)],
+      ["mint", MINT],
+    ]),
+  });
+
+  it("keeps and caches the wallet identity that only a slow relay has", async () => {
+    const { result, publishWalletEvent, cacheEventsToDatabase } =
+      await runWallet({ lateConfigEvents: [configEvent] });
+
+    expect(cacheEventsToDatabase).toHaveBeenCalledWith([configEvent]);
+
+    expect(publishWalletEvent).not.toHaveBeenCalled();
+    expect(result.cashuPrivkey).toBe("11".repeat(32));
+    expect(result.cashuMints).toEqual([MINT]);
+  });
+
+  it("uses the newer identity that a slow relay has over an old one", async () => {
+    const newer = makeEvent({
+      id: "newer-config",
+      kind: 17375,
+      created_at: configEvent.created_at + 1,
+      content: JSON.stringify([["privkey", "22".repeat(32)]]),
+    });
+    for (const old of [
+      { relayConfigEvents: [configEvent] },
+      { dbEvents: [configEvent] },
+    ]) {
+      const { result, publishWalletEvent } = await runWallet({
+        ...old,
+        lateConfigEvents: [newer],
+      });
+
+      expect(publishWalletEvent).not.toHaveBeenCalled();
+      expect(result.cashuPrivkey).toBe("22".repeat(32));
+      expect(result.cashuMints).toEqual([MINT]);
+    }
+  });
+
+  it("reads the identity once when every relay answers", async () => {
+    const { result, configReads } = await runWallet({
+      relayConfigEvents: [configEvent],
+    });
+
+    expect(configReads).toBe(1);
+    expect(result.cashuPrivkey).toBe("11".repeat(32));
+  });
+
+  it("creates a wallet identity when no relay has one", async () => {
+    const { result, publishWalletEvent } = await runWallet({});
+
+    expect(publishWalletEvent).toHaveBeenCalledTimes(1);
+    expect(result.cashuPrivkey).toBeDefined();
+  });
+
+  it("doesn't create a wallet identity when the second read fails", async () => {
+    const { result, publishWalletEvent } = await runWallet({
+      lateConfigEvents: new Error("offline"),
+    });
+
+    expect(publishWalletEvent).not.toHaveBeenCalled();
+    expect(result.cashuPrivkey).toBeUndefined();
+  });
 
   it("reads relays and mints from the newest cached wallet-state event", async () => {
     const { result, proofFetchRelays } = await runWallet({

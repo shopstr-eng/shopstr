@@ -12,6 +12,10 @@ import {
   NostrContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { createNostrProfileEvent } from "@/utils/nostr/nostr-helper-functions";
+import {
+  applyFieldEdits,
+  fetchNewerContent,
+} from "@/utils/nostr/save-settings";
 import { FileUploaderButton } from "@/components/utility-components/file-uploader";
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 
@@ -66,12 +70,10 @@ const BuyerProfileForm = ({ isOnboarding }: BuyerProfileFormProps) => {
     }
     setIsUploadingProfile(true);
     try {
-      const profileMap = profileContext.profileData;
-      const existingProfile = profileMap.has(userPubkey)
-        ? profileMap.get(userPubkey)?.content
-        : {};
+      const loadedProfile = profileContext.profileData.get(userPubkey);
+      const existingProfile = loadedProfile?.content ?? {};
 
-      const updatedData = {
+      let updatedData: Record<string, any> = {
         ...existingProfile,
         picture: data.picture || "",
         display_name: data.display_name || "",
@@ -81,6 +83,20 @@ const BuyerProfileForm = ({ isOnboarding }: BuyerProfileFormProps) => {
       if (!nostr || !signer) {
         console.error("Cannot save profile: nostr or signer is unavailable");
         return;
+      }
+
+      const newerProfile = await fetchNewerContent(
+        nostr,
+        userPubkey,
+        0,
+        loadedProfile?.created_at
+      );
+      if (newerProfile) {
+        updatedData = applyFieldEdits(
+          updatedData,
+          existingProfile,
+          newerProfile
+        );
       }
 
       const signedProfileEvent = await createNostrProfileEvent(

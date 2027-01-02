@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext } from "react";
+import { useState, useEffect, useContext, useRef } from "react";
 import { useForm, Controller } from "react-hook-form";
 import Link from "next/link";
 import {
@@ -20,18 +20,21 @@ import { SavedAddress } from "@/utils/types/types";
 import { Relay } from "nostr-tools";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import {
-  createBlossomServerEvent,
-  createNostrRelayEvent,
   getStoredBlossomServers,
   getStoredMints,
   getStoredReadRelays,
   getStoredRelays,
   getStoredWriteRelays,
-  publishWalletEvent,
   saveAddress,
   deleteAddress,
   getSavedAddresses,
 } from "@/utils/nostr/nostr-helper-functions";
+import {
+  saveBlossomServers,
+  saveRelayLists,
+  saveWalletMints,
+  type RelayLists,
+} from "@/utils/nostr/save-settings";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { useTheme } from "next-themes";
 import { SettingsBreadCrumbs } from "@/components/settings/settings-bread-crumbs";
@@ -74,6 +77,18 @@ const PreferencesPage = () => {
   const [showMintModal, setShowMintModal] = useState(false);
 
   const [isLoaded, setIsLoaded] = useState(false);
+  const [saving, setSaving] = useState({
+    mints: false,
+    relays: false,
+    blossom: false,
+  });
+  // The lists before the user's edits, to tell those from changes made elsewhere.
+  const loadedRelays = useRef({
+    relayList: Array<string>(0),
+    readRelayList: Array<string>(0),
+    writeRelayList: Array<string>(0),
+  });
+  const loadedBlossomServers = useRef(Array<string>(0));
   const { signer } = useContext(SignerContext);
   const { cashuPubkey, cashuPrivkey } = useContext(CashuWalletContext);
 
@@ -90,14 +105,24 @@ const PreferencesPage = () => {
   useEffect(() => {
     if (typeof window !== "undefined") {
       setMints(getStoredMints());
-      setRelays(getStoredRelays());
-      setReadRelays(getStoredReadRelays());
-      setWriteRelays(getStoredWriteRelays());
-      setBlossomServers(getStoredBlossomServers());
+      loadedRelays.current = {
+        relayList: getStoredRelays(),
+        readRelayList: getStoredReadRelays(),
+        writeRelayList: getStoredWriteRelays(),
+      };
+      loadedBlossomServers.current = getStoredBlossomServers();
+      showRelays(loadedRelays.current);
+      setBlossomServers(loadedBlossomServers.current);
       loadSavedAddresses();
     }
     setIsLoaded(true);
   }, [signer]);
+
+  const showRelays = (lists: RelayLists) => {
+    setRelays(lists.relayList);
+    setReadRelays(lists.readRelayList);
+    setWriteRelays(lists.writeRelayList);
+  };
 
   const loadSavedAddresses = () => {
     const addresses = getSavedAddresses();
@@ -168,13 +193,20 @@ const PreferencesPage = () => {
   };
 
   const publishUpdatedWalletMints = async (updatedMints: string[]) => {
-    if (cashuPrivkey) {
-      await publishWalletEvent(
-        nostr!,
-        signer!,
-        { cashuPubkey, cashuPrivkey },
-        { mints: updatedMints }
+    if (!cashuPrivkey) return;
+    setSaving((current) => ({ ...current, mints: true }));
+    try {
+      setMints(
+        await saveWalletMints(
+          nostr!,
+          signer!,
+          { cashuPubkey, cashuPrivkey },
+          updatedMints,
+          mints
+        )
       );
+    } finally {
+      setSaving((current) => ({ ...current, mints: false }));
     }
   };
 
@@ -310,9 +342,28 @@ const PreferencesPage = () => {
     setRelaysAreChanged(true);
   };
 
-  const publishRelays = () => {
-    createNostrRelayEvent(nostr!, signer!);
-    setRelaysAreChanged(false);
+  const publishRelays = async () => {
+    setSaving((current) => ({ ...current, relays: true }));
+    try {
+      loadedRelays.current = await saveRelayLists(
+        nostr!,
+        signer!,
+        {
+          relayList: relays,
+          readRelayList: readRelays,
+          writeRelayList: writeRelays,
+        },
+        loadedRelays.current
+      );
+      showRelays(loadedRelays.current);
+      setRelaysAreChanged(false);
+    } catch (error) {
+      console.error("Failed to save relays:", error);
+      setFailureText("Failed to save your relays! Please try again.");
+      setShowFailureModal(true);
+    } finally {
+      setSaving((current) => ({ ...current, relays: false }));
+    }
   };
 
   const handleToggleBlossomServerModal = () => {
@@ -358,9 +409,24 @@ const PreferencesPage = () => {
     setBlossomServersAreChanged(true);
   };
 
-  const publishBlossomServers = () => {
-    createBlossomServerEvent(nostr!, signer!);
-    setBlossomServersAreChanged(false);
+  const publishBlossomServers = async () => {
+    setSaving((current) => ({ ...current, blossom: true }));
+    try {
+      loadedBlossomServers.current = await saveBlossomServers(
+        nostr!,
+        signer!,
+        blossomServers,
+        loadedBlossomServers.current
+      );
+      setBlossomServers(loadedBlossomServers.current);
+      setBlossomServersAreChanged(false);
+    } catch (error) {
+      console.error("Failed to save Blossom servers:", error);
+      setFailureText("Failed to save your Blossom servers! Please try again.");
+      setShowFailureModal(true);
+    } finally {
+      setSaving((current) => ({ ...current, blossom: false }));
+    }
   };
 
   return (
@@ -404,6 +470,7 @@ const PreferencesPage = () => {
                         size="sm"
                         variant="flat"
                         aria-label={`Set ${mint} as active mint`}
+                        isDisabled={saving.mints}
                         onClick={() => setActiveMint(mint)}
                       >
                         Set Active
@@ -416,6 +483,7 @@ const PreferencesPage = () => {
                         variant="light"
                         color="danger"
                         aria-label={`Delete mint ${mint}`}
+                        isDisabled={saving.mints}
                         onClick={() => deleteMint(mint)}
                       >
                         <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
@@ -528,7 +596,11 @@ const PreferencesPage = () => {
                       Cancel
                     </Button>
 
-                    <Button className={SHOPSTRBUTTONCLASSNAMES} type="submit">
+                    <Button
+                      className={SHOPSTRBUTTONCLASSNAMES}
+                      type="submit"
+                      isLoading={saving.mints}
+                    >
                       Change Mint
                     </Button>
                   </ModalFooter>
@@ -564,6 +636,7 @@ const PreferencesPage = () => {
                     variant="light"
                     color="danger"
                     aria-label={`Delete relay ${relay}`}
+                    isDisabled={saving.relays}
                     onClick={() => deleteRelay(relay, "all")}
                   >
                     <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
@@ -575,6 +648,7 @@ const PreferencesPage = () => {
           <div className="bg-light-bg dark:bg-dark-bg flex h-fit flex-row justify-between px-3 py-[15px]">
             <Button
               className={SHOPSTRBUTTONCLASSNAMES}
+              isDisabled={saving.relays}
               onClick={() => handleToggleRelayModal("all")}
             >
               Add Relay
@@ -582,6 +656,7 @@ const PreferencesPage = () => {
             {relaysAreChanged && (
               <Button
                 className={SHOPSTRBUTTONCLASSNAMES}
+                isLoading={saving.relays}
                 onClick={() => publishRelays()}
               >
                 Save
@@ -700,6 +775,7 @@ const PreferencesPage = () => {
                     variant="light"
                     color="danger"
                     aria-label={`Delete read relay ${relay}`}
+                    isDisabled={saving.relays}
                     onClick={() => deleteRelay(relay, "read")}
                   >
                     <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
@@ -711,6 +787,7 @@ const PreferencesPage = () => {
           <div className="bg-light-bg dark:bg-dark-bg flex h-fit flex-row justify-between px-3 py-[15px]">
             <Button
               className={SHOPSTRBUTTONCLASSNAMES}
+              isDisabled={saving.relays}
               onClick={() => handleToggleRelayModal("read")}
             >
               Add Relay
@@ -719,6 +796,7 @@ const PreferencesPage = () => {
               <div className="bg-light-bg dark:bg-dark-bg flex h-fit flex-row justify-between px-3 py-[15px]">
                 <Button
                   className={SHOPSTRBUTTONCLASSNAMES}
+                  isLoading={saving.relays}
                   onClick={() => publishRelays()}
                 >
                   Save
@@ -754,6 +832,7 @@ const PreferencesPage = () => {
                     variant="light"
                     color="danger"
                     aria-label={`Delete write relay ${relay}`}
+                    isDisabled={saving.relays}
                     onClick={() => deleteRelay(relay, "write")}
                   >
                     <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
@@ -765,6 +844,7 @@ const PreferencesPage = () => {
           <div className="bg-light-bg dark:bg-dark-bg flex h-fit flex-row justify-between px-3 py-[15px]">
             <Button
               className={SHOPSTRBUTTONCLASSNAMES}
+              isDisabled={saving.relays}
               onClick={() => handleToggleRelayModal("write")}
             >
               Add Relay
@@ -773,6 +853,7 @@ const PreferencesPage = () => {
               <div className="bg-light-bg dark:bg-dark-bg flex h-fit flex-row justify-between px-3 py-[15px]">
                 <Button
                   className={SHOPSTRBUTTONCLASSNAMES}
+                  isLoading={saving.relays}
                   onClick={() => publishRelays()}
                 >
                   Save
@@ -816,6 +897,7 @@ const PreferencesPage = () => {
                       size="sm"
                       variant="flat"
                       aria-label={`Set ${server} as primary server`}
+                      isDisabled={saving.blossom}
                       onClick={() => setPrimaryBlossomServer(server)}
                     >
                       Set Primary
@@ -828,6 +910,7 @@ const PreferencesPage = () => {
                       variant="light"
                       color="danger"
                       aria-label={`Delete server ${server}`}
+                      isDisabled={saving.blossom}
                       onClick={() => deleteBlossomServer(server)}
                     >
                       <MinusCircleIcon className="h-5 w-5 text-red-500 hover:text-yellow-700" />
@@ -840,6 +923,7 @@ const PreferencesPage = () => {
           <div className="bg-light-bg dark:bg-dark-bg flex h-fit flex-row justify-between px-3 py-[15px]">
             <Button
               className={SHOPSTRBUTTONCLASSNAMES}
+              isDisabled={saving.blossom}
               onClick={() => handleToggleBlossomServerModal()}
             >
               Add Server
@@ -848,6 +932,7 @@ const PreferencesPage = () => {
               <div className="bg-light-bg dark:bg-dark-bg flex h-fit flex-row justify-between px-3 py-[15px]">
                 <Button
                   className={SHOPSTRBUTTONCLASSNAMES}
+                  isLoading={saving.blossom}
                   onClick={() => publishBlossomServers()}
                 >
                   Save

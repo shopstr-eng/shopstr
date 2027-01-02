@@ -10,6 +10,7 @@ import {
   SignerContext,
 } from "@/components/utility-components/nostr-context-provider";
 import { createNostrProfileEvent } from "@/utils/nostr/nostr-helper-functions";
+import { fetchNewerContent } from "@/utils/nostr/save-settings";
 
 const mockRouterPush = jest.fn();
 jest.mock("next/router", () => ({
@@ -56,6 +57,12 @@ jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
 }));
 const mockCreateNostrProfileEvent = createNostrProfileEvent as jest.Mock;
 
+jest.mock("@/utils/nostr/save-settings", () => ({
+  ...jest.requireActual("@/utils/nostr/save-settings"),
+  fetchNewerContent: jest.fn(),
+}));
+const mockFetchNewerContent = fetchNewerContent as jest.Mock;
+
 jest.mock("@/components/utility-components/file-uploader", () => ({
   FileUploaderButton: jest.fn(
     ({ children, imgCallbackOnUpload, isIconOnly }: any) => (
@@ -82,7 +89,10 @@ const mockSavedProfileEvent = {
   sig: "sig",
 };
 
-const renderWithProviders = (component: React.ReactElement) => {
+const renderWithProviders = (
+  component: React.ReactElement,
+  profileData = new Map()
+) => {
   const mockUpdateProfileData = jest.fn();
   render(
     <NostrContext.Provider value={{ nostr: {} as any }}>
@@ -91,7 +101,7 @@ const renderWithProviders = (component: React.ReactElement) => {
       >
         <ProfileMapContext.Provider
           value={{
-            profileData: new Map(),
+            profileData,
             updateProfileData: mockUpdateProfileData,
             isLoading: false,
           }}
@@ -130,6 +140,48 @@ describe("BuyerProfileForm fast saves", () => {
       expect(
         screen.getByRole("button", { name: /Saved!/i })
       ).toBeInTheDocument();
+    });
+  });
+
+  test("applies the edit to a newer version that page load missed", async () => {
+    mockCreateNostrProfileEvent.mockResolvedValue(mockSavedProfileEvent);
+    mockFetchNewerContent.mockResolvedValueOnce({
+      display_name: "Old",
+      name: "renamed-elsewhere",
+      bot: true,
+    });
+    const user = userEvent.setup();
+    renderWithProviders(
+      <BuyerProfileForm />,
+      new Map([
+        [
+          mockUserPubkey,
+          {
+            pubkey: mockUserPubkey,
+            created_at: 100,
+            content: { display_name: "Old", name: "old-name" },
+          },
+        ],
+      ])
+    );
+
+    const input = await screen.findByDisplayValue("Old");
+    await user.clear(input);
+    await user.type(input, "Edited");
+    await user.click(screen.getByRole("button", { name: /Save Profile/i }));
+
+    await waitFor(() =>
+      expect(mockCreateNostrProfileEvent).toHaveBeenCalledTimes(1)
+    );
+    expect(mockFetchNewerContent.mock.calls[0].slice(1)).toEqual([
+      mockUserPubkey,
+      0,
+      100,
+    ]);
+    expect(JSON.parse(mockCreateNostrProfileEvent.mock.calls[0][2])).toEqual({
+      display_name: "Edited",
+      name: "renamed-elsewhere",
+      bot: true,
     });
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState, useContext, useMemo } from "react";
+import { useEffect, useState, useContext, useMemo, useRef } from "react";
 import { useRouter } from "next/router";
 import { useForm, Controller } from "react-hook-form";
 import {
@@ -25,6 +25,10 @@ import {
   parseLocalProfileFallback,
   isProfileContentPopulated,
 } from "@/utils/nostr/nostr-helper-functions";
+import {
+  applyFieldEdits,
+  fetchNewerContent,
+} from "@/utils/nostr/save-settings";
 import { FileUploaderButton } from "@/components/utility-components/file-uploader";
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import { storage } from "@/utils/storage";
@@ -33,6 +37,19 @@ import { useCopyToClipboard } from "@/utils/hooks/useCopyToClipboard";
 interface UserProfileFormProps {
   isOnboarding?: boolean;
 }
+
+const EMPTY_PROFILE = {
+  banner: "",
+  picture: "",
+  display_name: "",
+  name: "",
+  nip05: "",
+  about: "",
+  website: "",
+  lud16: "",
+  payment_preference: "ecash",
+  shopstr_donation: 2.1,
+};
 
 const UserProfileForm = ({ isOnboarding }: UserProfileFormProps) => {
   const router = useRouter();
@@ -55,20 +72,16 @@ const UserProfileForm = ({ isOnboarding }: UserProfileFormProps) => {
   } = useContext(SignerContext);
 
   const profileContext = useContext(ProfileMapContext);
-  const { handleSubmit, control, reset, watch, setValue } = useForm({
-    defaultValues: {
-      banner: "",
-      picture: "",
-      display_name: "",
-      name: "",
-      nip05: "",
-      about: "",
-      website: "",
-      lud16: "",
-      payment_preference: "ecash",
-      shopstr_donation: 2.1,
-    },
-  });
+  // created_at of the version that the form was filled with
+  const loadedAt = useRef(0);
+  const {
+    handleSubmit,
+    control,
+    reset,
+    watch,
+    setValue,
+    formState: { defaultValues },
+  } = useForm({ defaultValues: EMPTY_PROFILE });
 
   const watchPicture = watch("picture");
   const defaultImage = useMemo(() => {
@@ -96,6 +109,9 @@ const UserProfileForm = ({ isOnboarding }: UserProfileFormProps) => {
         !!localFallback &&
         localFallback.updatedAt > profileCreatedAt &&
         isProfileContentPopulated(localFallback.content);
+      loadedAt.current = shouldUseLocalFallback
+        ? localFallback!.updatedAt
+        : profileCreatedAt;
 
       if (shouldUseLocalFallback) {
         reset(localFallback.content);
@@ -118,6 +134,7 @@ const UserProfileForm = ({ isOnboarding }: UserProfileFormProps) => {
     } else {
       try {
         if (localFallback?.content) {
+          loadedAt.current = localFallback.updatedAt ?? 0;
           reset(localFallback.content);
         }
       } catch (error) {
@@ -151,10 +168,18 @@ const UserProfileForm = ({ isOnboarding }: UserProfileFormProps) => {
 
     setIsUploadingProfile(true);
     try {
-      const profileMap = profileContext.profileData;
-      const existingProfile = profileMap.has(userPubkey)
-        ? profileMap.get(userPubkey)?.content
-        : {};
+      const newerProfile =
+        nostr &&
+        (await fetchNewerContent(nostr, userPubkey, 0, loadedAt.current));
+      if (newerProfile) {
+        data = applyFieldEdits(
+          data,
+          { ...EMPTY_PROFILE, ...defaultValues },
+          newerProfile
+        );
+      }
+      const existingProfile =
+        newerProfile ?? profileContext.profileData.get(userPubkey)?.content;
 
       const updatedData = {
         ...existingProfile,

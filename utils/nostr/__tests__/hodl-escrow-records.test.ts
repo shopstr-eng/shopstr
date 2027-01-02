@@ -631,7 +631,8 @@ describe("fetchHodlConfirmEvents", () => {
       [{ kinds: [HODL_CONFIRM_EVENT_KIND], "#d": [PAYMENT_HASH] }],
       undefined,
       undefined,
-      1500
+      1500,
+      { waitForAllRelays: true }
     );
   });
 
@@ -759,7 +760,8 @@ describe("fetchHodlConfirmEvents", () => {
       ],
       undefined,
       undefined,
-      2000
+      2000,
+      { waitForAllRelays: true }
     );
   });
 
@@ -1277,7 +1279,8 @@ describe("fetchHodlReleaseEvents", () => {
       [{ kinds: [HODL_RELEASE_EVENT_KIND], "#d": [PAYMENT_HASH] }],
       undefined,
       undefined,
-      2000
+      2000,
+      { waitForAllRelays: true }
     );
   });
 
@@ -1302,7 +1305,8 @@ describe("fetchHodlReleaseEvents", () => {
       ],
       undefined,
       undefined,
-      2000
+      2000,
+      { waitForAllRelays: true }
     );
   });
 
@@ -1606,7 +1610,8 @@ describe("fetchHodlDisputeEvents", () => {
       ],
       undefined,
       undefined,
-      3000
+      3000,
+      { waitForAllRelays: true }
     );
     // The old plaintext kind is never asked for again.
     const [[filters]] = nostr.fetchWithStatus.mock.calls;
@@ -1885,7 +1890,8 @@ describe("fetchHodlDisputeEvents", () => {
       ],
       undefined,
       undefined,
-      expect.any(Number)
+      expect.any(Number),
+      { waitForAllRelays: true }
     );
   });
 
@@ -1950,7 +1956,8 @@ describe("fetchHodlDisputeEvents", () => {
       ],
       undefined,
       undefined,
-      expect.any(Number)
+      expect.any(Number),
+      { waitForAllRelays: true }
     );
   });
 
@@ -2025,7 +2032,8 @@ describe("fetchHodlDisputeEvents", () => {
       ],
       undefined,
       undefined,
-      expect.any(Number)
+      expect.any(Number),
+      { waitForAllRelays: true }
     );
   });
 });

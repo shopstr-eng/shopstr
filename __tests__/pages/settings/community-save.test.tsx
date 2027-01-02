@@ -349,7 +349,8 @@ describe("CommunityManagementPage save", () => {
       [{ kinds: [34550], authors: [OWNER_PUBKEY], "#d": ["coffee-lovers"] }],
       {},
       undefined,
-      10_000
+      10_000,
+      { waitForAllRelays: true }
     );
     expect(publishedTags()).toEqual([...FORM_TAGS, OWNER_TAG, addedElsewhere]);
   });

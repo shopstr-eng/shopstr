@@ -27,6 +27,11 @@ jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
 }));
 const mockCreateNostrShopEvent = createNostrShopEvent as jest.Mock;
 
+jest.mock("@/utils/nostr/save-settings", () => ({
+  ...jest.requireActual("@/utils/nostr/save-settings"),
+  fetchNewerContent: jest.fn(),
+}));
+
 jest.mock("@/components/utility-components/file-uploader", () => ({
   FileUploaderButton: jest.fn(
     ({ children, imgCallbackOnUpload, isIconOnly }) => (

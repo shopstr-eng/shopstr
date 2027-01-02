@@ -9,6 +9,7 @@ import {
 import "@testing-library/jest-dom";
 import { Relay } from "nostr-tools";
 import PreferencesPage from "@/pages/settings/preferences";
+import { saveRelayLists, saveWalletMints } from "@/utils/nostr/save-settings";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
 
@@ -36,7 +37,12 @@ jest.mock("@heroui/react", () => {
     Button: ({ children, onClick, type, ...props }: any) =>
       React.createElement(
         "button",
-        { onClick, type: type ?? "button", "aria-label": props["aria-label"] },
+        {
+          onClick,
+          type: type ?? "button",
+          disabled: props.isDisabled || props.isLoading,
+          "aria-label": props["aria-label"],
+        },
         children
       ),
     Textarea: ({
@@ -78,17 +84,20 @@ jest.mock("next-themes", () => ({
 }));
 
 jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
-  createBlossomServerEvent: jest.fn(),
-  createNostrRelayEvent: jest.fn(),
   getStoredBlossomServers: jest.fn().mockReturnValue([]),
   getStoredMints: jest.fn().mockReturnValue([]),
   getStoredRelays: jest.fn().mockReturnValue(["wss://shared.example"]),
   getStoredReadRelays: jest.fn().mockReturnValue(["wss://read.example"]),
   getStoredWriteRelays: jest.fn().mockReturnValue(["wss://write.example"]),
-  publishWalletEvent: jest.fn(),
   saveAddress: jest.fn(),
   deleteAddress: jest.fn(),
   getSavedAddresses: jest.fn().mockReturnValue([]),
+}));
+
+jest.mock("@/utils/nostr/save-settings", () => ({
+  saveBlossomServers: jest.fn(),
+  saveRelayLists: jest.fn(),
+  saveWalletMints: jest.fn(),
 }));
 
 jest.mock("@/components/utility-components/nostr-context-provider", () => {
@@ -101,7 +110,9 @@ jest.mock("@/components/utility-components/nostr-context-provider", () => {
 
 jest.mock("@/utils/context/context", () => {
   const React = require("react");
-  return { CashuWalletContext: React.createContext({}) };
+  return {
+    CashuWalletContext: React.createContext({ cashuPrivkey: "wallet-key" }),
+  };
 });
 
 jest.mock("@/components/utility-components/protected-route", () => ({
@@ -163,6 +174,83 @@ describe("PreferencesPage relay management", () => {
   beforeEach(() => {
     mockConnect.mockReset();
     mockConnect.mockResolvedValue({ close: jest.fn() });
+    (saveRelayLists as jest.Mock).mockReset();
+    (saveWalletMints as jest.Mock)
+      .mockReset()
+      .mockImplementation(async (...args) => args[3]);
+  });
+
+  const loaded = {
+    relayList: ["wss://shared.example"],
+    readRelayList: ["wss://read.example"],
+    writeRelayList: ["wss://write.example"],
+  };
+  const addRelayAndSave = async () => {
+    render(<PreferencesPage />);
+    openRelayModal("read");
+    submitRelay("wss://added.example");
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "Save" }))[0]!
+    );
+  };
+
+  it("shows the saved lists, with the relays that were added elsewhere", async () => {
+    (saveRelayLists as jest.Mock).mockResolvedValue({
+      ...loaded,
+      relayList: ["wss://elsewhere.example"],
+    });
+    await addRelayAndSave();
+
+    expect(await screen.findByText("wss://elsewhere.example")).toBeVisible();
+    expect(screen.queryByText("wss://shared.example")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect((saveRelayLists as jest.Mock).mock.calls[0].slice(2)).toEqual([
+      {
+        ...loaded,
+        readRelayList: ["wss://read.example", "wss://added.example"],
+      },
+      loaded,
+    ]);
+  });
+
+  it("keeps the mints locked when a relay save finishes first", async () => {
+    const helpers = jest.requireMock("@/utils/nostr/nostr-helper-functions");
+    helpers.getStoredMints.mockReturnValueOnce(["mint-a", "mint-b"]);
+    let finishRelays!: (lists: typeof loaded) => void;
+    (saveRelayLists as jest.Mock).mockReturnValue(
+      new Promise((resolve) => (finishRelays = resolve))
+    );
+    (saveWalletMints as jest.Mock).mockReturnValue(new Promise(() => {}));
+    await addRelayAndSave();
+    expect(
+      screen.getByRole("button", {
+        name: "Delete read relay wss://read.example",
+      })
+    ).toBeDisabled();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Set mint-b as active mint" })
+    );
+    finishRelays(loaded);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
+    );
+    expect(
+      screen.getByRole("button", { name: "Set mint-a as active mint" })
+    ).toBeDisabled();
+  });
+
+  it("keeps the edits and the Save button when saving fails", async () => {
+    jest.spyOn(console, "error").mockImplementationOnce(() => {});
+    (saveRelayLists as jest.Mock).mockRejectedValue(new Error("rejected"));
+    await addRelayAndSave();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Failed to save your relays!"
+    );
+    expect(screen.getByText("wss://added.example")).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "Save" })).not.toHaveLength(0);
   });
 
   it.each([

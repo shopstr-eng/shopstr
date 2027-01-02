@@ -22,8 +22,8 @@ import { generateKeys } from "@/utils/nostr/key-utilities";
 import {
   getLocalStorageData,
   publishProofEvent,
-  publishWalletEvent,
 } from "@/utils/nostr/nostr-helper-functions";
+import { saveWalletMints } from "@/utils/nostr/save-settings";
 import {
   constructGiftWrappedEvent,
   constructMessageSeal,
@@ -493,6 +493,18 @@ export default function ClaimButton({
     }
   };
 
+  // Call this last, because it can wait for slow relays.
+  const publishNewMint = async (knownMints: string[]) => {
+    if (!cashuPrivkey || knownMints.includes(tokenMint)) return;
+    await saveWalletMints(
+      nostr!,
+      signer!,
+      { cashuPubkey, cashuPrivkey },
+      [...knownMints, tokenMint],
+      knownMints
+    );
+  };
+
   const receive = async (isInvalid: boolean, isRefund = false) => {
     setOpenClaimTypeModal(false);
     setIsDuplicateToken(false);
@@ -528,16 +540,7 @@ export default function ClaimButton({
         );
         storage.setJson(STORAGE_KEYS.TOKENS, [...tokens, ...freshProofs]);
         if (!mints.includes(tokenMint)) {
-          const updatedMints = [...mints, tokenMint];
-          storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
-          if (cashuPrivkey) {
-            await publishWalletEvent(
-              nostr!,
-              signer!,
-              { cashuPubkey, cashuPrivkey },
-              { mints: updatedMints }
-            );
-          }
+          storage.setJson(STORAGE_KEYS.MINTS, [...mints, tokenMint]);
         }
         if (isRefund) {
           setIsRefunded(true);
@@ -555,6 +558,7 @@ export default function ClaimButton({
           },
           ...history,
         ]);
+        await publishNewMint(mints);
         return;
       }
 
@@ -587,16 +591,7 @@ export default function ClaimButton({
         const tokenArray = [...tokens, ...uniqueProofs];
         storage.setJson(STORAGE_KEYS.TOKENS, tokenArray);
         if (!mints.includes(tokenMint)) {
-          const updatedMints = [...mints, tokenMint];
-          storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
-          if (cashuPrivkey) {
-            await publishWalletEvent(
-              nostr!,
-              signer!,
-              { cashuPubkey, cashuPrivkey },
-              { mints: updatedMints }
-            );
-          }
+          storage.setJson(STORAGE_KEYS.MINTS, [...mints, tokenMint]);
         }
         if (isInvalid) {
           setIsInvalidSuccess(true);
@@ -612,6 +607,7 @@ export default function ClaimButton({
           },
           ...history,
         ]);
+        await publishNewMint(mints);
       } else {
         setIsSpent(true);
         setIsRedeeming(false);
@@ -687,16 +683,7 @@ export default function ClaimButton({
     if (uniqueProofs.length === 0) return;
 
     if (!snapshot.mints.includes(tokenMint)) {
-      const updatedMints = [...snapshot.mints, tokenMint];
-      storage.setJson(STORAGE_KEYS.MINTS, updatedMints);
-      if (cashuPrivkey) {
-        await publishWalletEvent(
-          nostr!,
-          signer!,
-          { cashuPubkey, cashuPrivkey },
-          { mints: updatedMints }
-        );
-      }
+      storage.setJson(STORAGE_KEYS.MINTS, [...snapshot.mints, tokenMint]);
     }
 
     const savedAmount = sumProofAmounts(uniqueProofs);
@@ -716,6 +703,7 @@ export default function ClaimButton({
       "in",
       savedAmount.toString()
     );
+    await publishNewMint(snapshot.mints);
   };
 
   const redeem = async () => {

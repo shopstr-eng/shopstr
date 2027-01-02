@@ -50,7 +50,20 @@ export type NostrManagerParams = {
   writable?: boolean;
 };
 
+export type NostrFetchOptions = {
+  // Also wait for relays that are slow to connect. For reads where a missed
+  // event does harm.
+  waitForAllRelays?: boolean;
+  // How long a connected relay gets to answer. Default: the whole timeout.
+  answerTimeout?: number;
+};
+
 const DEFAULT_CONNECTION_TIMEOUT_MS = 4000;
+const FETCH_TIMEOUT_MS = 60_000;
+// For reading the newest version of an event before publishing over it.
+export const LATEST_VERSION_TIMEOUT_MS = 10_000;
+// How nostr-tools starts the result of a publish that couldn't connect.
+const CONNECTION_FAILURE = "connection failure";
 const DEFAULT_KEEP_ALIVE_MS = 1000 * 60 * 5;
 const DEFAULT_GC_INTERVAL_MS = 1000 * 60 * 5;
 
@@ -58,6 +71,8 @@ export class NostrManager {
   private readonly pool: SimplePool;
   private readonly params: Required<NostrManagerParams>;
   private readonly relays: Array<NostrRelay> = [];
+  // Relays that didn't connect within connectionTimeout and still haven't.
+  private readonly slowRelays = new Set<string>();
   private gcTimeout?: ReturnType<typeof setTimeout>;
 
   constructor(relays: Array<string> = [], params: NostrManagerParams = {}) {
@@ -189,13 +204,15 @@ export class NostrManager {
     filters: NostrFilter[],
     params?: SubscribeManyParams,
     relayUrls?: string[],
-    timeout?: number
+    timeout?: number,
+    options?: NostrFetchOptions
   ): Promise<NostrEvent[]> {
     const result = await this.fetchWithStatus(
       filters,
       params,
       relayUrls,
-      timeout
+      timeout,
+      options
     );
     return result.events;
   }
@@ -204,22 +221,31 @@ export class NostrManager {
     filters: NostrFilter[],
     params?: SubscribeManyParams,
     relayUrls?: string[],
-    timeout?: number
+    timeout?: number,
+    options?: NostrFetchOptions
   ): Promise<NostrFetchResult> {
     const result = await this.fetchWithRelayStatus(
       filters,
       params,
       relayUrls,
-      timeout
+      timeout,
+      options
     );
     return { events: result.events, complete: result.complete };
   }
 
+  /**
+   * Resolves once every relay has answered. After the first answer, relays get
+   * connectionTimeout to connect, or no extra time if they were too slow
+   * before. Without them the result is incomplete, but they keep connecting so
+   * that later reads can use them.
+   */
   public async fetchWithRelayStatus(
     filters: NostrFilter[],
     params?: SubscribeManyParams,
     relayUrls?: string[],
-    timeout?: number
+    timeout?: number,
+    { waitForAllRelays = false, answerTimeout }: NostrFetchOptions = {}
   ): Promise<NostrRelayFetchResult> {
     const urls = [
       ...new Set(relayUrls ?? this.relays.map((relay) => relay.url)),
@@ -234,17 +260,24 @@ export class NostrManager {
     }
     return await newPromiseWithTimeout(
       async (resolve, _reject, abortSignal) => {
+        // nostr-tools would abort the connection that other reads share.
+        const { abort, ...subscribeParams } = params ?? {};
         const onEvent = params?.onevent ?? (() => {});
         const onEose = params?.oneose ?? (() => {});
         const onClose = params?.onclose;
         const fetchedEvents: NostrEvent[] = [];
         const seen = new Set<string>();
+        const connected = new Set<string>();
         const ended = new Set<string>();
         const succeededRelays = new Set<string>();
-        const failedRelays = new Set<string>();
         const subscriptions: NostrSub[] = [];
         let resolved = false;
+        // If every relay was slow before, the user's own connection may be.
+        const overdue = new Set(
+          urls.every((url) => this.slowRelays.has(url)) ? [] : this.slowRelays
+        );
         let failed = false;
+        let connectTimer: ReturnType<typeof setTimeout> | undefined;
 
         const closeSubscriptions = () => {
           Promise.all(subscriptions.map((subscription) => subscription.close()))
@@ -255,6 +288,7 @@ export class NostrManager {
         const finish = (complete: boolean) => {
           if (resolved) return;
           resolved = true;
+          clearTimeout(connectTimer);
           resolve({
             events: fetchedEvents,
             complete,
@@ -264,18 +298,53 @@ export class NostrManager {
           closeSubscriptions();
         };
 
+        const isWaitingFor = (url: string) =>
+          !ended.has(url) &&
+          (waitForAllRelays || connected.has(url) || !overdue.has(url));
+
+        const finishIfDone = () => {
+          if (resolved || urls.some(isWaitingFor)) return;
+          if (ended.size === urls.length) {
+            finish(!failed);
+            if (!failed) onEose();
+          } else if (connectTimer) {
+            finish(false);
+          }
+        };
+
+        const startConnectTimer = () => {
+          connectTimer ??= setTimeout(() => {
+            for (const url of urls) {
+              if (connected.has(url) || ended.has(url)) continue;
+              overdue.add(url);
+              this.slowRelays.add(url);
+            }
+            finishIfDone();
+          }, this.params.connectionTimeout);
+        };
+
         // On timeout, preserve events already received from healthy relays.
         abortSignal.addEventListener("abort", () => finish(false));
+        abort?.addEventListener("abort", () => finish(false), { once: true });
 
+        const connectionTimeout = timeout ?? FETCH_TIMEOUT_MS;
         await Promise.all(
           urls.map(async (url) => {
+            if (waitForAllRelays) {
+              // A shorter attempt may already be running. Let it end first, so
+              // that subscribe() starts one with the full time.
+              await this.pool
+                .ensureRelay(url, { connectionTimeout })
+                .catch(() => undefined);
+              if (resolved) return;
+            }
             const sub = await this.subscribe(
               filters,
               {
-                ...params,
+                ...subscribeParams,
                 // nostr-tools synthesizes EOSE when this timer fires. Keep it
                 // beyond our aggregate deadline, which reports an incomplete read.
-                maxWait: (timeout ?? 60_000) + 1_000,
+                maxWait: connectionTimeout + 1_000,
                 onevent: (event) => {
                   if (resolved || seen.has(event.id)) return;
                   seen.add(event.id);
@@ -287,28 +356,42 @@ export class NostrManager {
                   // on failure. One subscription per relay plus this microtask lets
                   // us observe that failure instead of certifying a complete read.
                   queueMicrotask(() => {
-                    if (resolved) return;
-                    if (!failedRelays.has(url)) {
-                      succeededRelays.add(url);
-                    }
+                    if (resolved || ended.has(url)) return;
+                    succeededRelays.add(url);
                     ended.add(url);
-                    if (ended.size === urls.length) {
-                      finish(!failed);
-                      if (!failed) onEose();
-                    }
+                    startConnectTimer();
+                    finishIfDone();
                   });
                 },
                 onclose: (reasons) => {
                   if (resolved || ended.has(url)) return;
                   failed = true;
-                  failedRelays.add(url);
-                  succeededRelays.delete(url);
                   ended.add(url);
                   onClose?.(reasons);
-                  if (ended.size === urls.length) finish(false);
+                  finishIfDone();
                 },
               },
               [url]
+            );
+            // Joins the connection attempt that subscribe() started.
+            this.pool.ensureRelay(url).then(
+              (relay) => {
+                // The manager was closed while this was still connecting.
+                if (!this.relays.some((r) => r.url === url)) relay.close();
+                connected.add(url);
+                this.slowRelays.delete(url);
+                if (answerTimeout === undefined) return;
+                setTimeout(() => {
+                  if (resolved || ended.has(url)) return;
+                  failed = true;
+                  ended.add(url);
+                  startConnectTimer();
+                  finishIfDone();
+                }, answerTimeout);
+              },
+              (error) => {
+                if (error === "connection timed out") this.slowRelays.add(url);
+              }
             );
             if (resolved) await sub.close();
             else subscriptions.push(sub);
@@ -359,15 +442,27 @@ export class NostrManager {
     const relays = relayUrls
       ? this.relays.filter((r) => relayUrls.includes(r.url))
       : this.relays;
-    // Fire-and-forget: pool.publish() connects to each relay independently
-    // with its own bounded connection timeout.
+    // Fire-and-forget: pool.publish() connects to each relay independently.
     this.keepAlive(relays).catch(console.error);
+    const results = this.pool.publish(
+      relays.map((r) => r.url),
+      event
+    );
+    const accepted = Promise.any(
+      results.map(async (result) => {
+        const reason = await result;
+        if (reason.startsWith(CONNECTION_FAILURE)) throw new Error(reason);
+      })
+    );
+    accepted.catch(() => undefined);
     // Per-relay results are returned so callers that need verifiable
     // delivery can count how many relays accepted the event.
     return await Promise.allSettled(
-      this.pool.publish(
-        relays.map((r) => r.url),
-        event
+      results.map((result, index) =>
+        Promise.race([
+          result,
+          this.connectionFailure(relays[index]!.url, accepted),
+        ])
       )
     );
   }
@@ -418,6 +513,35 @@ export class NostrManager {
     for (const relayUrl of relayUrls) {
       this.addRelay(relayUrl, params);
     }
+  }
+
+  /**
+   * Resolves like a failed pool.publish() if the relay doesn't connect within
+   * connectionTimeout and another relay has accepted the event. Without it,
+   * publishing would wait as long as the attempt it joins, which a read can
+   * keep open for a minute.
+   */
+  private connectionFailure(
+    url: string,
+    accepted: Promise<void>
+  ): Promise<string> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        accepted.then(
+          () => {
+            if (!settled)
+              resolve(`${CONNECTION_FAILURE}: connection timed out`);
+          },
+          () => undefined
+        );
+      }, this.params.connectionTimeout);
+      const stop = () => {
+        settled = true;
+        clearTimeout(timer);
+      };
+      this.pool.ensureRelay(url).then(stop, stop);
+    });
   }
 
   public close() {

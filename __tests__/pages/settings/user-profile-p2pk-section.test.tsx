@@ -1,14 +1,18 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import UserProfilePage from "@/pages/settings/user-profile";
 import { CashuWalletContext, ProfileMapContext } from "@/utils/context/context";
 import { createNostrProfileEvent } from "@/utils/nostr/nostr-helper-functions";
+import { fetchNewerContent } from "@/utils/nostr/save-settings";
 import {
   SignerContext,
   NostrContext,
 } from "@/components/utility-components/nostr-context-provider";
-import { isP2pkEscrowFeatureEnabled } from "@/utils/cashu/p2pk-checkout";
+import {
+  isP2pkEscrowFeatureEnabled,
+  normalizeCashuPubkey,
+} from "@/utils/cashu/p2pk-checkout";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
 
@@ -87,6 +91,11 @@ jest.mock("@/utils/nostr/nostr-helper-functions", () => ({
   isProfileContentPopulated: jest.fn().mockReturnValue(false),
 }));
 
+jest.mock("@/utils/nostr/save-settings", () => ({
+  ...jest.requireActual("@/utils/nostr/save-settings"),
+  fetchNewerContent: jest.fn(),
+}));
+
 jest.mock("@/utils/nostr/signers/nostr-nsec-signer", () => ({
   NostrNSecSigner: jest.fn(),
 }));
@@ -115,19 +124,22 @@ jest.mock("@/components/settings/settings-bread-crumbs", () => ({
 
 const mockIsP2pkEscrowFeatureEnabled = isP2pkEscrowFeatureEnabled as jest.Mock;
 const mockCreateNostrProfileEvent = createNostrProfileEvent as jest.Mock;
+const mockFetchNewerContent = fetchNewerContent as jest.Mock;
 
 // ── Render helper ─────────────────────────────────────────────────────────────
 
 function renderUserProfilePage({
   profileIsLoading = false,
   includeProfile = true,
+  content = {},
 }: {
   profileIsLoading?: boolean;
   includeProfile?: boolean;
+  content?: Record<string, unknown>;
 } = {}) {
   const profileData = new Map<string, any>();
   if (includeProfile) {
-    profileData.set("test_pubkey", { content: {}, created_at: 0 });
+    profileData.set("test_pubkey", { content, created_at: 0 });
   }
 
   return render(
@@ -136,6 +148,7 @@ function renderUserProfilePage({
         value={
           {
             pubkey: "test_pubkey",
+            signer: {},
             isLoggedIn: true,
             setPubkey: jest.fn(),
           } as any
@@ -236,5 +249,81 @@ describe("UserProfile page — P2PK seller toggle feature flag", () => {
       screen.getByLabelText(/P2PK Redeem Pubkey \(Cashu wallet key\)/i)
     ).toHaveAttribute("aria-invalid", "true");
     expect(mockCreateNostrProfileEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("UserProfile page, newer version on a slow relay", () => {
+  it("keeps the newer fields, including the escrow settings", async () => {
+    mockIsP2pkEscrowFeatureEnabled.mockReturnValue(true);
+    mockCreateNostrProfileEvent.mockReset().mockResolvedValue({});
+    (normalizeCashuPubkey as jest.Mock).mockImplementationOnce((key) => key);
+    const p2pk = {
+      enabled: true,
+      pubkey: "02" + "a".repeat(64),
+      refundDelayDays: 7,
+    };
+    mockFetchNewerContent.mockResolvedValueOnce({
+      display_name: "Old",
+      about: "Changed elsewhere",
+      bot: true,
+      payment_preference: "lightning",
+      shopstr_donation: 0,
+      p2pk,
+    });
+    renderUserProfilePage({
+      content: { display_name: "Old", about: "Old about" },
+    });
+
+    fireEvent.change(await screen.findByDisplayValue("Old"), {
+      target: { value: "Edited" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save Profile/i }));
+
+    await waitFor(() =>
+      expect(mockCreateNostrProfileEvent).toHaveBeenCalledTimes(1)
+    );
+    expect(
+      JSON.parse(mockCreateNostrProfileEvent.mock.calls[0][2])
+    ).toMatchObject({
+      display_name: "Edited",
+      about: "Changed elsewhere",
+      bot: true,
+      payment_preference: "lightning",
+      shopstr_donation: 0,
+      p2pk,
+    });
+  });
+
+  it("still uses the newer version when a failed save is retried", async () => {
+    const error = jest.spyOn(console, "error").mockImplementation(() => {});
+    localStorage.clear();
+    mockCreateNostrProfileEvent
+      .mockReset()
+      .mockRejectedValueOnce(new Error("rejected"))
+      .mockResolvedValueOnce({});
+    mockFetchNewerContent.mockImplementation(async (...args) =>
+      (args[3] ?? 0) < 200 ? { about: "Changed elsewhere" } : undefined
+    );
+    renderUserProfilePage({
+      content: { display_name: "Old", about: "Old about" },
+    });
+
+    await screen.findByDisplayValue("Old");
+    const save = screen.getByRole("button", { name: /Save Profile/i });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(mockCreateNostrProfileEvent).toHaveBeenCalledTimes(1)
+    );
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+
+    await waitFor(() =>
+      expect(mockCreateNostrProfileEvent).toHaveBeenCalledTimes(2)
+    );
+    expect(JSON.parse(mockCreateNostrProfileEvent.mock.calls[1][2]).about).toBe(
+      "Changed elsewhere"
+    );
+    mockFetchNewerContent.mockReset();
+    error.mockRestore();
   });
 });

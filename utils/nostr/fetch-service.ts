@@ -40,7 +40,11 @@ import {
   getReviewScore,
 } from "@/utils/parsers/review-parser-functions";
 import { hashToCurve } from "@cashu/cashu-ts";
-import { NostrManager } from "@/utils/nostr/nostr-manager";
+import {
+  LATEST_VERSION_TIMEOUT_MS,
+  NostrManager,
+  type NostrFetchOptions,
+} from "@/utils/nostr/nostr-manager";
 import { NostrSigner } from "@/utils/nostr/signers/nostr-signer";
 import { unwrapGiftWrap } from "@/utils/nostr/unwrap-gift-wrap";
 import {
@@ -532,7 +536,7 @@ export function isHexString(value: string): boolean {
   return /^[0-9a-fA-F]{64}$/.test(value);
 }
 
-function parseJsonSafely<T>(input: unknown): T | null {
+export function parseJsonSafely<T>(input: unknown): T | null {
   if (typeof input !== "string") {
     return null;
   }
@@ -1812,7 +1816,7 @@ const uniqueTagValues = (tags: string[][]) => [
 
 // Relay and Blossom server lists are replaceable events: the newest one is the
 // whole list. Merging in older copies would bring back entries the user removed.
-const parseLatestRelayList = (events: NostrEvent[]) => {
+export const parseLatestRelayList = (events: NostrEvent[]) => {
   const tags = (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
     (tag) => tag[0] === "r"
   );
@@ -1823,7 +1827,7 @@ const parseLatestRelayList = (events: NostrEvent[]) => {
   };
 };
 
-const parseLatestBlossomServers = (events: NostrEvent[]) =>
+export const parseLatestBlossomServers = (events: NostrEvent[]) =>
   uniqueTagValues(
     (pickPreferredReplaceableEvent(events)?.tags ?? []).filter(
       (tag) => tag[0] === "server"
@@ -2208,69 +2212,102 @@ export const fetchCashuWallet = async (
       };
 
       let walletRelayFetchSucceeded = false;
-      let hEvents: NostrEvent[] = [];
-      try {
-        hEvents = await nostr.fetch([walletConfigFilter], {}, relays);
-        walletRelayFetchSucceeded = true;
-      } catch (fetchError) {
-        console.error(
-          "Failed to fetch wallet config events from relay:",
-          fetchError
-        );
-      }
-
-      // Cache wallet config events to database
-      const validWalletConfigEvents = hEvents.filter(
-        (e) =>
-          e.id && e.sig && e.pubkey && (e.kind === 17375 || e.kind === 37375)
-      );
-      if (validWalletConfigEvents.length > 0) {
-        cacheEventsToDatabase(validWalletConfigEvents).catch((error) =>
-          console.error(
-            "Failed to cache wallet config events to database:",
-            error
-          )
-        );
-      }
-
-      // Process wallet configuration events
-      for (const event of hEvents) {
+      const processedConfigIds = new Set<string>();
+      const loadWalletConfig = async (
+        timeout?: number,
+        options?: NostrFetchOptions
+      ) => {
+        let hEvents: NostrEvent[] = [];
+        let complete = false;
+        walletRelayFetchSucceeded = false;
         try {
-          if (event.kind === 17375) {
-            // Mints are stored in the encrypted content, not in tags
-            try {
-              const decrypted = await signer!.decrypt(
-                userPubkey,
-                event.content
-              );
-              walletConfig = applyWalletConfigContent(
-                decrypted,
-                event,
-                cashuMintSet,
-                cashuMints,
-                walletConfig
-              );
-            } catch (decryptError) {
-              console.error(
-                `Failed to decrypt wallet config event ${event.id}:`,
-                decryptError
-              );
-            }
-          } else if (event.kind === 37375) {
-            // Find the most recent wallet state event
-            if (
-              !mostRecentWalletEvent ||
-              event.created_at > mostRecentWalletEvent.created_at
-            ) {
-              mostRecentWalletEvent = event;
-            }
-          }
-        } catch (error) {
+          const result = await nostr.fetchWithStatus(
+            [walletConfigFilter],
+            {},
+            relays,
+            timeout,
+            options
+          );
+          hEvents = result.events.filter(
+            (event) => !processedConfigIds.has(event.id)
+          );
+          complete = result.complete;
+          walletRelayFetchSucceeded = true;
+        } catch (fetchError) {
           console.error(
-            `Failed to process wallet config event ${event.id}:`,
-            error
+            "Failed to fetch wallet config events from relay:",
+            fetchError
           );
         }
+
+        // Cache wallet config events to database
+        const validWalletConfigEvents = hEvents.filter(
+          (e) =>
+            e.id && e.sig && e.pubkey && (e.kind === 17375 || e.kind === 37375)
+        );
+        if (validWalletConfigEvents.length > 0) {
+          cacheEventsToDatabase(validWalletConfigEvents).catch((error) =>
+            console.error(
+              "Failed to cache wallet config events to database:",
+              error
+            )
+          );
+        }
+
+        // Process wallet configuration events
+        for (const event of hEvents) {
+          processedConfigIds.add(event.id);
+          try {
+            if (event.kind === 17375) {
+              // Mints are stored in the encrypted content, not in tags
+              try {
+                const decrypted = await signer!.decrypt(
+                  userPubkey,
+                  event.content
+                );
+                walletConfig = applyWalletConfigContent(
+                  decrypted,
+                  event,
+                  cashuMintSet,
+                  cashuMints,
+                  walletConfig
+                );
+              } catch (decryptError) {
+                console.error(
+                  `Failed to decrypt wallet config event ${event.id}:`,
+                  decryptError
+                );
+              }
+            } else if (event.kind === 37375) {
+              // Find the most recent wallet state event
+              if (
+                !mostRecentWalletEvent ||
+                event.created_at > mostRecentWalletEvent.created_at
+              ) {
+                mostRecentWalletEvent = event;
+              }
+            }
+          } catch (error) {
+            console.error(
+              `Failed to process wallet config event ${event.id}:`,
+              error
+            );
+          }
+        }
+        return complete;
+      };
+
+      const isComplete = await loadWalletConfig();
+      const hasKeypair =
+        walletConfig.latestKeypair?.cashuPubkey &&
+        walletConfig.latestKeypair.cashuPrivkey;
+      if (!hasKeypair || !isComplete) {
+        // A relay that is slow to connect could hold a newer identity, or the
+        // only one. Give it all the time before generating a new one.
+        await loadWalletConfig(
+          hasKeypair ? LATEST_VERSION_TIMEOUT_MS : undefined,
+          { waitForAllRelays: true }
+        );
       }
 
       // Extract relay and mint information from most recent wallet event
