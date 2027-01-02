@@ -178,6 +178,58 @@ describe("p2pk-escrow-records", () => {
     );
   });
 
+  it("publishes a dispute status update as a newer event of the same record", async () => {
+    const nostr = {} as any;
+    const signer = {
+      getPubKey: jest.fn().mockResolvedValue("buyer-pubkey"),
+      encrypt: jest.fn(async (_pubkey: string, text: string) => text),
+      decrypt: jest.fn(async (_pubkey: string, text: string) => text),
+    } as any;
+    const now = Math.floor(Date.now() / 1000);
+    // Checkout and the dispute can even happen within the same second.
+    const createdAt = now + 60;
+
+    await persistBuyerP2pkEscrowRecord(nostr, signer, { ...record, createdAt });
+    await escrowRecords.updateDisputeStatusWithSigner(
+      record.orderId,
+      "open",
+      signer,
+      nostr
+    );
+
+    const [first, update] = (
+      finalizeAndSendNostrEvent as jest.Mock
+    ).mock.calls.map((call) => call[2]);
+    expect(first.created_at).toBe(createdAt);
+    expect(update.created_at).toBe(createdAt + 1);
+    expect(update.tags).toEqual(first.tags);
+    // The record keeps its original creation time.
+    expect(JSON.parse(update.content)).toMatchObject({
+      createdAt,
+      disputeStatus: "open",
+    });
+  });
+
+  it("dates a later dispute status update at the time it is made", async () => {
+    const signer = {
+      getPubKey: jest.fn().mockResolvedValue("buyer-pubkey"),
+      encrypt: jest.fn(async (_pubkey: string, text: string) => text),
+      decrypt: jest.fn(async (_pubkey: string, text: string) => text),
+    } as any;
+    await persistBuyerP2pkEscrowRecord(undefined, signer, record);
+    const before = Math.floor(Date.now() / 1000);
+
+    await escrowRecords.updateDisputeStatusWithSigner(
+      record.orderId,
+      "open",
+      signer,
+      {} as any
+    );
+
+    const event = (finalizeAndSendNostrEvent as jest.Mock).mock.calls[0][2];
+    expect(event.created_at).toBeGreaterThanOrEqual(before);
+  });
+
   it("registers an immutable authenticated token commitment without sending the bearer token", async () => {
     const signer = {
       getPubKey: jest.fn().mockResolvedValue("1".repeat(64)),

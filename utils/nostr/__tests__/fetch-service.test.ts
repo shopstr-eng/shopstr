@@ -6115,6 +6115,52 @@ describe("fetchEscrowRecords", () => {
     );
   });
 
+  // The DB keeps every version of a record and returns the newest one first.
+  it.each([
+    ["DB has both versions", ["new", "old"], []],
+    ["a relay still has the old version", ["new"], ["old"]],
+    ["only relays have the record", [], ["new", "old"]],
+    ["the relay has the newer version", ["old"], ["new"]],
+  ])(
+    "restores the newest version of an escrow record when %s",
+    async (_case, dbVersions, relayVersions) => {
+      const { fetchEscrowRecords, restoreEncryptedEscrowRecordLocally } =
+        await importFetchEscrowRecords();
+      const makeVersion = (version: string) =>
+        makeBaseEvent({
+          id: `escrow-${version}`,
+          kind: 30406,
+          pubkey: userPubkey,
+          content: version,
+          created_at: version === "new" ? 200 : 100,
+          sig: `sig-${version}`,
+        });
+      const signer = {
+        getPubKey: jest.fn().mockResolvedValue(userPubkey),
+        decrypt: jest.fn(async (_pubkey: string, version: string) =>
+          JSON.stringify({
+            ...buyerEscrowRecord,
+            disputeStatus: version === "new" ? "open" : "none",
+          })
+        ),
+      };
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(
+          makeDbPayload(dbVersions.map(makeVersion))
+        ) as typeof global.fetch;
+      const nostr = {
+        fetch: jest.fn().mockResolvedValue(relayVersions.map(makeVersion)),
+      } as any;
+
+      await fetchEscrowRecords(nostr, signer as any, ["wss://relay.example"]);
+
+      expect(restoreEncryptedEscrowRecordLocally).toHaveBeenLastCalledWith(
+        expect.objectContaining({ content: "new" })
+      );
+    }
+  );
+
   it("caches valid relay escrow events after restoring DB records", async () => {
     const {
       fetchEscrowRecords,

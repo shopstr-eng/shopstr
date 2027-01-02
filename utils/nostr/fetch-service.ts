@@ -1995,10 +1995,24 @@ export const fetchEscrowRecords = async (
   const userPubkey = await signer?.getPubKey?.();
   if (!userPubkey) return;
 
+  // The DB and the relays can return several versions of one record, in any
+  // order. Only the newest counts (lowest id on a tie, as in NIP-01).
+  const newestByOrderId = new Map<string, NostrEvent>();
+
   const restoreEncryptedRecordFromEvent = async (event: NostrEvent) => {
     const decrypted = await signer!.decrypt(userPubkey, event.content);
     const record = parseJsonSafely<BuyerP2pkEscrowRecord>(decrypted);
     if (!isBuyerP2pkEscrowRecord(record)) return;
+
+    const newest = newestByOrderId.get(record.orderId);
+    if (
+      newest &&
+      (newest.created_at > event.created_at ||
+        (newest.created_at === event.created_at && newest.id <= event.id))
+    ) {
+      return;
+    }
+    newestByOrderId.set(record.orderId, event);
 
     restoreEncryptedEscrowRecordLocally({
       orderId: record.orderId,

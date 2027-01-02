@@ -332,7 +332,8 @@ export async function getStoredBuyerP2pkEscrowRecords(
 export async function persistBuyerP2pkEscrowRecord(
   nostr: NostrManager | undefined,
   signer: NostrSigner | undefined,
-  record: BuyerP2pkEscrowRecord
+  record: BuyerP2pkEscrowRecord,
+  eventCreatedAt: number = record.createdAt
 ): Promise<void> {
   const isRegistrablePhase2Record = Boolean(
     record.buyerCashuPubkey && record.sellerNostrPubkey && record.arbiterPubkey
@@ -370,7 +371,7 @@ export async function persistBuyerP2pkEscrowRecord(
       ["type", "p2pk-escrow"],
     ],
     content,
-    created_at: normalizedRecord.createdAt,
+    created_at: eventCreatedAt,
   };
 
   await finalizeAndSendNostrEvent(signer, nostr, event, {
@@ -400,5 +401,17 @@ export async function updateDisputeStatusWithSigner(
     disputeStatus: status,
   };
 
-  await persistBuyerP2pkEscrowRecord(nostr, signer, updatedRecord);
+  // Relays keep only the newest event of a record, so an update must be dated
+  // after the one it replaces. The record itself keeps its creation time.
+  const eventCreatedAt = Math.max(
+    Math.floor(Date.now() / 1000),
+    existingRecord.createdAt + 1
+  );
+
+  await persistBuyerP2pkEscrowRecord(
+    nostr,
+    signer,
+    updatedRecord,
+    eventCreatedAt
+  );
 }
