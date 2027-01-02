@@ -79,6 +79,19 @@ describe("proxy host routing", () => {
     expect(rewriteTarget(run(host))).toBeNull();
   });
 
+  it.each(["/shopstr.ico", "/no-image-placeholder.png", "/robots.txt"])(
+    "serves the static file %s on a custom domain",
+    (path) => {
+      const response = run("shop.example.com", path);
+      expect(response.status).toBe(200);
+      expect(rewriteTarget(response)).toBeNull();
+    }
+  );
+
+  it("still blocks an API path that looks like a static file on a custom domain", () => {
+    expect(run("shop.example.com", "/api/db/messages.json").status).toBe(403);
+  });
+
   // These are the API routes a storefront on a custom domain calls.
   it.each([
     "/api/storefront/custom-domain",
