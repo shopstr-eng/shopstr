@@ -3299,3 +3299,103 @@ describe("cost breakdown shipping display (pre-payment form and invoice screen)"
     expect(screen.getByText("100 sats")).toBeInTheDocument();
   });
 });
+
+describe("order summary shipping", () => {
+  const SELLER_WITH_THRESHOLD = "seller_free_shipping";
+
+  const checkOut = async (products: ProductData[], payButton: RegExp) => {
+    const shopProfiles = new Map<string, ShopProfile>([
+      [
+        SELLER_WITH_THRESHOLD,
+        {
+          pubkey: SELLER_WITH_THRESHOLD,
+          content: {
+            name: "Free Ship Store",
+            about: "",
+            ui: { picture: "", banner: "", theme: "", darkMode: false },
+            merchants: [],
+            freeShippingThreshold: 1500,
+            freeShippingCurrency: "sats",
+          },
+          created_at: 1000,
+        },
+      ],
+    ]);
+    mockGetLocalStorageData.mockReturnValue({
+      ...DEFAULT_LOCAL_STORAGE_DATA,
+      tokens: [{ id: "ks1", amount: 4000, secret: "s1" }],
+    });
+    renderCartInvoiceCard(products, { shopProfiles });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Online order with shipping/ })
+    );
+    fillShippingForm({
+      Name: "Bob Builder",
+      Address: "456 Market St",
+      City: "Denver",
+      "Postal Code": "80202",
+      "State/Province": "CO",
+      Country: "USA",
+    });
+    const pay = await screen.findByRole("button", { name: payButton });
+    const breakdown = Object.fromEntries(
+      products.map((product) => [
+        product.id,
+        (product.price ?? 0) +
+          (product.pubkey === SELLER_WITH_THRESHOLD
+            ? 0
+            : (product.shippingCost ?? 0)),
+      ])
+    );
+    mockFetchJsonOnce(makeCartQuoteResponse(products, { breakdown }));
+    fireEvent.click(pay);
+    await waitFor(
+      () => expect(sessionStorage.getItem("orderSummary")).not.toBeNull(),
+      { timeout: 9000 }
+    );
+    return JSON.parse(sessionStorage.getItem("orderSummary") ?? "{}");
+  };
+
+  const waived = makeCartProduct({
+    id: "waived",
+    pubkey: SELLER_WITH_THRESHOLD,
+    price: 2000,
+    shippingCost: 100,
+    shippingType: "Added Cost",
+    currency: "sats",
+  });
+  const charged = makeCartProduct({
+    id: "charged",
+    pubkey: "seller_charges_shipping",
+    price: 1000,
+    shippingCost: 500,
+    shippingType: "Added Cost",
+    currency: "sats",
+  });
+
+  it("does not call shipping free when another seller charged for it", async () => {
+    const summary = await checkOut(
+      [waived, charged],
+      /Pay with Cashu.*3,500 sats/
+    );
+
+    expect(summary).toMatchObject({
+      subtotal: "3000",
+      amount: "3500",
+      freeShippingApplied: false,
+    });
+    expect(summary.originalShippingCost).toBeUndefined();
+  }, 12000);
+
+  it("calls shipping free when every seller waived it", async () => {
+    const summary = await checkOut([waived], /Pay with Cashu.*2,000 sats/);
+
+    expect(summary).toMatchObject({
+      subtotal: "2000",
+      amount: "2000",
+      freeShippingApplied: true,
+      originalShippingCost: "100",
+    });
+  }, 12000);
+});

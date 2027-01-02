@@ -1175,9 +1175,19 @@ export default function CartInvoiceCard({
         baseProductTotalsInSats: productTotalsInSats,
       });
 
+      const updatedTotalInSats = sumProductTotalsInSats(
+        updatedProductTotalsInSats
+      );
+
       setCurrentProductTotalsInSats(updatedProductTotalsInSats);
-      setTotalCost(sumProductTotalsInSats(updatedProductTotalsInSats));
-      setWaivedShippingInSats(computeWaivedShippingInSats(shippingParams));
+      setTotalCost(updatedTotalInSats);
+      // The order summary shows one shipping line for the whole cart, so it is
+      // only free when no seller charged for shipping.
+      setWaivedShippingInSats(
+        updatedTotalInSats > sumProductTotalsInSats(productTotalsInSats)
+          ? 0
+          : computeWaivedShippingInSats(shippingParams)
+      );
 
       return true;
     } catch (err) {
