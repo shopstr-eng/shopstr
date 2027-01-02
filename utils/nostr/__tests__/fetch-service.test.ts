@@ -8879,6 +8879,56 @@ describe("fetchShopProfile", () => {
     expect(cacheEventsToDatabase).toHaveBeenCalledWith([relayShopEvent]);
   });
 
+  it.each([
+    ["keeps the newer DB copy", '{"name":"DB Shop"}', "DB Shop"],
+    ["uses the relay copy if the DB one is unreadable", "{{{", "Relay Shop"],
+  ])(
+    "when the relay only has an older shop profile, %s",
+    async (_case, dbContent, expectedName) => {
+      const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
+      jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
+      const consoleError = jest.spyOn(console, "error").mockImplementation();
+
+      const { fetchShopProfile } = await import("../fetch-service");
+
+      const pubkey = "seller-shop-stale-relay";
+      const dbShopEvent = makeShopEvent({
+        id: "shop-db-new",
+        pubkey,
+        created_at: 200,
+        content: dbContent,
+        sig: "sig-shop-db-new",
+      });
+      const relayShopEvent = makeShopEvent({
+        id: "shop-relay-old",
+        pubkey,
+        created_at: 100,
+        content: JSON.stringify({ name: "Relay Shop" }),
+        sig: "sig-shop-relay-old",
+      });
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(makeDbPayload([dbShopEvent])) as typeof global.fetch;
+      const nostr = {
+        fetch: jest.fn().mockResolvedValue([relayShopEvent]),
+      } as any;
+      const editShopContext = jest.fn();
+
+      const { shopProfileMap } = await fetchShopProfile(
+        nostr,
+        ["wss://relay.example"],
+        [pubkey],
+        editShopContext
+      );
+
+      expect(shopProfileMap.get(pubkey)?.content.name).toBe(expectedName);
+      const lastShown = editShopContext.mock.calls.at(-1)![0];
+      expect(lastShown.get(pubkey)?.content.name).toBe(expectedName);
+      consoleError.mockRestore();
+    }
+  );
+
   it("ignores malformed JSON in DB and relay shop profiles without throwing", async () => {
     const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
     jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
