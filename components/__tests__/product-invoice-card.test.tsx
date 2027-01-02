@@ -444,7 +444,41 @@ describe("supportsShipping / supportsPickup / requiresPickupLocation", () => {
   });
 });
 
-describe("form validity (useEffect)", () => {
+describe("form validity", () => {
+  it("requires the seller's answer for a digital order without asking for an address", async () => {
+    renderProductInvoiceCard(
+      makeDigitalProduct({ required: "Delivery email" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+
+    const pay = screen.getByRole("button", { name: /Pay with Lightning/ });
+    expect(pay).toBeDisabled();
+    expect(screen.queryByLabelText(/^Address/)).not.toBeInTheDocument();
+    const answer = screen.getByLabelText(/Delivery email/);
+    fireEvent.change(answer, { target: { value: "   " } });
+    expect(pay).toBeDisabled();
+    fireEvent.submit(answer.closest("form")!);
+    expect(
+      await screen.findByText("Additional information is required.")
+    ).toBeInTheDocument();
+    fireEvent.change(answer, { target: { value: "buyer@example.com" } });
+    await waitFor(() => expect(pay).toBeEnabled());
+  });
+
+  it("requires the seller's answer even when pickup has no fixed location", () => {
+    renderProductInvoiceCard({
+      shippingType: "Free/Pickup",
+      required: "Initials",
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Pickup/ }));
+    const pay = screen.getByRole("button", { name: /Pay with Lightning/ });
+    expect(pay).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Initials/), {
+      target: { value: "AB" },
+    });
+    expect(pay).toBeEnabled();
+  });
+
   it("requires a postcode again when the buyer changes to a destination that uses one", async () => {
     renderProductInvoiceCard({ shippingType: "Added Cost", shippingCost: 100 });
     mockFetchJsonOnce(makeShippingQuote(500, 500, 100));
@@ -471,6 +505,7 @@ describe("form validity (useEffect)", () => {
     renderProductInvoiceCard({
       shippingType: "Added Cost",
       shippingCost: 100,
+      required: "Initials",
     });
     mockFetchJsonOnce(makeShippingQuote(1000, 1000, 100));
     selectShipping();
@@ -491,6 +526,10 @@ describe("form validity (useEffect)", () => {
     await waitFor(() => expect(payButton).toBeDisabled());
 
     fillShippingForm({ "State/Province": "NY" });
+    expect(payButton).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Initials/), {
+      target: { value: "AL" },
+    });
     await waitFor(() => expect(payButton).toBeEnabled());
   });
 
@@ -1653,7 +1692,7 @@ describe("sendTokens — seller payout branches", () => {
     }
   );
 
-  it("includes pickup and excludes shipping address when formType is 'contact'", async () => {
+  it("sends the seller the required answer and pickup location without a shipping address", async () => {
     mockGetLocalStorageData.mockReturnValue({
       ...DEFAULT_LOCAL_STORAGE_DATA,
       tokens: [{ id: "ks1", amount: 1000, secret: "s1" }],
@@ -1661,14 +1700,21 @@ describe("sendTokens — seller payout branches", () => {
     const { setCashuPaymentSent } = renderProductInvoiceCard({
       shippingType: "Pickup",
       pickupLocations: ["Downtown Store"],
+      required: "Engraving",
     });
     fireEvent.click(screen.getByRole("button", { name: /Online order/i }));
+    const pay = screen.getByRole("button", { name: /Pay with Cashu/ });
+    fireEvent.change(screen.getByLabelText(/Engraving/), {
+      target: { value: "Happy birthday!" },
+    });
+    expect(pay).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Pickup Location"), {
       target: { value: "Downtown Store" },
     });
     mockFetchJsonOnce(makeMintQuoteResponse());
 
-    fireEvent.click(screen.getByRole("button", { name: /Pay with Cashu/ }));
+    expect(pay).toBeEnabled();
+    fireEvent.click(pay);
 
     await waitFor(
       () => expect(setCashuPaymentSent).toHaveBeenCalledWith(true),
@@ -1682,6 +1728,13 @@ describe("sendTokens — seller payout branches", () => {
     );
 
     expect(paymentCall).toBeDefined();
+    expect(mockConstructGiftWrappedEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      SELLER_PUBKEY,
+      "Additional customer information: Happy birthday!",
+      "order-info",
+      expect.objectContaining({ orderId: paymentCall![4].orderId })
+    );
     expect(paymentCall![2]).toBe(
       "This is a Cashu token payment from npub1buyer for your Test Item listing (pickup at: Downtown Store) on Shopstr: cashuAmocktoken"
     );
