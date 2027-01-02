@@ -89,8 +89,7 @@ export default function Landing() {
             !!product &&
             isProductDiscoverable(product) &&
             product.images.length > 0 &&
-            !!product.currency &&
-            !product.contentWarning
+            !!product.currency
         ),
     [productEventContext.productEvents]
   );

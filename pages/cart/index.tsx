@@ -32,6 +32,7 @@ import { nip19 } from "nostr-tools";
 import StorefrontThemeWrapper from "@/components/storefront/storefront-theme-wrapper";
 import ConfirmationModal from "@/components/utility-components/confirmation-modal";
 import ProtectedRoute from "@/components/utility-components/protected-route";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { CartDiscountsMap, isCartDiscountsMap } from "@/utils/cart-discounts";
 import { isSellerP2pkEscrowActive } from "@/utils/cashu/p2pk-checkout";
@@ -953,11 +954,13 @@ export default function Component() {
                                 className="flex flex-col rounded-lg border border-gray-300 p-4 shadow-sm md:flex-row md:items-start md:justify-between dark:border-gray-700"
                               >
                                 <div className="flex w-full md:w-auto">
-                                  <img
-                                    src={product.images[0]}
-                                    alt={product.title}
-                                    className="mr-4 h-24 w-24 rounded-md object-cover"
-                                  />
+                                  <RestrictedMedia product={product}>
+                                    <img
+                                      src={product.images[0]}
+                                      alt={product.title}
+                                      className="mr-4 h-24 w-24 rounded-md object-cover"
+                                    />
+                                  </RestrictedMedia>
                                   <div className="flex-1">
                                     <div className="flex flex-col md:flex-row md:items-start md:justify-between md:gap-5">
                                       <h2 className="mb-2 text-lg md:mb-0">

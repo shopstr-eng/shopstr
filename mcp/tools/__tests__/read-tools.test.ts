@@ -323,6 +323,29 @@ describe("search_products", () => {
   }
 
   describe("parseProductEvent", () => {
+    it("returns ageRestriction for restricted listings instead of leaving them unflagged", async () => {
+      mockDbPool(() => ({
+        rows: [
+          makeProductRow({
+            id: "restricted",
+            tags: [
+              ["price", "10", "USD"],
+              ["content-warning", "age-restricted"],
+              ["age-restriction", "21"],
+            ],
+          }),
+        ],
+      }));
+      const tool = getCallback();
+      const result = await tool({});
+      const payload = textPayload(result);
+      expect(payload.products[0]).toMatchObject({
+        id: "restricted",
+        contentWarning: true,
+        ageRestriction: 21,
+      });
+    });
+
     it("parses price/currency from the price tag and leaves missing price undefined", async () => {
       mockDbPool(() => ({
         rows: [

@@ -19,6 +19,10 @@ import {
   getProfileSlug,
 } from "@/utils/url-slugs";
 import { OgMetaProps, DEFAULT_OG } from "@/components/og-head";
+import {
+  getListingAgeThreshold,
+  restrictedOgMeta,
+} from "@/utils/age-restriction";
 
 type MetaTagsType = {
   title: string;
@@ -107,12 +111,18 @@ const getMetaTags = (
 
     if (productData) {
       const slug = getListingSlug(productData, allParsed);
+      const threshold = getListingAgeThreshold(productData);
+      const restricted = threshold ? restrictedOgMeta(threshold) : null;
       return {
         title: productData.title || "Shopstr Listing",
         description:
-          productData.summary || "Check out this product on Shopstr!",
+          restricted?.description ||
+          productData.summary ||
+          "Check out this product on Shopstr!",
         image: ensureAbsoluteUrl(
-          productData.images?.[0] || "/shopstr-2000x2000.png",
+          restricted?.image ||
+            productData.images?.[0] ||
+            "/shopstr-2000x2000.png",
           BASE_URL
         ),
         url: `${BASE_URL}/listing/${slug || productId}`,

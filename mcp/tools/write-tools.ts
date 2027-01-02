@@ -24,6 +24,10 @@ import { v4 as uuidv4 } from "uuid";
 import { registerTool } from "./register-tool";
 import { SHIPPING_OPTIONS } from "@/utils/parsers/product-tag-helpers";
 import {
+  ageRestrictionTags,
+  isAgeRelatedContentWarningTag,
+} from "@/utils/parsers/canonical-product-parser";
+import {
   checkCustomDomainDns,
   CUSTOM_DOMAIN_CNAME_TARGET,
   CUSTOM_DOMAIN_KNOWN_IPS,
@@ -1004,6 +1008,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .describe(
           "Available subscription intervals (e.g. ['weekly', 'biweekly', 'monthly'])"
         ),
+      ageRestriction: z
+        .union([z.literal(18), z.literal(21)])
+        .optional()
+        .describe(
+          "Mark the listing as age-restricted. Writes NIP-36 content-warning plus ['age-restriction','18'] or ['age-restriction','21']."
+        ),
     },
     async (params) => {
       const startTime = Date.now();
@@ -1130,6 +1140,10 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             "subscription_frequency",
             ...params.subscriptionFrequencies,
           ]);
+        }
+
+        if (params.ageRestriction === 18 || params.ageRestriction === 21) {
+          tags.push(...ageRestrictionTags(params.ageRestriction));
         }
 
         const created_at = Math.floor(Date.now() / 1000);
@@ -1270,6 +1284,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .array(z.string())
         .optional()
         .describe("Updated subscription interval options"),
+      ageRestriction: z
+        .union([z.literal(18), z.literal(21), z.null()])
+        .optional()
+        .describe(
+          "Set 18 or 21 to mark the listing age-restricted, or null to clear the age-restriction tags. Omit to keep the current value."
+        ),
     },
     async (params) => {
       const startTime = Date.now();
@@ -1420,10 +1440,20 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           ]);
         }
 
+        if (params.ageRestriction === 18 || params.ageRestriction === 21) {
+          tags.push(...ageRestrictionTags(params.ageRestriction));
+        }
+
         const created_at = Math.floor(Date.now() / 1000);
         tags.push(["published_at", String(created_at)]);
 
         const replaced = new Set(tags.map((tag) => tag[0]));
+        if (params.ageRestriction !== undefined) {
+          replaced.add("age-restriction");
+          // Writing a new age-restricted content-warning must not drop other
+          // warnings such as ["content-warning","weapons"].
+          replaced.delete("content-warning");
+        }
         // an empty list clears the field, so it replaces the old tags too
         const lists: [unknown, string][] = [
           [params.images, "image"],
@@ -1448,7 +1478,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.quantity) {
           replaced.add("stock");
         }
-        tags.push(...carryOverTags(existing.tags, replaced));
+        tags.push(
+          ...carryOverTags(existing.tags, replaced).filter((tag) =>
+            params.ageRestriction === undefined
+              ? true
+              : !isAgeRelatedContentWarningTag(tag)
+          )
+        );
 
         const eventTemplate: EventTemplate = {
           created_at,

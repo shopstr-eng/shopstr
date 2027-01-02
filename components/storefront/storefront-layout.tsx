@@ -29,6 +29,8 @@ import {
 import { POLICY_SLUGS, getDefaultPolicies } from "@/utils/storefront-policies";
 import { getNavTextColor } from "@/utils/storefront-colors";
 import { getStorefrontCartQuantity } from "@/utils/storefront-cart";
+import { AgeGateTrigger } from "@/components/age-restriction/age-gate-host";
+import { sellerAgeThreshold } from "@/utils/age-restriction";
 import { useLocalStorageSubscription } from "@/utils/hooks/useLocalStorageSubscription";
 import { nip19 } from "nostr-tools";
 import { sanitizeUrl } from "@braintree/sanitize-url";
@@ -421,6 +423,12 @@ export default function StorefrontLayout({
 
   return (
     <>
+      <AgeGateTrigger
+        enabled={Boolean(shopPubkey)}
+        threshold={sellerAgeThreshold(sellerProducts)}
+        sellerPubkey={shopPubkey}
+        source="store"
+      />
       <Head>
         <title>{shopName}</title>
         {googleFontsUrl && (

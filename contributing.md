@@ -2,6 +2,16 @@
 
 Welcome to Shopstr! 🛒⚡ We're excited to have you contribute to our global, permissionless Nostr marketplace for Bitcoin commerce.
 
+## Age-restricted listings
+
+Sellers can mark a listing as 18+ or 21+. The listing event uses NIP-36
+`["content-warning","age-restricted"]` together with
+`["age-restriction","18"]` or `["age-restriction","21"]`. Parsers treat a
+content warning without an age tag as 18+. The UI blurs restricted images until
+the visitor confirms the required age. That confirmation is self-attestation
+stored in local storage; it is not identity verification. Keep parser, form,
+display, MCP, and policy docs in sync when changing this convention.
+
 ## Understanding the Codebase
 
 Before diving into development, it's helpful to get familiar with how Shopstr is structured.
@@ -14,15 +24,16 @@ Explore our interactive architecture diagram generated using [GitDiagram](https:
 
 ## Table of Contents
 
-1. [Understanding the Codebase](#understanding-the-codebase)
-2. [Prerequisites](#prerequisites)
-3. [Fork and Clone](#fork-and-clone)
-4. [Local Development Setup](#local-development-setup)
-5. [Development Workflow](#development-workflow)
-6. [Code Quality Standards](#code-quality-standards)
-7. [Testing](#testing)
-8. [Creating a Pull Request](#creating-a-pull-request)
-9. [Docker Development](#docker-development)
+1. [Age-restricted listings](#age-restricted-listings)
+2. [Understanding the Codebase](#understanding-the-codebase)
+3. [Prerequisites](#prerequisites)
+4. [Fork and Clone](#fork-and-clone)
+5. [Local Development Setup](#local-development-setup)
+6. [Development Workflow](#development-workflow)
+7. [Code Quality Standards](#code-quality-standards)
+8. [Testing](#testing)
+9. [Creating a Pull Request](#creating-a-pull-request)
+10. [Docker Development](#docker-development)
 
 ## Prerequisites
 

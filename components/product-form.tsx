@@ -56,6 +56,11 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { ProductFormValues } from "../utils/types/types";
 import { useTheme } from "next-themes";
+import {
+  ageRestrictionTags,
+  isAgeRelatedContentWarningTag,
+  isContentWarningNamespaceTag,
+} from "@/utils/parsers/canonical-product-parser";
 
 // Option names as the form shows them, so prices are looked up and saved under
 // the same name.
@@ -84,6 +89,7 @@ const OPTIONAL_FORM_TAGS = [
   "restrictions",
   "valid_until",
   "pickup_location",
+  "age-restriction",
   // Added by PostListing.
   "published_at",
 ];
@@ -120,6 +126,12 @@ export default function ProductForm({
   const [showOptionalTags, setShowOptionalTags] = useState(false);
   const [isFlashSale, setIsFlashSale] = useState(false);
   const [isHidden, setIsHidden] = useState(oldValues?.visibility === "hidden");
+  const [isAgeRestricted, setIsAgeRestricted] = useState(
+    Boolean(oldValues?.ageRestriction)
+  );
+  const [ageThreshold, setAgeThreshold] = useState<"18" | "21">(
+    oldValues?.ageRestriction === 21 ? "21" : "18"
+  );
   const publishFlashSale = isFlashSale && !isHidden;
   const productEventContext = useContext(ProductContext);
   const profileContext = useContext(ProfileMapContext);
@@ -208,6 +220,12 @@ export default function ProductForm({
     if (showModal) setIsHidden(oldValues?.visibility === "hidden");
   }, [showModal, oldValues?.id, oldValues?.visibility]);
 
+  useEffect(() => {
+    if (!showModal) return;
+    setIsAgeRestricted(Boolean(oldValues?.ageRestriction));
+    setAgeThreshold(oldValues?.ageRestriction === 21 ? "21" : "18");
+  }, [showModal, oldValues?.id, oldValues?.ageRestriction]);
+
   const onSubmit = async (data: {
     [x: string]: string | Map<string, number> | string[];
   }) => {
@@ -272,6 +290,14 @@ export default function ProductForm({
       tags.push(["visibility", "hidden"]);
     } else if (oldValues?.visibility === "pre-order") {
       tags.push(["visibility", "pre-order"]);
+    }
+
+    if (isAgeRestricted) {
+      tags.push(
+        ...(ageRestrictionTags(
+          ageThreshold === "21" ? 21 : 18
+        ) as ProductFormValues)
+      );
     }
 
     images.forEach((image) => {
@@ -378,9 +404,16 @@ export default function ProductForm({
       if (data["Location"] !== oldValues.location) replaced.add("g");
       if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
       tags.push(
-        ...(oldValues.rawEvent.tags as ProductFormValues).filter(
-          ([name]) => !replaced.has(name)
-        )
+        ...(oldValues.rawEvent.tags as ProductFormValues).filter((tag) => {
+          const [name] = tag;
+          // Age-restriction tags are rewritten from the form toggle.
+          if (isAgeRelatedContentWarningTag(tag)) return false;
+          // Keep unrelated warnings such as weapons even when this save
+          // writes a new age-restricted content-warning tag.
+          if (isContentWarningNamespaceTag(tag)) return true;
+          if (replaced.has(name)) return false;
+          return true;
+        })
       );
     }
 
@@ -413,6 +446,11 @@ export default function ProductForm({
           flashSaleEvent.tags.push(["quantity", String(quantity)]);
         }
         if (images[0]) flashSaleEvent.tags.push(["image", images[0]]);
+        if (isAgeRestricted) {
+          flashSaleEvent.tags.push(
+            ...ageRestrictionTags(ageThreshold === "21" ? 21 : 18)
+          );
+        }
         await finalizeAndSendNostrEvent(signer!, nostr!, flashSaleEvent);
       } catch (e) {
         console.error("Failed to publish flash sale note", e);
@@ -1195,6 +1233,41 @@ export default function ProductForm({
                 );
               }}
             />
+
+            <div className="mt-4 flex flex-col gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col">
+                  <span className="text-light-text dark:text-dark-text text-sm font-semibold">
+                    Age-restricted listing
+                  </span>
+                  <span className="text-tiny text-gray-500">
+                    Blur images and ask buyers to confirm they are 18+ or 21+.
+                  </span>
+                </div>
+                <Switch
+                  aria-label="Age-restricted listing"
+                  isSelected={isAgeRestricted}
+                  onValueChange={setIsAgeRestricted}
+                />
+              </div>
+              {isAgeRestricted && (
+                <Select
+                  aria-label="Age restriction threshold"
+                  label="Minimum age"
+                  selectedKeys={[ageThreshold]}
+                  disallowEmptySelection={true}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === "18" || value === "21") {
+                      setAgeThreshold(value);
+                    }
+                  }}
+                >
+                  <SelectItem key="18">18+</SelectItem>
+                  <SelectItem key="21">21+</SelectItem>
+                </Select>
+              )}
+            </div>
 
             <div className="mt-4 flex items-center justify-between rounded-lg border border-gray-200 p-3 dark:border-gray-700">
               <div className="flex flex-col">

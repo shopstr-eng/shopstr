@@ -78,6 +78,7 @@ import {
 import { retryFailedRelayPublishes } from "@/utils/nostr/retry-service";
 import { mergeProductReviewsData } from "@/utils/parsers/product-reviews";
 import { MintRecoveryBoot } from "@/components/utility-components/mint-recovery-boot";
+import AgeGateHost from "@/components/age-restriction/age-gate-host";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
 import {
   applyAuthoritativeFollowsRefresh,
@@ -1239,61 +1240,63 @@ function Shopstr({ props }: { props: AppProps }) {
               <MintRecoveryBoot />
               <FollowsContext.Provider value={followsContext}>
                 <ProductContext.Provider value={productContext}>
-                  <ReviewsContext.Provider value={reviewsContext}>
-                    <ReportsContext.Provider value={reportsContext}>
-                      <ProfileMapContext.Provider value={profileContext}>
-                        <ShopMapContext.Provider value={shopContext}>
-                          <ChatsContext.Provider
-                            value={
-                              {
-                                chatsMap: chatsMap,
-                                isLoading: isChatLoading,
-                                addNewlyCreatedMessageEvent:
-                                  addNewlyCreatedMessageEvent,
-                                markAllMessagesAsRead: markAllMessagesAsRead,
-                                newOrderIds: newOrderIds,
-                              } as ChatsContextInterface
-                            }
-                          >
-                            <a
-                              href="#main-content"
-                              className="focus:bg-light-fg focus:text-light-text focus:ring-shopstr-purple dark:focus:bg-dark-fg dark:focus:text-dark-text dark:focus:ring-shopstr-yellow sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-md focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:shadow-lg focus:ring-2 focus:outline-none"
+                  <AgeGateHost focusedPubkey={focusedPubkey}>
+                    <ReviewsContext.Provider value={reviewsContext}>
+                      <ReportsContext.Provider value={reportsContext}>
+                        <ProfileMapContext.Provider value={profileContext}>
+                          <ShopMapContext.Provider value={shopContext}>
+                            <ChatsContext.Provider
+                              value={
+                                {
+                                  chatsMap: chatsMap,
+                                  isLoading: isChatLoading,
+                                  addNewlyCreatedMessageEvent:
+                                    addNewlyCreatedMessageEvent,
+                                  markAllMessagesAsRead: markAllMessagesAsRead,
+                                  newOrderIds: newOrderIds,
+                                } as ChatsContextInterface
+                              }
                             >
-                              Skip to main content
-                            </a>
-                            {![
-                              "/",
-                              "/about",
-                              "/contact",
-                              "/faq",
-                              "/terms",
-                              "/privacy",
-                            ].includes(router.pathname) && (
-                              <TopNav
-                                setFocusedPubkey={setFocusedPubkey}
-                                setSelectedSection={setSelectedSection}
-                              />
-                            )}
-                            <div className="flex">
-                              <main
-                                id="main-content"
-                                tabIndex={-1}
-                                className="flex-1 focus:outline-none"
+                              <a
+                                href="#main-content"
+                                className="focus:bg-light-fg focus:text-light-text focus:ring-shopstr-purple dark:focus:bg-dark-fg dark:focus:text-dark-text dark:focus:ring-shopstr-yellow sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-md focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:shadow-lg focus:ring-2 focus:outline-none"
                               >
-                                <Component
-                                  {...pageProps}
-                                  focusedPubkey={focusedPubkey}
+                                Skip to main content
+                              </a>
+                              {![
+                                "/",
+                                "/about",
+                                "/contact",
+                                "/faq",
+                                "/terms",
+                                "/privacy",
+                              ].includes(router.pathname) && (
+                                <TopNav
                                   setFocusedPubkey={setFocusedPubkey}
-                                  selectedSection={selectedSection}
                                   setSelectedSection={setSelectedSection}
                                 />
-                              </main>
-                            </div>
-                          </ChatsContext.Provider>
-                        </ShopMapContext.Provider>
-                      </ProfileMapContext.Provider>
-                    </ReportsContext.Provider>
-                  </ReviewsContext.Provider>
+                              )}
+                              <div className="flex">
+                                <main
+                                  id="main-content"
+                                  tabIndex={-1}
+                                  className="flex-1 focus:outline-none"
+                                >
+                                  <Component
+                                    {...pageProps}
+                                    focusedPubkey={focusedPubkey}
+                                    setFocusedPubkey={setFocusedPubkey}
+                                    selectedSection={selectedSection}
+                                    setSelectedSection={setSelectedSection}
+                                  />
+                                </main>
+                              </div>
+                            </ChatsContext.Provider>
+                          </ShopMapContext.Provider>
+                        </ProfileMapContext.Provider>
+                      </ReportsContext.Provider>
+                    </ReviewsContext.Provider>
+                  </AgeGateHost>
                 </ProductContext.Provider>
               </FollowsContext.Provider>
             </CashuWalletContext.Provider>
