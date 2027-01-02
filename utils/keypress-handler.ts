@@ -1,11 +1,18 @@
 import { useEffect, useState } from "react";
 
-export const useKeyPress = (targetKey: KeyboardEvent["key"]) => {
+const isTyping = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || target.matches("input, textarea, select"));
+
+export const useKeyPress = (
+  targetKey: KeyboardEvent["key"],
+  { ignoreWhileTyping = false }: { ignoreWhileTyping?: boolean } = {}
+) => {
   const [keyPressed, setKeyPressed] = useState(false);
 
   useEffect(() => {
-    const downHandler = ({ key }: KeyboardEvent) => {
-      if (key === targetKey) {
+    const downHandler = ({ key, target }: KeyboardEvent) => {
+      if (key === targetKey && !(ignoreWhileTyping && isTyping(target))) {
         setKeyPressed(true);
         return;
       }
@@ -25,7 +32,7 @@ export const useKeyPress = (targetKey: KeyboardEvent["key"]) => {
       window.removeEventListener("keydown", downHandler);
       window.removeEventListener("keyup", upHandler);
     };
-  }, [targetKey]);
+  }, [targetKey, ignoreWhileTyping]);
 
   return keyPressed;
 };
