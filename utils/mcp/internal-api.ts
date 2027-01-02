@@ -14,6 +14,8 @@ type InvokeInit = {
   path: string;
   headers?: Record<string, string>;
   body?: unknown;
+  /** The calling MCP key. Routes that limit by IP count each key on its own. */
+  apiKeyId: number;
 };
 
 function parsePath(path: string): {
@@ -124,7 +126,9 @@ export async function invokeApiHandler(
     headers,
     body: init.body,
     query,
-    socket: { remoteAddress: "127.0.0.1" },
+    // There is no client connection here. A fixed address would put every MCP
+    // client into the same per-IP rate limit.
+    socket: { remoteAddress: `mcp-key:${init.apiKeyId}` },
   } as unknown as NextApiRequest;
 
   const { res, result } = createMockResponse();
