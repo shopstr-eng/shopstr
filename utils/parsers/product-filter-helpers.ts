@@ -256,9 +256,14 @@ const compareByPrice = (
   } else if (aSats !== null || bSats !== null) {
     // Keep convertible prices ahead of items still missing an exchange rate.
     return aSats === null ? 1 : -1;
-  } else if (
-    getNormalizedCurrency(a.currency) === getNormalizedCurrency(b.currency)
-  ) {
+  } else {
+    // Prices in different currencies cannot be compared without a rate. Group
+    // them by currency, otherwise the date tie-break below can put a dearer
+    // listing above a cheaper one in the same currency.
+    const byCurrency = getNormalizedCurrency(a.currency).localeCompare(
+      getNormalizedCurrency(b.currency)
+    );
+    if (byCurrency !== 0) return byCurrency;
     const aRaw = Number(a.price) || 0;
     const bRaw = Number(b.price) || 0;
     diff = direction === "asc" ? aRaw - bRaw : bRaw - aRaw;
