@@ -1581,36 +1581,83 @@ describe("OrdersDashboard seller payouts", () => {
     });
   });
 
-  it("still uses the amount saved with a Lightning escrow order", async () => {
-    const escrow: StoredHodlOrder = {
-      paymentHash: ORDER_ID.replaceAll("-", "").padStart(64, "0"),
-      buyerPubkey: ALICE,
-      sellerPubkey: BOB,
-      arbiterPubkey: MALLORY,
-      status: "settled",
-      payoutStatus: null,
-      amountSats: 21000,
-      createdAt: 1_700_000_000,
-      details: null,
-    };
+  const escrow: StoredHodlOrder = {
+    paymentHash: "a".repeat(64),
+    buyerPubkey: ALICE,
+    sellerPubkey: BOB,
+    arbiterPubkey: MALLORY,
+    status: "open",
+    payoutStatus: null,
+    amountSats: 50000,
+    createdAt: 1_700_000_000,
+    details: null,
+  };
+
+  function renderSellerEscrows(orders: StoredHodlOrder[]) {
     fetchMock.mockImplementation(async (url: string) => ({
       ok: true,
       json: async () =>
-        url === "/api/lightning/hodl-orders"
-          ? { orders: [escrow] }
-          : { statuses: {} },
+        url === "/api/lightning/hodl-orders" ? { orders } : { statuses: {} },
     }));
     renderDashboard(BOB, [], sellerView);
+  }
 
-    expect(
-      await screen.findByRole("cell", { name: "21,000 sats" })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("cell", {
-        name: new Date(escrow.createdAt * 1000).toLocaleDateString(),
-      })
-    ).toBeInTheDocument();
-  });
+  it.each(["open", "cancelled"])(
+    "keeps %s escrow orders in history but out of seller metrics",
+    async (status) => {
+      renderSellerEscrows([{ ...escrow, status }]);
+
+      expect(
+        await screen.findByRole("cell", { name: "50,000 sats" })
+      ).toBeVisible();
+      expect(
+        screen.getByText("Total Sales").nextElementSibling
+      ).toHaveTextContent(/^0$/);
+      expect(
+        screen.getByText("Total Revenue").nextElementSibling
+      ).toHaveTextContent(/^0 sats$/);
+      expect(
+        screen.getByText("Top Product").nextElementSibling
+      ).toHaveTextContent("—");
+      expect(Line).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["accepted", "settled"])(
+    "counts only the funded %s escrow order in seller totals",
+    async (status) => {
+      const funded = {
+        ...escrow,
+        paymentHash: "b".repeat(64),
+        status,
+        amountSats: 21000,
+        createdAt: escrow.createdAt + 86400,
+      };
+      renderSellerEscrows([escrow, funded]);
+
+      expect(
+        await screen.findByRole("cell", { name: "21,000 sats" })
+      ).toBeVisible();
+      expect(
+        screen.getByRole("cell", {
+          name: new Date(funded.createdAt * 1000).toLocaleDateString(),
+        })
+      ).toBeVisible();
+      expect(
+        screen.getByText("Total Sales").nextElementSibling
+      ).toHaveTextContent(/^1$/);
+      expect(
+        screen.getByText("Total Revenue").nextElementSibling
+      ).toHaveTextContent("21,000 sats");
+      expect(
+        screen.getByText("Average Order Size").nextElementSibling
+      ).toHaveTextContent("21000 sats");
+      expect(screen.getByText("Lightning escrow order (×1)")).toBeVisible();
+      expect(
+        jest.mocked(Line).mock.lastCall?.[0].data.datasets[0]?.data
+      ).toEqual([21000]);
+    }
+  );
 });
 
 describe("OrdersDashboard own review", () => {
