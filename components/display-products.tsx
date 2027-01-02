@@ -8,7 +8,6 @@ import {
   ShopMapContext,
   FollowsContext,
   RelaysContext,
-  ReportsContext,
 } from "../utils/context/context";
 import ProductCard from "./utility-components/product-card";
 import DisplayProductModal from "./display-product-modal";
@@ -44,11 +43,7 @@ import {
   dedupeProductEvents,
   getProductEventKey,
 } from "@/utils/nostr/product-events";
-import {
-  getDirectFollowPubkeys,
-  getListingReportSignal,
-  summarizeReportEvents,
-} from "@/utils/nostr/report-moderation";
+import useListingReportSignal from "./utility-components/use-listing-report-signal";
 import {
   createStorageKey,
   storage,
@@ -100,7 +95,7 @@ const DisplayProducts = ({
   const profileMapContext = useContext(ProfileMapContext);
   const shopMapContext = useContext(ShopMapContext);
   const followsContext = useContext(FollowsContext);
-  const reportsContext = useContext(ReportsContext);
+  const reportSignalFor = useListingReportSignal();
   const relaysContext = useContext(RelaysContext);
 
   const sellerSearchContext = useMemo(
@@ -138,23 +133,6 @@ const DisplayProducts = ({
 
   const { nostr } = useContext(NostrContext);
   const { signer, pubkey: userPubkey } = useContext(SignerContext);
-  const directFollowPubkeys = useMemo(
-    () =>
-      getDirectFollowPubkeys(
-        followsContext.followList,
-        followsContext.firstDegreeFollowsLength
-      ),
-    [followsContext.followList, followsContext.firstDegreeFollowsLength]
-  );
-  const reportSummaries = useMemo(
-    () =>
-      summarizeReportEvents({
-        reportEvents: reportsContext.reportEvents,
-        directFollowPubkeys,
-        userPubkey,
-      }),
-    [reportsContext.reportEvents, directFollowPubkeys, userPubkey]
-  );
 
   const searchRelaysKey = Array.from(
     new Set([
@@ -662,10 +640,7 @@ const DisplayProducts = ({
                     href={getProductHref(productData)}
                     hydrateProfileFromRelays={Boolean(focusedPubkey)}
                     showListingVisibility={isMyListings}
-                    reportSignal={getListingReportSignal(
-                      productData,
-                      reportSummaries
-                    )}
+                    reportSignal={reportSignalFor(productData)}
                   />
                 )
               )}

@@ -5,6 +5,11 @@ import parseTags, {
 import { isProductDiscoverable } from "@/utils/parsers/product-filter-helpers";
 import ProductCard from "@/components/utility-components/product-card";
 import { getListingSlug } from "@/utils/url-slugs";
+import useListingReportSignal from "@/components/utility-components/use-listing-report-signal";
+import ListingReportGuard, {
+  ListingReportChip,
+} from "@/components/utility-components/listing-report-guard";
+import { SignerContext } from "@/components/utility-components/nostr-context-provider";
 import { useContext, useMemo, useState } from "react";
 import { ProductContext } from "@/utils/context/context";
 import { Pagination } from "@heroui/react";
@@ -26,6 +31,8 @@ export default function StorefrontProductGrid({
   layout,
   colors,
 }: StorefrontProductGridProps) {
+  const reportSignalFor = useListingReportSignal();
+  const { pubkey } = useContext(SignerContext);
   const [currentPage, setCurrentPage] = useState(1);
   const { productEvents } = useContext(ProductContext);
 
@@ -51,6 +58,7 @@ export default function StorefrontProductGrid({
   );
 
   const featuredProduct = layout === "featured" ? catalog[0] : undefined;
+  const featuredSignal = featuredProduct && reportSignalFor(featuredProduct);
   const remainingProducts =
     featuredProduct && page === 1 ? visibleProducts.slice(1) : visibleProducts;
 
@@ -64,64 +72,74 @@ export default function StorefrontProductGrid({
 
   return (
     <div id="products">
-      {layout === "featured" && featuredProduct && (
+      {layout === "featured" && featuredProduct && featuredSignal && (
         <div
           className="mb-8 overflow-hidden rounded-xl border-2"
           style={{ borderColor: colors.primary + "33" }}
         >
-          <div className="md:flex">
-            {featuredProduct.images && featuredProduct.images.length > 0 && (
-              <div className="md:w-1/2">
-                <RestrictedMedia
-                  product={featuredProduct}
-                  className="h-64 md:h-full"
-                >
-                  <img
-                    src={featuredProduct.images[0]}
-                    alt={featuredProduct.title}
-                    className="h-64 w-full object-cover md:h-full"
-                  />
-                </RestrictedMedia>
-              </div>
-            )}
-            <div className="flex flex-col justify-center p-8 md:w-1/2">
-              <span
-                className="mb-2 text-sm font-semibold tracking-wider uppercase"
-                style={{ color: colors.accent }}
-              >
-                Featured
-              </span>
-              <h2 className="text-2xl font-bold md:text-3xl">
-                {featuredProduct.title}
-              </h2>
-              {featuredProduct.summary && (
-                <p className="mt-3 opacity-70">{featuredProduct.summary}</p>
+          <ListingReportGuard
+            key={`${pubkey}:${featuredProduct.id}:${featuredSignal.level}`}
+            reportSignal={featuredSignal}
+          >
+            <div className="md:flex">
+              {featuredProduct.images && featuredProduct.images.length > 0 && (
+                <div className="md:w-1/2">
+                  <RestrictedMedia
+                    product={featuredProduct}
+                    className="h-64 md:h-full"
+                  >
+                    <img
+                      src={featuredProduct.images[0]}
+                      alt={featuredProduct.title}
+                      className="h-64 w-full object-cover md:h-full"
+                    />
+                  </RestrictedMedia>
+                </div>
               )}
-              <div className="mt-4">
+              <div className="flex flex-col justify-center p-8 md:w-1/2">
                 <span
-                  className="text-2xl font-bold"
+                  className="mb-2 text-sm font-semibold tracking-wider uppercase"
                   style={{ color: colors.accent }}
                 >
-                  {featuredProduct.currency === "sat" ||
-                  featuredProduct.currency === "sats"
-                    ? `${featuredProduct.totalCost} sats`
-                    : `${featuredProduct.totalCost} ${
-                        featuredProduct.currency?.toUpperCase() || "USD"
-                      }`}
+                  Featured
                 </span>
+                {featuredSignal.level !== "none" && (
+                  <div className="mb-2 flex items-center gap-2">
+                    <ListingReportChip signal={featuredSignal} />
+                  </div>
+                )}
+                <h2 className="text-2xl font-bold md:text-3xl">
+                  {featuredProduct.title}
+                </h2>
+                {featuredProduct.summary && (
+                  <p className="mt-3 opacity-70">{featuredProduct.summary}</p>
+                )}
+                <div className="mt-4">
+                  <span
+                    className="text-2xl font-bold"
+                    style={{ color: colors.accent }}
+                  >
+                    {featuredProduct.currency === "sat" ||
+                    featuredProduct.currency === "sats"
+                      ? `${featuredProduct.totalCost} sats`
+                      : `${featuredProduct.totalCost} ${
+                          featuredProduct.currency?.toUpperCase() || "USD"
+                        }`}
+                  </span>
+                </div>
+                <a
+                  href={`/listing/${getListingSlug(featuredProduct, allListings)}`}
+                  className="mt-6 inline-block rounded-lg px-6 py-3 text-center font-bold transition-transform hover:-translate-y-0.5"
+                  style={{
+                    backgroundColor: colors.primary,
+                    color: colors.secondary,
+                  }}
+                >
+                  View Product
+                </a>
               </div>
-              <a
-                href={`/listing/${getListingSlug(featuredProduct, allListings)}`}
-                className="mt-6 inline-block rounded-lg px-6 py-3 text-center font-bold transition-transform hover:-translate-y-0.5"
-                style={{
-                  backgroundColor: colors.primary,
-                  color: colors.secondary,
-                }}
-              >
-                View Product
-              </a>
             </div>
-          </div>
+          </ListingReportGuard>
         </div>
       )}
 
@@ -137,7 +155,11 @@ export default function StorefrontProductGrid({
           const href = `/listing/${slug}`;
           return (
             <div key={product.id || product.d}>
-              <ProductCard productData={product} href={href} />
+              <ProductCard
+                productData={product}
+                href={href}
+                reportSignal={reportSignalFor(product)}
+              />
             </div>
           );
         })}
