@@ -95,7 +95,20 @@ const UserProfilePage = () => {
   const { copied: isNPubCopied, copy: copyNPub } = useCopyToClipboard();
   const { copied: isNSecCopied, copy: copyNSec } = useCopyToClipboard();
   const [userNSec, setUserNSec] = useState("");
-  const [viewState, setViewState] = useState<"shown" | "hidden">("hidden");
+
+  // A key must never stay on screen for a different account.
+  useEffect(() => setUserNSec(""), [userPubkey]);
+
+  // Only decrypt the nsec when the user explicitly asks for it.
+  const decryptNSec = async () => {
+    if (!(signer instanceof NostrNSecSigner)) return "";
+    try {
+      return await signer._getNSec();
+    } catch (err) {
+      console.error(err);
+      return "";
+    }
+  };
 
   const profileContext = useContext(ProfileMapContext);
   const { cashuPubkey } = useContext(CashuWalletContext);
@@ -380,15 +393,14 @@ const UserProfilePage = () => {
                 )}
               </div>
 
-              {userNSec ? (
+              {signer instanceof NostrNSecSigner ? (
                 <div className="border-light-fg dark:border-dark-fg mx-auto mb-12 flex w-full max-w-2xl cursor-pointer flex-row items-center justify-center rounded-lg border-2 p-2">
                   <span
                     className="lg:text-md text-light-text dark:text-dark-text pr-2 text-[0.50rem] font-bold break-all sm:text-xs md:text-sm"
                     suppressHydrationWarning
                   >
-                    {viewState === "shown"
-                      ? userNSec
-                      : "***************************************************************"}
+                    {userNSec ||
+                      "***************************************************************"}
                   </span>
                   {isNSecCopied ? (
                     <CheckIcon
@@ -401,34 +413,24 @@ const UserProfilePage = () => {
                       width={15}
                       height={15}
                       className="text-light-text dark:text-dark-text flex-shrink-0 hover:text-purple-700 dark:hover:text-yellow-700"
-                      onClick={() => {
-                        void copyNSec(userNSec);
+                      onClick={async () => {
+                        const nsec = userNSec || (await decryptNSec());
+                        if (nsec) void copyNSec(nsec);
                       }}
                     />
                   )}
-                  {viewState === "shown" ? (
+                  {userNSec ? (
                     <EyeSlashIcon
                       className="text-light-text dark:text-dark-text h-6 w-6 flex-shrink-0 px-1 hover:text-purple-700 dark:hover:text-yellow-700"
                       onClick={() => {
-                        setViewState("hidden");
+                        setUserNSec("");
                       }}
                     />
                   ) : (
                     <EyeIcon
                       className="text-light-text dark:text-dark-text h-6 w-6 flex-shrink-0 px-1 hover:text-purple-700 dark:hover:text-yellow-700"
                       onClick={async () => {
-                        // Only decrypt nsec when user explicitly asks to see it.
-                        if (!userNSec && signer instanceof NostrNSecSigner) {
-                          try {
-                            const nsec = await (
-                              signer as NostrNSecSigner
-                            )._getNSec();
-                            setUserNSec(nsec);
-                          } catch (err) {
-                            console.error(err);
-                          }
-                        }
-                        setViewState("shown");
+                        setUserNSec(await decryptNSec());
                       }}
                     />
                   )}
