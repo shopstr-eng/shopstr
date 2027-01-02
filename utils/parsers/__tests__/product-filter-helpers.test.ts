@@ -240,6 +240,34 @@ describe("product-filter-helpers", () => {
       ).toBe(false);
     });
 
+    it.each(["eco bottle", "bottle eco", "bottle  hydrated"])(
+      "matches the words of %p in any order and across title and summary",
+      (query) => {
+        expect(productSatisfiesSearchFilter(mockProduct, query)).toBe(true);
+      }
+    );
+
+    it("needs every word to match", () => {
+      expect(productSatisfiesSearchFilter(mockProduct, "eco laptop")).toBe(
+        false
+      );
+    });
+
+    it("matches a seller name together with a word of the title", () => {
+      const sellerContext = {
+        shopData: new Map([
+          [mockProduct.pubkey, { content: { name: "Bitcoin Roasters" } }],
+        ]),
+      };
+      expect(
+        productSatisfiesSearchFilter(
+          mockProduct,
+          "roasters bottle",
+          sellerContext
+        )
+      ).toBe(true);
+    });
+
     it("should match by exact numeric price", () => {
       expect(productSatisfiesSearchFilter(mockProduct, "25")).toBe(true);
     });

@@ -82,7 +82,8 @@ export const getNip19SearchType = (query: string) =>
 
 /**
  * Checks if a product satisfies the search filter.
- * Supports Nip-19 addresses (naddr1, npub1) and text-based search in title/summary/seller metadata.
+ * Supports Nip-19 addresses (naddr1, npub1) and text-based search: every word must appear in the
+ * title, summary or seller metadata, in any order.
  * Also supports numeric price matching.
  * @param productData - The product to check.
  * @param selectedSearch - The search query string.
@@ -131,24 +132,15 @@ export const productSatisfiesSearchFilter = (
   }
 
   try {
-    const re = new RegExp(escapeRegExp(normalizedSearch), "i");
-
-    // Match in title
-    const titleMatch = productData.title.match(re);
-    if (titleMatch && titleMatch.length > 0) return true;
-
-    // Match in summary
-    if (productData.summary) {
-      const summaryMatch = productData.summary.match(re);
-      if (summaryMatch && summaryMatch.length > 0) return true;
-    }
-
-    // Match seller profile/shop metadata
-    if (
-      getSellerSearchFields(productData.pubkey, sellerContext).some((field) =>
-        re.test(field)
-      )
-    ) {
+    const words = normalizedSearch
+      .split(/\s+/)
+      .map((word) => new RegExp(escapeRegExp(word), "i"));
+    const fields = [
+      productData.title,
+      productData.summary ?? "",
+      ...getSellerSearchFields(productData.pubkey, sellerContext),
+    ];
+    if (words.every((word) => fields.some((field) => word.test(field)))) {
       return true;
     }
 
