@@ -1,7 +1,9 @@
 import {
   Mint as CashuMint,
   Wallet as CashuWallet,
+  OutputData,
   getEncodedToken,
+  type SerializedOutputData,
 } from "@cashu/cashu-ts";
 import { generateSecretKey, nip19 } from "nostr-tools";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -86,11 +88,88 @@ export async function swapCashuPayment(
 export async function mintPaidQuote(
   mintUrl: string,
   quoteId: string,
-  amount: number
+  amount: number,
+  saveOutputs: (
+    keysetId: string,
+    outputs: SerializedOutputData[]
+  ) => Promise<void>,
+  savedOutputs?: {
+    keysetId: string;
+    outputs: SerializedOutputData[];
+  } | null
 ): Promise<string> {
   const wallet = new CashuWallet(new CashuMint(mintUrl));
   await wallet.loadMint();
-  const proofs = await wallet.mintProofsBolt11(amount, quoteId);
+  // A timed-out mint can still finish after its reply is lost. Reusing its
+  // blinded outputs keeps that request and this retry recoverable together.
+  const outputType =
+    savedOutputs?.keysetId === wallet.keysetId
+      ? {
+          type: "custom" as const,
+          data: savedOutputs.outputs.map(OutputData.deserialize),
+        }
+      : undefined;
+  const preview = await wallet.prepareMint(
+    "bolt11",
+    amount,
+    {
+      quote: quoteId,
+    },
+    undefined,
+    outputType
+  );
+  // Save the secrets before the mint can consume the quote. A later request
+  // can recover issued signatures via NUT-09 after a process crash.
+  await saveOutputs(
+    preview.keysetId,
+    preview.outputData.map(OutputData.serialize)
+  );
+  const proofs = await wallet.completeMint(preview);
+  return getEncodedToken({ mint: mintUrl, proofs, unit: "sat" });
+}
+
+/** Recover the exact proofs whose blinded outputs were saved before minting. */
+export async function restoreMintedQuote(
+  mintUrl: string,
+  keysetId: string,
+  serializedOutputs: SerializedOutputData[],
+  expectedAmount: number
+): Promise<string> {
+  if (serializedOutputs.length === 0) {
+    throw new Error("No prepared mint outputs were saved");
+  }
+  const wallet = new CashuWallet(new CashuMint(mintUrl));
+  await wallet.loadMint();
+  // loadMint may omit keys for an inactive keyset after rotation.
+  await wallet.keyChain.ensureKeysetKeys(keysetId);
+  const outputData = serializedOutputs.map(OutputData.deserialize);
+  if (outputData.some((output) => output.blindedMessage.id !== keysetId)) {
+    throw new Error("Saved mint outputs have a mismatched keyset");
+  }
+  const restored = await wallet.mint.restore({
+    outputs: outputData.map((output) => output.blindedMessage),
+  });
+  const signatures = new Map(
+    restored.outputs.map((output, index) => [
+      output.B_,
+      restored.signatures[index],
+    ])
+  );
+  const keyset = wallet.getKeyset(keysetId);
+  const proofs = outputData.map((output) => {
+    const signature = signatures.get(output.blindedMessage.B_);
+    if (
+      !signature ||
+      signature.id !== keysetId ||
+      signature.amount.toString() !== output.blindedMessage.amount.toString()
+    ) {
+      throw new Error("Mint did not restore all expected payment proofs");
+    }
+    return output.toProof(signature, keyset);
+  });
+  if (sumProofAmounts(proofs) !== expectedAmount) {
+    throw new Error("Restored payment amount does not match the invoice");
+  }
   return getEncodedToken({ mint: mintUrl, proofs, unit: "sat" });
 }
 

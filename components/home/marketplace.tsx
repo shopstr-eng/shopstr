@@ -35,6 +35,8 @@ import {
   ReportsContext,
 } from "@/utils/context/context";
 import DisplayProducts from "../display-products";
+import { AgeGateTrigger } from "@/components/age-restriction/age-gate-host";
+import { sellerAgeThreshold } from "@/utils/age-restriction";
 import LocationDropdown from "../utility-components/dropdowns/location-dropdown";
 import { ProfileWithDropdown } from "@/components/utility-components/profile/profile-dropdown";
 import { CATEGORIES, SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
@@ -44,7 +46,7 @@ import parseTags, {
 } from "@/utils/parsers/product-parser-functions";
 import SignInModal from "../sign-in/SignInModal";
 import ShopstrSwitch from "../utility-components/shopstr-switch";
-import { ShopProfile } from "../../utils/types/types";
+import { ProfileData, ShopProfile } from "../../utils/types/types";
 import SideShopNav from "./side-shop-nav";
 import {
   RawEventModal,
@@ -57,13 +59,28 @@ import {
   isNpub,
 } from "@/utils/url-slugs";
 import { useDebounce } from "@/utils/hooks/useDebounce";
+import { ProductSortOption } from "@/utils/parsers/product-filter-helpers";
+import {
+  createStorageKey,
+  storage,
+  STORAGE_KEY_PREFIXES,
+  STORAGE_KEYS,
+} from "@/utils/storage";
 import { isThumbUp, ratingLabel } from "@/utils/parsers/product-reviews";
+import { getCountedRatings } from "@/utils/parsers/review-parser-functions";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
 import {
   getProfileReportSignal,
   getReportModerationLabel,
   summarizeReportEvents,
 } from "@/utils/nostr/report-moderation";
+
+function getMerchantQuality(averageScore: number): string {
+  if (averageScore >= 0.75) return "Trustworthy";
+  if (averageScore >= 0.5) return "Solid";
+  if (averageScore >= 0.25) return "Questionable";
+  return "Don't trust, don't bother verifying";
+}
 
 export function normalizeNpub(
   npub: string | string[] | undefined
@@ -86,6 +103,19 @@ export function normalizeNpub(
   return null;
 }
 
+function findShopPubkey(
+  slug: string,
+  profileData: Map<string, ProfileData>
+): string | undefined {
+  if (!isNpub(slug)) return findPubkeyByProfileSlug(slug, profileData);
+  try {
+    const decoded = nip19.decode(slug);
+    return decoded.type === "npub" ? decoded.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function MarketplacePage({
   focusedPubkey,
   setFocusedPubkey,
@@ -104,23 +134,64 @@ function MarketplacePage({
   const [categorySearch, setCategorySearch] = useState("");
   const [selectedLocation, setSelectedLocation] = useState("");
   const [selectedSearch, setSelectedSearch] = useState("");
+  const [sortBy, setSortBy] = useState<ProductSortOption>("newest");
+  const [loadedSortKey, setLoadedSortKey] = useState<string | null>(null);
   const debouncedSearch = useDebounce(selectedSearch, 500);
+
+  const sortStorageKey = focusedPubkey
+    ? createStorageKey(STORAGE_KEY_PREFIXES.MARKETPLACE_SORT, focusedPubkey)
+    : STORAGE_KEYS.MARKETPLACE_SORT_GENERAL;
+  const isSortReady = loadedSortKey === sortStorageKey;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const savedSort = storage.getSessionItem(sortStorageKey);
+    const validSortOptions: readonly ProductSortOption[] = [
+      "newest",
+      "oldest",
+      "price-asc",
+      "price-desc",
+      "title-asc",
+    ];
+    setSortBy(
+      validSortOptions.includes(savedSort as ProductSortOption)
+        ? (savedSort as ProductSortOption)
+        : "newest"
+    );
+    setLoadedSortKey(sortStorageKey);
+  }, [sortStorageKey]);
+
+  const handleSortChange = (nextSort: ProductSortOption) => {
+    setSortBy(nextSort);
+    if (typeof window !== "undefined") {
+      storage.setSessionItem(sortStorageKey, nextSort);
+    }
+  };
+
+  const sortSelect = (
+    <Select
+      aria-label="Sort products"
+      className="text-light-text dark:text-dark-text w-full shrink-0 sm:w-[180px]"
+      selectedKeys={[sortBy]}
+      onChange={(event) => {
+        if (event.target.value) {
+          handleSortChange(event.target.value as ProductSortOption);
+        }
+      }}
+    >
+      <SelectItem key="newest">Newest</SelectItem>
+      <SelectItem key="oldest">Oldest</SelectItem>
+      <SelectItem key="price-asc">Price: Low to High</SelectItem>
+      <SelectItem key="price-desc">Price: High to Low</SelectItem>
+      <SelectItem key="title-asc">Name: A–Z</SelectItem>
+    </Select>
+  );
+
   const { isOpen, onOpen, onClose } = useDisclosure();
 
   const [wotFilter, setWotFilter] = useState(false);
 
-  const [merchantReview, setMerchantReview] = useState(0);
-  const [merchantQuality, setMerchantQuality] = useState("");
   const [filteredProducts, setFilteredProducts] = useState<ProductData[]>([]);
-  const [productReviewMap, setProductReviewMap] = useState(
-    new Map<string, Map<string, string[][]>>()
-  );
-  const [isFetchingReviews, setIsFetchingReviews] = useState(false);
-
-  const [shopBannerURL, setShopBannerURL] = useState("");
-  const [shopAbout, setShopAbout] = useState("");
-  const [isFetchingShop, setIsFetchingShop] = useState(false);
-  const [rawEvent, setRawEvent] = useState<Event | undefined>(undefined);
   const [showRawEventModal, setShowRawEventModal] = useState(false);
   const [showEventIdModal, setShowEventIdModal] = useState(false);
 
@@ -134,6 +205,23 @@ function MarketplacePage({
   const reportsContext = useContext(ReportsContext);
   const productEventContext = useContext(ProductContext);
   const profileMapContext = useContext(ProfileMapContext);
+
+  // This page stays mounted between shops, so read everything about the open
+  // shop from its pubkey. Copies in state would show up on the next shop.
+  const shopProfile: ShopProfile | undefined =
+    shopMapContext.shopData.get(focusedPubkey);
+  const shopBannerURL = shopProfile?.content.ui?.banner ?? "";
+  const shopAbout = shopProfile?.content.about ?? "";
+  const rawEvent = shopProfile?.event;
+  const productReviewMap = reviewsContext.productReviewsData.get(focusedPubkey);
+  const merchantScores =
+    reviewsContext.merchantReviewsData.get(focusedPubkey) ?? [];
+  const merchantReview =
+    merchantScores.length > 0
+      ? merchantScores.reduce((a, b) => a + b, 0) / merchantScores.length
+      : 0;
+  const merchantQuality =
+    merchantScores.length > 0 ? getMerchantQuality(merchantReview) : "";
 
   const { pubkey: userPubkey, isLoggedIn: loggedIn } =
     useContext(SignerContext);
@@ -173,24 +261,14 @@ function MarketplacePage({
   useEffect(() => {
     const slug = normalizeNpub(router.query.npub);
 
-    if (!slug) return;
-
-    let pubkey: string | undefined;
-
-    if (isNpub(slug)) {
-      try {
-        const decoded = nip19.decode(slug);
-        if (decoded.type === "npub" && typeof decoded.data === "string") {
-          pubkey = decoded.data;
-        } else {
-          return;
-        }
-      } catch {
-        return;
-      }
-    } else {
-      pubkey = findPubkeyByProfileSlug(slug, profileMapContext.profileData);
+    // Going back to /marketplace leaves the shop that was open.
+    if (!slug) {
+      setFocusedPubkey("");
+      setSelectedSection("");
+      return;
     }
+
+    const pubkey = findShopPubkey(slug, profileMapContext.profileData);
 
     if (pubkey) {
       setFocusedPubkey(pubkey);
@@ -202,6 +280,14 @@ function MarketplacePage({
     const currentSlug = normalizeNpub(router.query.npub);
 
     if (!focusedPubkey || profileMapContext.isLoading || !currentSlug) return;
+
+    // Right after moving to another shop, focusedPubkey is still the previous
+    // one. Rewriting the URL for it would send the buyer back there.
+    const urlPubkey = findShopPubkey(
+      currentSlug,
+      profileMapContext.profileData
+    );
+    if (urlPubkey && urlPubkey !== focusedPubkey) return;
 
     const canonicalSlug = getProfileSlug(
       focusedPubkey,
@@ -219,65 +305,6 @@ function MarketplacePage({
     profileMapContext.profileData,
     router.query.npub,
   ]);
-
-  useEffect(() => {
-    setIsFetchingReviews(true);
-    if (
-      focusedPubkey &&
-      reviewsContext.merchantReviewsData.has(focusedPubkey) &&
-      typeof reviewsContext.merchantReviewsData.get(focusedPubkey) !=
-        "undefined" &&
-      reviewsContext.productReviewsData.has(focusedPubkey) &&
-      typeof reviewsContext.productReviewsData.get(focusedPubkey) != "undefined"
-    ) {
-      const merchantScoresMap = reviewsContext.merchantReviewsData;
-      const productReviewMap =
-        reviewsContext.productReviewsData.get(focusedPubkey);
-      if (merchantScoresMap && productReviewMap) {
-        for (const [pubkey, scores] of merchantScoresMap.entries()) {
-          if (pubkey === focusedPubkey) {
-            const averageScore =
-              scores.reduce((a, b) => a + b, 0) / scores.length;
-            setMerchantReview(averageScore);
-          }
-        }
-        setProductReviewMap(productReviewMap);
-      }
-    }
-    setIsFetchingReviews(false);
-  }, [focusedPubkey, reviewsContext]);
-
-  useEffect(() => {
-    if (!reviewsContext.merchantReviewsData.has(focusedPubkey)) {
-      setMerchantQuality("");
-    } else if (merchantReview >= 0.75) {
-      setMerchantQuality("Trustworthy");
-    } else if (merchantReview >= 0.5) {
-      setMerchantQuality("Solid");
-    } else if (merchantReview >= 0.25) {
-      setMerchantQuality("Questionable");
-    } else {
-      setMerchantQuality("Don't trust, don't bother verifying");
-    }
-  }, [reviewsContext, merchantReview]);
-
-  useEffect(() => {
-    setIsFetchingShop(true);
-    if (
-      focusedPubkey &&
-      shopMapContext.shopData.has(focusedPubkey) &&
-      typeof shopMapContext.shopData.get(focusedPubkey) != "undefined"
-    ) {
-      const shopProfile: ShopProfile | undefined =
-        shopMapContext.shopData.get(focusedPubkey);
-      if (shopProfile) {
-        setShopBannerURL(shopProfile.content.ui.banner);
-        setShopAbout(shopProfile.content.about);
-        setRawEvent(shopProfile.event);
-      }
-    }
-    setIsFetchingShop(false);
-  }, [focusedPubkey, shopMapContext]);
 
   useEffect(() => {
     setIsFetchingFollows(followsContext.isLoading);
@@ -339,7 +366,7 @@ function MarketplacePage({
       <div className="space-y-4">
         {filteredProducts.map((product) => {
           const productReviews = product.d
-            ? productReviewMap.get(product.d)
+            ? productReviewMap?.get(product.d)
             : undefined;
           const isExpired = product.expiration
             ? Date.now() / 1000 > product.expiration
@@ -392,23 +419,25 @@ function MarketplacePage({
                       </div>
                       <div className="flex flex-col">
                         <div className="mb-1 flex flex-wrap gap-2">
-                          {reviewData.map(([_, value, category], index) => {
-                            if (category === undefined) return null;
-                            return (
+                          {/* Same ratings as the product page: invalid
+                              values dropped, and the unrated 0s of an
+                              old-form review left out. */}
+                          {[...getCountedRatings(reviewData).entries()].map(
+                            ([category, value]) => (
                               <Chip
-                                key={index}
+                                key={category}
                                 className={`text-light-text dark:text-dark-text ${
-                                  isThumbUp(Number(value))
+                                  isThumbUp(value)
                                     ? "bg-green-500"
                                     : "bg-red-500"
                                 }`}
                               >
                                 {`${ratingLabel(category)}: ${
-                                  isThumbUp(Number(value)) ? "👍" : "👎"
+                                  isThumbUp(value) ? "👍" : "👎"
                                 }`}
                               </Chip>
-                            );
-                          })}
+                            )
+                          )}
                         </div>
                         {reviewData.map(([category, value], index) => {
                           if (category === "comment" && value !== "") {
@@ -437,30 +466,44 @@ function MarketplacePage({
 
   return (
     <div className="mx-auto w-full">
+      <AgeGateTrigger
+        enabled={Boolean(focusedPubkey)}
+        threshold={sellerAgeThreshold(
+          productEventContext.productEvents
+            .filter((event) => event.pubkey === focusedPubkey)
+            .map(parseTags)
+            .filter((product): product is ProductData => Boolean(product))
+        )}
+        sellerPubkey={focusedPubkey}
+        source="store"
+      />
       <div className="bg-light-bg dark:bg-dark-bg flex max-w-[100%] flex-col px-3 pb-2">
-        {shopBannerURL != "" && focusedPubkey != "" && !isFetchingShop ? (
+        {shopBannerURL != "" && focusedPubkey != "" ? (
           <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div ref={searchBarRef} className="w-full sm:order-2 sm:w-auto">
-              <Input
-                className="text-light-text dark:text-dark-text"
-                isClearable
-                placeholder="Search by name, price, or seller"
-                value={selectedSearch}
-                startContent={<MagnifyingGlassIcon height={"1em"} />}
-                endContent={
-                  <Tooltip
-                    content="You can also search by Nostr identifier (naddr1… or npub1…)"
-                    placement="bottom"
-                  >
-                    <InformationCircleIcon className="h-4 w-4 cursor-default text-gray-400" />
-                  </Tooltip>
-                }
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setSelectedSearch(value);
-                }}
-                onClear={() => setSelectedSearch("")}
-              />
+            <div className="flex w-full flex-col gap-2 sm:order-2 sm:w-auto sm:flex-row sm:items-center">
+              <div ref={searchBarRef} className="w-full sm:w-auto">
+                <Input
+                  className="text-light-text dark:text-dark-text"
+                  isClearable
+                  placeholder="Search by name, price, or seller"
+                  value={selectedSearch}
+                  startContent={<MagnifyingGlassIcon height={"1em"} />}
+                  endContent={
+                    <Tooltip
+                      content="You can also search by Nostr identifier (naddr1… or npub1…)"
+                      placement="bottom"
+                    >
+                      <InformationCircleIcon className="h-4 w-4 cursor-default text-gray-400" />
+                    </Tooltip>
+                  }
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setSelectedSearch(value);
+                  }}
+                  onClear={() => setSelectedSearch("")}
+                />
+              </div>
+              {sortSelect}
             </div>
 
             <div className="flex gap-1 sm:order-1">
@@ -470,6 +513,7 @@ function MarketplacePage({
                   setSelectedCategories(new Set<string>([]));
                   setSelectedLocation("");
                   setSelectedSearch("");
+                  handleSortChange("newest");
                   setSelectedSection("shop");
                 }}
               >
@@ -620,6 +664,7 @@ function MarketplacePage({
                   setSelectedLocation(event.target.value);
                 }}
               />
+              {sortSelect}
               {!isFetchingFollows && hasTrustGraph ? (
                 <ShopstrSwitch
                   wotFilter={wotFilter}
@@ -651,6 +696,8 @@ function MarketplacePage({
             selectedCategories={selectedCategories}
             selectedLocation={selectedLocation}
             selectedSearch={debouncedSearch}
+            sortBy={sortBy}
+            isSortReady={isSortReady}
             wotFilter={wotFilter}
             setCategories={setCategories}
             onFilteredProductsChange={handleFilteredProductsChange}
@@ -663,7 +710,7 @@ function MarketplacePage({
             <p className="text-base">{shopAbout}</p>
           </div>
         )}
-        {selectedSection === "reviews" && !isFetchingReviews && (
+        {selectedSection === "reviews" && (
           <div className="text-light-text dark:text-dark-text flex w-full flex-col justify-start bg-transparent px-4 py-8">
             <h2 className="pb-2 text-2xl font-bold">Reviews</h2>
             {merchantQuality !== "" ? (

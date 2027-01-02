@@ -24,9 +24,12 @@
     "test": "jest",
     "test:ci": "jest --ci --runInBand",
     "test:coverage": "jest --coverage --ci --runInBand",
-    "test:integration": "RUN_TESTCONTAINERS=1 jest utils/db/__tests__/db-service.test.ts --runInBand",
+    "test:integration": "RUN_TESTCONTAINERS=1 jest --runInBand --runTestsByPath utils/db/__tests__/db-service.test.ts mcp/tools/__tests__/purchase-tools.postgres.test.ts",
     "test:watch": "jest --watch",
     "test:dependency-compat": "node --test scripts/dependency-compat.test.cjs",
+    "db:migrate-from-replit": "node scripts/migrate-replit-db-to-neon.mjs",
+    "domains:register-existing": "node scripts/register-existing-custom-domains.mjs",
+    "db:schema-setup": "node scripts/run-schema-setup.mjs",
     "prepare": "husky",
     "pre-commit": "node scripts/run-staged-checks.mjs",
     "audit:deps": "npm audit --audit-level=high && npm audit --prefix packages/shopstr-mcp --audit-level=high"
@@ -101,7 +104,7 @@
     "brace-expansion@^2": "2.1.7",
     "brace-expansion@>=3.0.0 <6.0.0": "5.0.12",
     "qs": "6.17.1",
-    "ws": "8.23.1",
+    "ws": "8.23.4",
     "fast-uri": "3.1.9",
     "hono": "4.13.16",
     "body-parser": "2.4.0",
@@ -121,7 +124,9 @@
     "@babel/core": "7.29.7",
     "@humanfs/node": "0.16.8",
     "protobufjs": "7.6.6",
-    "js-yaml": "4.3.2"
+    "js-yaml": "4.3.3",
+    "jsdom": "27.4.0",
+    "parse5": "8.1.1"
   },
   "resolutions": {
     "@types/react": "19.2.17",

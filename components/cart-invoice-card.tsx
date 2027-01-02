@@ -151,6 +151,8 @@ import {
   STORAGE_KEYS,
   STORAGE_KEY_PREFIXES,
 } from "@/utils/storage";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
+import { getListingAgeThreshold } from "@/utils/age-restriction";
 import {
   CART_LISTINGS_CHANGED,
   type CartListingUpdate,
@@ -333,6 +335,9 @@ export default function CartInvoiceCard({
         const cartItems = products.map((p: any) => ({
           title: p.title || p.productName,
           image: p.images?.[0] || "",
+          ageRestriction: getListingAgeThreshold(p),
+          contentWarning: p.contentWarning,
+          pubkey: p.pubkey,
           amount: String(currentProductTotalsInSats[p.id] || 0),
           currency: "sats",
           quantity: quantities[p.id] || 1,
@@ -466,7 +471,9 @@ export default function CartInvoiceCard({
     [shippingTypes]
   );
 
-  const [requiredInfo, setRequiredInfo] = useState("");
+  const productsRequiringInfo = products.filter((product) =>
+    product.required?.trim()
+  );
   const defaultSavedAddress = useMemo(
     () =>
       savedAddresses.find((address) => address.isDefault) ||
@@ -479,16 +486,6 @@ export default function CartInvoiceCard({
     setCurrentProductTotalsInSats(productTotalsInSats);
     setTotalCost(subtotalCost);
   }, [productTotalsInSats, subtotalCost]);
-
-  useEffect(() => {
-    if (products && products.length > 0) {
-      const requiredFields = products
-        .map((product) => product.required)
-        .filter((field) => field)
-        .join(", ");
-      setRequiredInfo(requiredFields);
-    }
-  }, [products]);
 
   useEffect(() => {
     const loadSavedAddresses = () => {
@@ -544,6 +541,9 @@ export default function CartInvoiceCard({
   }
 
   const isFormValid =
+    productsRequiringInfo.every((product) =>
+      watchedValues[`required_${product.id}`]?.trim()
+    ) &&
     Object.keys(selectedPickupLocations).length ===
       productsWithPickupLocations.length &&
     (formType === "contact" ||
@@ -558,8 +558,7 @@ export default function CartInvoiceCard({
           ) &&
           watchedValues["State/Province"]?.trim() &&
           watchedValues.Country?.trim() &&
-          (!saveDetails || saveAddressLabel.trim()) &&
-          (!requiredInfo || watchedValues.Required?.trim())
+          (!saveDetails || saveAddressLabel.trim())
         )));
 
   const generateNewKeys = async () => {
@@ -643,7 +642,7 @@ export default function CartInvoiceCard({
       messageOptions = {
         isOrder: true,
         type: 4,
-        orderAmount: messageAmount ? messageAmount : totalCost,
+        orderAmount: messageAmount,
         orderId,
         productData: product,
         quantity,
@@ -668,7 +667,7 @@ export default function CartInvoiceCard({
       messageOptions = {
         isOrder: true,
         type: 1,
-        orderAmount: messageAmount ? messageAmount : totalCost,
+        orderAmount: messageAmount,
         orderId,
         productData: product,
         quantity,
@@ -859,11 +858,6 @@ export default function CartInvoiceCard({
           throw new Error("Required contact fields are missing");
         }
       }
-      if ("Required" in data && data["Required"] !== "") {
-        if (!data["Required"]?.trim()) {
-          throw new Error("Required fields are missing");
-        }
-      }
     }
   };
 
@@ -1024,11 +1018,13 @@ export default function CartInvoiceCard({
       if (price < 1) {
         throw new Error("Total price is less than 1 sat.");
       }
-      const commonData = {
-        additionalInfo: data["Required"],
-      };
-
-      let paymentData: any = commonData;
+      const answers = new Map(
+        productsRequiringInfo.map((product) => [
+          product.id,
+          data[`required_${product.id}`]?.trim(),
+        ])
+      );
+      let paymentData: any = { answers };
 
       if (formType === "shipping" || formType === "combined") {
         paymentData = {
@@ -1126,7 +1122,7 @@ export default function CartInvoiceCard({
                   ]
                     .filter(Boolean)
                     .join("\n"),
-                  additionalInfo: data.Required,
+                  additionalInfo: answers.get(product.id),
                 },
               },
             };
@@ -1704,7 +1700,7 @@ export default function CartInvoiceCard({
       });
       const title = product.title;
       const pubkey = product.pubkey;
-      const required = product.required;
+      const additionalInfo = data.answers.get(product.id);
       const tokenAmount = productTotals[product.id] || 0;
       if (tokenAmount < 1) {
         throw new Error("Failed to calculate cart totals for payment.");
@@ -2020,18 +2016,19 @@ export default function CartInvoiceCard({
       }
 
       // Step 3: Send additional info message
-      if (required && required !== "" && data.additionalInfo) {
+      if (additionalInfo) {
         // Add delay before additional info message
         await new Promise((resolve) => setTimeout(resolve, 500));
 
         const additionalMessage =
-          "Additional customer information: " + data.additionalInfo;
+          "Additional customer information: " + additionalInfo;
         try {
           await sendPaymentAndContactMessage({
             pubkeyToReceiveMessage: pubkey,
             message: additionalMessage,
             product,
             orderId,
+            messageAmount: tokenAmount,
             keys: orderKeys,
             donationAmountValue: donationAmount,
             donationPercentageValue: donationPercentage,
@@ -2061,6 +2058,7 @@ export default function CartInvoiceCard({
           message: contactMessage,
           product,
           orderId,
+          messageAmount: tokenAmount,
           keys: orderKeys,
           address,
           donationAmountValue: donationAmount,
@@ -2082,6 +2080,7 @@ export default function CartInvoiceCard({
             product,
             isReceipt: true,
             orderId,
+            messageAmount: tokenAmount,
             keys: orderKeys,
             address,
             donationAmountValue: donationAmount,
@@ -2113,6 +2112,7 @@ export default function CartInvoiceCard({
             product,
             isReceipt: true,
             orderId,
+            messageAmount: tokenAmount,
             keys: orderKeys,
             pickup: pickupLocation,
             donationAmountValue: donationAmount,
@@ -2131,6 +2131,7 @@ export default function CartInvoiceCard({
           product,
           isReceipt: true,
           orderId,
+          messageAmount: tokenAmount,
           keys: orderKeys,
           address,
           pickup: pickupLocation,
@@ -2740,11 +2741,17 @@ export default function CartInvoiceCard({
           </div>
         ))}
 
-        {formType !== "contact" && requiredInfo && (
+        {productsRequiringInfo.map((product) => (
           <Controller
-            name="Required"
+            key={product.id}
+            name={`required_${product.id}`}
             control={formControl}
-            rules={{ required: "Additional information is required." }}
+            defaultValue=""
+            shouldUnregister
+            rules={{
+              validate: (value) =>
+                !!value?.trim() || "Additional information is required.",
+            }}
             render={({
               field: { onChange, onBlur, value },
               fieldState: { error },
@@ -2752,11 +2759,8 @@ export default function CartInvoiceCard({
               <Input
                 variant="bordered"
                 fullWidth={true}
-                label={
-                  <span>
-                    Enter {requiredInfo} <span className="text-red-500">*</span>
-                  </span>
-                }
+                label={`${product.title} - ${product.required}`}
+                isRequired
                 labelPlacement="inside"
                 isInvalid={!!error}
                 errorMessage={error?.message}
@@ -2766,7 +2770,7 @@ export default function CartInvoiceCard({
               />
             )}
           />
-        )}
+        ))}
       </div>
     );
   };
@@ -2783,11 +2787,13 @@ export default function CartInvoiceCard({
               <div className="mb-6 space-y-4">
                 {products.map((product) => (
                   <div key={product.id} className="flex items-center space-x-4">
-                    <Image
-                      src={product.images[0]}
-                      alt={product.title}
-                      className="h-16 w-16 rounded-lg object-cover"
-                    />
+                    <RestrictedMedia product={product}>
+                      <Image
+                        src={product.images[0]}
+                        alt={product.title}
+                        className="h-16 w-16 rounded-lg object-cover"
+                      />
+                    </RestrictedMedia>
                     <div className="flex-1">
                       <h3 className="font-medium">{product.title}</h3>
                       {product.selectedSize && (
@@ -3024,11 +3030,13 @@ export default function CartInvoiceCard({
             <div className="mb-6 space-y-4">
               {products.map((product) => (
                 <div key={product.id} className="flex items-center space-x-4">
-                  <Image
-                    src={product.images[0]}
-                    alt={product.title}
-                    className="h-16 w-16 rounded-lg object-cover"
-                  />
+                  <RestrictedMedia product={product}>
+                    <Image
+                      src={product.images[0]}
+                      alt={product.title}
+                      className="h-16 w-16 rounded-lg object-cover"
+                    />
+                  </RestrictedMedia>
                   <div className="flex-1">
                     <h3 className="font-medium">{product.title}</h3>
                     {product.selectedSize && (

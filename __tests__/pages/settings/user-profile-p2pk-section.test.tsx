@@ -23,59 +23,55 @@ jest.mock("nostr-tools", () => ({
   nip19: { decode: jest.fn(), encode: jest.fn() },
 }));
 
-jest.mock(
-  "@heroui/react",
-  () => {
-    const React = require("react");
-    return {
-      Button: ({ children, onClick, type, isLoading }: any) =>
-        React.createElement(
-          "button",
-          { onClick, type, disabled: !!isLoading },
-          children
-        ),
-      Textarea: ({ label, value, onChange, onBlur }: any) =>
-        React.createElement("textarea", {
+jest.mock("@heroui/react", () => {
+  const React = require("react");
+  return {
+    Button: ({ children, onClick, type, isLoading }: any) =>
+      React.createElement(
+        "button",
+        { onClick, type, disabled: !!isLoading },
+        children
+      ),
+    Textarea: ({ label, value, onChange, onBlur }: any) =>
+      React.createElement("textarea", {
+        "aria-label": label,
+        value: value ?? "",
+        onChange,
+        onBlur,
+      }),
+    Input: ({
+      label,
+      value,
+      onChange,
+      onBlur,
+      type = "text",
+      isInvalid,
+      errorMessage,
+      placeholder,
+    }: any) =>
+      React.createElement(
+        "div",
+        null,
+        React.createElement("input", {
+          "aria-invalid": isInvalid ? "true" : undefined,
           "aria-label": label,
+          placeholder,
+          type,
           value: value ?? "",
           onChange,
           onBlur,
         }),
-      Input: ({
-        label,
-        value,
-        onChange,
-        onBlur,
-        type = "text",
-        isInvalid,
-        errorMessage,
-        placeholder,
-      }: any) =>
-        React.createElement(
-          "div",
-          null,
-          React.createElement("input", {
-            "aria-invalid": isInvalid ? "true" : undefined,
-            "aria-label": label,
-            placeholder,
-            type,
-            value: value ?? "",
-            onChange,
-            onBlur,
-          }),
-          isInvalid && errorMessage
-            ? React.createElement("span", null, errorMessage)
-            : null
-        ),
-      Image: ({ src, alt }: any) => React.createElement("img", { src, alt }),
-      Select: ({ label, children }: any) =>
-        React.createElement("select", { "aria-label": label }, children),
-      SelectItem: ({ children }: any) =>
-        React.createElement("option", null, children),
-    };
-  },
-  { virtual: true }
-);
+        isInvalid && errorMessage
+          ? React.createElement("span", null, errorMessage)
+          : null
+      ),
+    Image: ({ src, alt }: any) => React.createElement("img", { src, alt }),
+    Select: ({ label, children }: any) =>
+      React.createElement("select", { "aria-label": label }, children),
+    SelectItem: ({ children }: any) =>
+      React.createElement("option", null, children),
+  };
+});
 
 jest.mock("@heroicons/react/24/outline", () => ({
   CheckIcon: () => null,

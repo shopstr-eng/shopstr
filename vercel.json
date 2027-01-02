@@ -1,0 +1,39 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build",
+  "crons": [
+    {
+      "path": "/api/lightning/sync-hodl-orders",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/custom-domain-verify",
+      "schedule": "*/5 * * * *"
+    }
+  ],
+  "functions": {
+    "pages/api/mcp/index.ts": {
+      "maxDuration": 60
+    },
+    "pages/api/mcp/create-order.ts": {
+      "maxDuration": 60
+    },
+    "pages/api/mcp/verify-payment.ts": {
+      "maxDuration": 60
+    },
+    "pages/api/lightning/sync-hodl-orders.ts": {
+      "maxDuration": 60
+    },
+    "pages/api/cron/custom-domain-verify.ts": {
+      "maxDuration": 60
+    },
+    "pages/api/cron/schema-setup.ts": {
+      "maxDuration": 60
+    },
+    "pages/api/lightning/*.ts": {
+      "maxDuration": 30
+    }
+  }
+}

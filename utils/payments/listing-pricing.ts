@@ -58,13 +58,17 @@ function requireFiniteAmount(
   }
 }
 
-export function requiresShippingAddress(product: ProductData): boolean {
+export function requiresShippingAddress(
+  product: Pick<ProductData, "shippingType">
+): boolean {
   return (
     product.shippingType === "Free" || product.shippingType === "Added Cost"
   );
 }
 
-function getAllowedFormTypes(product: ProductData): ListingOrderFormType[] {
+export function getAllowedFormTypes(
+  product: Pick<ProductData, "shippingType">
+): ListingOrderFormType[] {
   if (product.shippingType === "Free/Pickup") {
     return ["shipping", "contact"];
   }
@@ -82,21 +86,28 @@ function getInStockSizes(product: ProductData): string[] {
   );
 }
 
+/**
+ * True when nothing of the listing can be bought: it is marked sold, its
+ * listing stock is used up, or none of its sizes are in stock.
+ */
+export function isListingSoldOut(product: ProductData): boolean {
+  if (product.status?.toLowerCase() === "sold") return true;
+
+  const listingStock = getListingStock(product);
+  if (listingStock !== undefined && listingStock < 1) return true;
+
+  return Boolean(
+    product.sizes?.length && getInStockSizes(product).length === 0
+  );
+}
+
 export function requireAvailableListing(product: ProductData) {
-  if (product.status?.toLowerCase() === "sold") {
+  if (isListingSoldOut(product)) {
     throw new PricingValidationError("Listing is sold out");
   }
 
   if (product.expiration && Date.now() / 1000 > product.expiration) {
     throw new PricingValidationError("Listing has expired");
-  }
-
-  if (product.quantity !== undefined && product.quantity < 1) {
-    throw new PricingValidationError("Listing is sold out");
-  }
-
-  if (product.sizes?.length && getInStockSizes(product).length === 0) {
-    throw new PricingValidationError("Listing is sold out");
   }
 }
 
@@ -136,16 +147,26 @@ export function getMissingListingSelection(
 }
 
 /**
+ * Effective listing-level stock: Gamma/NIP-99 `stock` takes precedence over
+ * legacy `quantity`. Undefined means unlimited.
+ */
+export function getListingStock(
+  product: Pick<ProductData, "stock" | "quantity">
+): number | undefined {
+  return product.stock ?? product.quantity;
+}
+
+/**
  * Stock left for an order: the selected size's stock when a size is chosen,
- * otherwise the listing quantity. Undefined means unlimited.
+ * otherwise the listing stock. Undefined means unlimited.
  */
 export function getAvailableStock(
-  product: Pick<ProductData, "quantity" | "sizeQuantities">,
+  product: Pick<ProductData, "stock" | "quantity" | "sizeQuantities">,
   selectedSize?: string
 ): number | undefined {
   return selectedSize
     ? product.sizeQuantities?.get(selectedSize)
-    : product.quantity;
+    : getListingStock(product);
 }
 
 /**

@@ -7,8 +7,17 @@ import {
   verifySignedHttpRequestProof,
 } from "@/utils/nostr/request-auth";
 import { checkRateLimit, getRequestIp } from "@/utils/rate-limit";
-import { customDomainOwnershipRecord } from "@/utils/storefront-domain-dns";
+import {
+  customDomainOwnershipRecord,
+  getCustomDomainCnameTarget,
+} from "@/utils/storefront-domain-dns";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
+import { isVercelCustomDomainProvider } from "@/utils/hosting";
+import {
+  attachCustomDomainToProvider,
+  detachCustomDomainFromProvider,
+  readCustomDomainForPubkey,
+} from "@/utils/custom-domain-service";
 
 const pool = getDbPool();
 
@@ -70,22 +79,51 @@ export default async function handler(
     }
 
     try {
+      const previous = await pool.query(
+        "SELECT domain FROM custom_domains WHERE pubkey = $1",
+        [ownerPubkey]
+      );
+      const previousDomain: string | undefined = previous.rows[0]?.domain;
+      if (previousDomain && previousDomain !== storedDomain) {
+        await detachCustomDomainFromProvider(previousDomain);
+      }
+
       await pool.query(
-        `INSERT INTO custom_domains (pubkey, domain, shop_slug, verified) 
-         VALUES ($1, $2, $3, false) 
-         ON CONFLICT (pubkey) DO UPDATE SET domain = $2, shop_slug = $3, verified = false, updated_at = NOW()`,
+        `INSERT INTO custom_domains (pubkey, domain, shop_slug, verified, status) 
+         VALUES ($1, $2, $3, false, 'pending') 
+         ON CONFLICT (pubkey) DO UPDATE SET domain = $2, shop_slug = $3, verified = false, status = 'pending', updated_at = NOW()`,
         [ownerPubkey, storedDomain, slugResult.rows[0].slug]
       );
+
+      if (isVercelCustomDomainProvider()) {
+        const attached = await attachCustomDomainToProvider(
+          ownerPubkey,
+          storedDomain
+        );
+        return res.status(200).json({
+          domain: storedDomain,
+          verified: attached.verified,
+          status: attached.status,
+          provider: "vercel",
+          records: attached.dnsRecords,
+          error: attached.lastError,
+          instructions: {
+            records: attached.dnsRecords,
+            note: "Add the DNS records Vercel returned, including any TXT verification record. SSL is issued automatically after Vercel verifies the domain.",
+          },
+        });
+      }
 
       return res.status(200).json({
         domain: storedDomain,
         verified: false,
+        provider: "replit",
         instructions: {
           type: "CNAME",
           host: storedDomain,
-          value: "shopstr.market",
+          value: getCustomDomainCnameTarget(),
           txt: customDomainOwnershipRecord(storedDomain, ownerPubkey),
-          note: "Add a CNAME record pointing your domain to shopstr.market, and the TXT record that confirms the domain is yours. Verification may take up to 24 hours after DNS propagation.",
+          note: `Add a CNAME record pointing your domain to ${getCustomDomainCnameTarget()}, and the TXT record that confirms the domain is yours. Verification may take up to 24 hours after DNS propagation.`,
         },
       });
     } catch (error: any) {
@@ -106,14 +144,13 @@ export default async function handler(
     }
 
     try {
-      const result = await pool.query(
-        "SELECT domain, verified, created_at FROM custom_domains WHERE pubkey = $1",
-        [pubkey]
-      );
-      if (result.rows.length > 0) {
-        return res.status(200).json(result.rows[0]);
+      const stored = await readCustomDomainForPubkey(pubkey);
+      if (stored) {
+        return res.status(200).json(stored);
       }
-      return res.status(200).json(null);
+      return res.status(200).json({
+        provider: isVercelCustomDomainProvider() ? "vercel" : "replit",
+      });
     } catch (error) {
       console.error("Custom domain lookup error:", error);
       return res.status(500).json({ error: "Internal server error" });
@@ -135,6 +172,14 @@ export default async function handler(
     }
 
     try {
+      const existing = await pool.query(
+        "SELECT domain FROM custom_domains WHERE pubkey = $1",
+        [ownerPubkey]
+      );
+      const domain: string | undefined = existing.rows[0]?.domain;
+      if (domain) {
+        await detachCustomDomainFromProvider(domain);
+      }
       await pool.query("DELETE FROM custom_domains WHERE pubkey = $1", [
         ownerPubkey,
       ]);

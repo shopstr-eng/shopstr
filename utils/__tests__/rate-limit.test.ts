@@ -246,4 +246,38 @@ describe("getRequestIp", () => {
     const req = { headers: {}, socket: {} } as any;
     expect(getRequestIp(req)).toBe("unknown");
   });
+
+  it("prefers x-vercel-forwarded-for on Vercel without TRUST_PROXY_HEADERS", () => {
+    const originalVercel = process.env.VERCEL;
+    process.env.VERCEL = "1";
+    try {
+      const req = {
+        headers: {
+          "x-vercel-forwarded-for": "8.8.8.8, 1.1.1.1",
+          "x-real-ip": "9.9.9.9",
+          "x-forwarded-for": "1.2.3.4, 5.6.7.8",
+        },
+        socket: { remoteAddress: "127.0.0.1" },
+      } as any;
+      expect(getRequestIp(req)).toBe("8.8.8.8");
+    } finally {
+      if (originalVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = originalVercel;
+    }
+  });
+
+  it("uses x-real-ip on Vercel when x-vercel-forwarded-for is absent", () => {
+    const originalVercel = process.env.VERCEL;
+    process.env.VERCEL = "1";
+    try {
+      const req = {
+        headers: { "x-real-ip": "4.3.2.1" },
+        socket: { remoteAddress: "127.0.0.1" },
+      } as any;
+      expect(getRequestIp(req)).toBe("4.3.2.1");
+    } finally {
+      if (originalVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = originalVercel;
+    }
+  });
 });

@@ -1,7 +1,9 @@
 import { getDbPool } from "@/utils/db/db-service";
+import type { SerializedOutputData } from "@cashu/cashu-ts";
 import {
   createMcpOrder,
   getMcpOrder,
+  isMcpOrderAddressEditable,
   listMcpOrders,
   listMcpOrdersAsSeller,
   updateMcpOrderPayment,
@@ -12,6 +14,9 @@ import {
   completeMcpIdempotencyKey,
   releaseMcpIdempotencyKey,
   setMcpIdempotencyOrderId,
+  setMcpLightningToken,
+  saveMcpLightningMintOutputs,
+  getMcpLightningPayment,
   type McpOrder,
 } from "@/mcp/tools/purchase-tools";
 
@@ -61,7 +66,69 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
+describe("MCP Lightning recovery persistence", () => {
+  it("rejects a token write when the payment row is missing", async () => {
+    mockDbPool(() => ({ rows: [] }));
+
+    await expect(
+      setMcpLightningToken("order-1", "cashuBtoken")
+    ).rejects.toThrow("disappeared");
+  });
+
+  it("does not mint against a missing claim row", async () => {
+    process.env.MCP_ENCRYPTION_KEY = "test-only-mcp-encryption-key";
+    mockDbPool(() => ({ rows: [] }));
+
+    await expect(
+      saveMcpLightningMintOutputs("order-1", "keyset-1", [])
+    ).rejects.toThrow("claim disappeared");
+  });
+
+  it("encrypts prepared outputs and reads them back for recovery", async () => {
+    process.env.MCP_ENCRYPTION_KEY = "test-only-mcp-encryption-key";
+    const outputs = [{ secret: "proof-secret" }] as SerializedOutputData[];
+    let encryptedOutputs = "";
+    mockDbPool((sql, params) => {
+      if (sql.includes("SET mint_outputs")) {
+        encryptedOutputs = String(params?.[1]);
+        return { rows: [{ order_id: "order-1" }] };
+      }
+      return {
+        rows: [
+          {
+            order_id: "order-1",
+            mint_outputs: encryptedOutputs,
+            claim_age_seconds: 3,
+          },
+        ],
+      };
+    });
+
+    await saveMcpLightningMintOutputs("order-1", "keyset-1", outputs);
+    expect(encryptedOutputs).not.toContain("proof-secret");
+    expect((await getMcpLightningPayment("order-1"))?.mint_outputs).toEqual({
+      keysetId: "keyset-1",
+      outputs,
+    });
+  });
+});
+
 describe("MCP order idempotency persistence", () => {
+  const leaseUntil = "2026-12-21 15:00:00.123456+00";
+
+  it("preserves the database lease precision on a new reservation", async () => {
+    const { query } = mockDbPool((sql) => ({
+      rows: sql.includes("INSERT INTO") ? [{ lease_until: leaseUntil }] : [],
+    }));
+    await expect(
+      reserveMcpIdempotencyKey(1, "key-1", "hash-1")
+    ).resolves.toEqual({
+      state: "reserved",
+      leaseUntil,
+    });
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
   it("replays the saved response and encrypts spendable Cashu tokens at rest", async () => {
     process.env.MCP_ENCRYPTION_KEY = "test-only-mcp-encryption-key";
     const body = {
@@ -70,7 +137,7 @@ describe("MCP order idempotency persistence", () => {
     };
     let storedBody: unknown;
     mockDbPool((sql, params) => {
-      if (sql.includes("UPDATE mcp_idempotency_requests")) {
+      if (sql.includes("SET response_status")) {
         storedBody = JSON.parse(String(params?.[1]));
         return { rows: [{ idempotency_key: "key-1" }] };
       }
@@ -92,7 +159,14 @@ describe("MCP order idempotency persistence", () => {
       return { rows: [] };
     });
 
-    await completeMcpIdempotencyKey(1, "key-1", "hash-1", 402, body);
+    await completeMcpIdempotencyKey(
+      1,
+      "key-1",
+      "hash-1",
+      402,
+      body,
+      leaseUntil
+    );
     expect(JSON.stringify(storedBody)).not.toContain("cashu-change-secret");
     expect(JSON.stringify(storedBody)).not.toContain("cashu-refund-secret");
     const replay = await reserveMcpIdempotencyKey(1, "key-1", "hash-1");
@@ -121,21 +195,95 @@ describe("MCP order idempotency persistence", () => {
     });
   });
 
-  it("supports tagging an order and releasing a reservation before side effects", async () => {
+  it("hands an expired reservation that never started an order to the retry", async () => {
+    // The first attempt died before any order or payment work (order_id is
+    // still NULL), so a retry with the same key and body may take it over.
+    const { query } = mockDbPool((sql) => {
+      if (sql.includes("INSERT INTO mcp_idempotency_requests"))
+        return { rows: [] };
+      if (sql.includes("SET lease_until"))
+        return { rows: [{ lease_until: leaseUntil }] };
+      if (sql.includes("SELECT request_hash"))
+        return {
+          rows: [
+            {
+              request_hash: "hash-1",
+              response_status: null,
+              response_body: null,
+              lease_until: new Date(Date.now() - 1000),
+              order_id: null,
+            },
+          ],
+        };
+      return { rows: [] };
+    });
+
+    expect(await reserveMcpIdempotencyKey(1, "key-1", "hash-1")).toEqual({
+      state: "reserved",
+      leaseUntil,
+    });
+    const takeOver = query.mock.calls.find(([sql]) =>
+      String(sql).includes("SET lease_until")
+    );
+    expect(takeOver?.[0]).toEqual(expect.stringContaining("order_id IS NULL"));
+    expect(takeOver?.[0]).toEqual(
+      expect.stringContaining("lease_until <= CURRENT_TIMESTAMP")
+    );
+    expect(takeOver?.[0]).toEqual(
+      expect.stringContaining("response_status IS NULL")
+    );
+    expect(takeOver?.[1]).toEqual(
+      expect.arrayContaining([1, "key-1", "hash-1"])
+    );
+  });
+
+  it("only takes an order id while its own lease is still running", async () => {
     const { query } = mockDbPool(() => ({
       rows: [{ idempotency_key: "key-1" }],
     }));
-    await setMcpIdempotencyOrderId(1, "key-1", "hash-1", "order-1");
-    await releaseMcpIdempotencyKey(1, "key-1", "hash-1");
+    await setMcpIdempotencyOrderId(1, "key-1", "hash-1", "order-1", leaseUntil);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("lease_until > CURRENT_TIMESTAMP"),
+      ["order-1", 1, "key-1", "hash-1", leaseUntil]
+    );
+  });
+
+  it("clears expired reservations that never started an order", async () => {
+    const { query } = mockDbPool((sql) => {
+      if (sql.includes("INSERT INTO mcp_idempotency_requests"))
+        return { rows: [{ request_hash: "hash-1" }] };
+      return { rows: [] };
+    });
+    await reserveMcpIdempotencyKey(1, "key-1", "hash-1");
+    const cleanup = String(query.mock.calls[0][0]);
+    expect(cleanup).toContain("DELETE FROM mcp_idempotency_requests");
+    expect(cleanup).toContain("response_status IS NOT NULL");
+    expect(cleanup).toMatch(
+      /order_id IS NULL\s+AND lease_until <= CURRENT_TIMESTAMP/
+    );
+  });
+
+  it("checks the handler's original lease on each write", async () => {
+    const { query } = mockDbPool(() => ({
+      rows: [{ idempotency_key: "key-1" }],
+    }));
+    await setMcpIdempotencyOrderId(1, "key-1", "hash-1", "order-1", leaseUntil);
+    await releaseMcpIdempotencyKey(1, "key-1", "hash-1", leaseUntil);
+    await completeMcpIdempotencyKey(1, "key-1", "hash-1", 200, {}, leaseUntil);
     expect(query).toHaveBeenNthCalledWith(
       1,
-      expect.stringContaining("SET order_id = $1"),
-      ["order-1", 1, "key-1", "hash-1"]
+      expect.stringContaining("lease_until = $5"),
+      ["order-1", 1, "key-1", "hash-1", leaseUntil]
     );
     expect(query).toHaveBeenNthCalledWith(
       2,
-      expect.stringContaining("DELETE FROM mcp_idempotency_requests"),
-      [1, "key-1", "hash-1"]
+      expect.stringContaining("lease_until = $4"),
+      [1, "key-1", "hash-1", leaseUntil]
+    );
+    expect(query).toHaveBeenNthCalledWith(
+      3,
+      expect.stringContaining("lease_until = $7"),
+      [200, "{}", 1, "key-1", "hash-1", 24, leaseUntil]
     );
   });
 });
@@ -369,6 +517,19 @@ describe("listMcpOrdersAsSeller", () => {
       20,
     ]);
   });
+
+  it("applies the status filter before the limit", async () => {
+    const { query } = mockDbPool(() => ({ rows: [] }));
+
+    await listMcpOrdersAsSeller(SELLER_PUBKEY, 10, 20, "pending");
+
+    expect(query).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /WHERE seller_pubkey = \$1 AND order_status = \$4 .*LIMIT \$2 OFFSET \$3/
+      ),
+      [SELLER_PUBKEY, 10, 20, "pending"]
+    );
+  });
 });
 
 describe("updateMcpOrderPayment", () => {
@@ -519,9 +680,24 @@ describe("updateMcpOrderAddress", () => {
 
     expect(result).toBe(updatedRow);
     expect(query).toHaveBeenCalledWith(
-      expect.stringContaining("WHERE order_id = $2 AND buyer_pubkey = $3"),
-      [JSON.stringify(address), "order-1", BUYER_PUBKEY]
+      expect.stringMatching(
+        /WHERE order_id = \$2[\s\S]*AND buyer_pubkey = \$3[\s\S]*AND order_status = ANY\(\$4\)/
+      ),
+      [
+        JSON.stringify(address),
+        "order-1",
+        BUYER_PUBKEY,
+        ["pending", "confirmed"],
+      ]
     );
+  });
+
+  it("allows address edits only for pending and confirmed orders", () => {
+    expect(isMcpOrderAddressEditable("pending")).toBe(true);
+    expect(isMcpOrderAddressEditable("confirmed")).toBe(true);
+    expect(isMcpOrderAddressEditable("shipped")).toBe(false);
+    expect(isMcpOrderAddressEditable("delivered")).toBe(false);
+    expect(isMcpOrderAddressEditable("cancelled")).toBe(false);
   });
 
   it("returns null when the order/buyer combination doesn't match (e.g. a seller cannot rewrite the buyer's address)", async () => {

@@ -5,29 +5,23 @@ import { ProductData } from "@/utils/parsers/product-parser-functions";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
 
-jest.mock(
-  "@heroui/react",
-  () => {
-    const React = require("react");
-    const passthrough = ({ children }: any) =>
-      React.createElement("div", null, children);
-    return {
-      Modal: ({ isOpen, children }: any) =>
-        isOpen
-          ? React.createElement("div", { role: "dialog" }, children)
-          : null,
-      ModalContent: passthrough,
-      ModalHeader: passthrough,
-      ModalBody: passthrough,
-      ModalFooter: passthrough,
-      Button: ({ children, onClick }: any) =>
-        React.createElement("button", { onClick }, children),
-      Chip: passthrough,
-      Divider: () => React.createElement("hr"),
-    };
-  },
-  { virtual: true }
-);
+jest.mock("@heroui/react", () => {
+  const React = require("react");
+  const passthrough = ({ children }: any) =>
+    React.createElement("div", null, children);
+  return {
+    Modal: ({ isOpen, children }: any) =>
+      isOpen ? React.createElement("div", { role: "dialog" }, children) : null,
+    ModalContent: passthrough,
+    ModalHeader: passthrough,
+    ModalBody: passthrough,
+    ModalFooter: passthrough,
+    Button: ({ children, onClick }: any) =>
+      React.createElement("button", { onClick }, children),
+    Chip: passthrough,
+    Divider: () => React.createElement("hr"),
+  };
+});
 
 jest.mock("@heroicons/react/24/outline", () => ({
   PencilSquareIcon: () => null,
@@ -114,5 +108,18 @@ describe("DisplayProductModal quantity", () => {
     renderModal(baseProduct);
 
     expect(screen.queryByText("Quantity:")).not.toBeInTheDocument();
+  });
+
+  it("shows Gamma stock when legacy quantity is absent and prefers stock over legacy quantity", () => {
+    const { unmount } = renderModal({ ...baseProduct, stock: 5 });
+
+    expect(screen.getByText("Quantity:")).toBeInTheDocument();
+    expect(screen.getByText("5")).toBeInTheDocument();
+    unmount();
+
+    renderModal({ ...baseProduct, stock: 0, quantity: 5 });
+
+    expect(screen.getByText("Quantity:")).toBeInTheDocument();
+    expect(screen.getByText("0")).toBeInTheDocument();
   });
 });

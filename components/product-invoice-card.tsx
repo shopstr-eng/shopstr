@@ -136,6 +136,8 @@ import {
 } from "@/utils/types/types";
 import { Controller } from "react-hook-form";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
+import { getListingAgeThreshold } from "@/utils/age-restriction";
 
 type ListingMintQuoteResponse = {
   request: string;
@@ -268,6 +270,7 @@ export default function ProductInvoiceCard({
     currency: string;
     paymentMethod: string;
     sellerPubkey: string;
+    shippingShare: number;
     shippingAddress?: string;
     pickupLocation?: string;
     selectedSize?: string;
@@ -312,17 +315,21 @@ export default function ProductInvoiceCard({
 
   useEffect(() => {
     if (paymentConfirmed && pendingOrderRef.current) {
+      const shippingCost = Math.round(
+        Number(pendingOrderRef.current.amount) *
+          pendingOrderRef.current.shippingShare
+      );
       try {
         storage.setSessionJson(STORAGE_KEYS.ORDER_SUMMARY, {
           productTitle: pendingOrderRef.current.productTitle,
           productImage: productData.images[0] || "",
+          ageRestriction: getListingAgeThreshold(productData),
+          contentWarning: productData.contentWarning,
           amount: pendingOrderRef.current.amount,
           currency: pendingOrderRef.current.currency,
           paymentMethod: pendingOrderRef.current.paymentMethod,
           orderId: pendingOrderRef.current.orderId,
-          shippingCost: productData.shippingCost
-            ? String(productData.shippingCost)
-            : undefined,
+          shippingCost: shippingCost > 0 ? String(shippingCost) : undefined,
           selectedSize,
           selectedVolume,
           selectedWeight,
@@ -910,6 +917,9 @@ export default function ProductInvoiceCard({
         currency: "sats",
         paymentMethod: paymentType || "lightning",
         sellerPubkey: productData.pubkey,
+        // The order amount is in sats, shipping is in the listing currency.
+        shippingShare:
+          discountedTotal > 0 ? shippingCostToAdd / discountedTotal : 0,
         shippingAddress: emailAddressTag,
         pickupLocation: selectedPickupLocation || undefined,
       };
@@ -2412,6 +2422,9 @@ export default function ProductInvoiceCard({
           </div>
         );
       }
+      if (!supportsPickup) {
+        return null;
+      }
       return (
         <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm dark:border-gray-700 dark:bg-gray-800">
           <h3 className="mb-2 text-base font-semibold">Pickup Details</h3>
@@ -2709,11 +2722,13 @@ export default function ProductInvoiceCard({
               <h2 className="mb-6 text-2xl font-bold">Order Summary</h2>
 
               <div className="mb-6">
-                <Image
-                  src={productData.images[0]}
-                  alt={productData.title}
-                  className="mb-4 h-32 w-32 rounded-lg object-cover"
-                />
+                <RestrictedMedia product={productData}>
+                  <Image
+                    src={productData.images[0]}
+                    alt={productData.title}
+                    className="mb-4 h-32 w-32 rounded-lg object-cover"
+                  />
+                </RestrictedMedia>
 
                 <h3 className="mb-2 text-xl font-semibold">
                   {productData.title}
@@ -2933,11 +2948,13 @@ export default function ProductInvoiceCard({
             <h2 className="mb-6 text-2xl font-bold">Order Summary</h2>
 
             <div className="mb-6">
-              <Image
-                src={productData.images[0]}
-                alt={productData.title}
-                className="mb-4 h-32 w-32 rounded-lg object-cover"
-              />
+              <RestrictedMedia product={productData}>
+                <Image
+                  src={productData.images[0]}
+                  alt={productData.title}
+                  className="mb-4 h-32 w-32 rounded-lg object-cover"
+                />
+              </RestrictedMedia>
 
               <h3 className="mb-2 text-xl font-semibold">
                 {productData.title}

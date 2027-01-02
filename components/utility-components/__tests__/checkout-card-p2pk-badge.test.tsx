@@ -159,8 +159,6 @@ jest.mock("@/utils/cart-discounts", () => ({
   isCartDiscountsMap: jest.fn().mockReturnValue(false),
 }));
 
-jest.mock("../../public/currencySelection.json", () => [], { virtual: true });
-
 // ── Typed mock handle ─────────────────────────────────────────────────────────
 
 const mockIsP2pkEscrowFeatureEnabled = isP2pkEscrowFeatureEnabled as jest.Mock;

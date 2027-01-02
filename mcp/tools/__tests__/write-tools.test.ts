@@ -12,6 +12,7 @@ import {
   fetchCachedEvents,
   fetchShopProfileByPubkeyFromDb,
 } from "@/utils/db/db-service";
+import { readAddressChange } from "@/utils/messages/order-message-utils";
 import { createGiftWrapEvent } from "@/utils/nostr/gift-wrap";
 import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
 import {
@@ -76,6 +77,7 @@ jest.mock("@/utils/nostr/relay-config", () => ({
 }));
 
 jest.mock("@/mcp/tools/purchase-tools", () => ({
+  ...jest.requireActual("@/mcp/tools/purchase-tools"),
   getMcpOrder: jest.fn(),
   updateMcpOrderStatus: jest.fn(),
   updateMcpOrderAddress: jest.fn(),
@@ -95,11 +97,21 @@ jest.mock("@/utils/mcp/agent-cashu-wallet", () => ({
 const mockDnsResolveCname = jest.fn();
 const mockDnsResolve4 = jest.fn();
 const mockDnsResolveTxt = jest.fn();
+const mockDnsPromisesLookup = jest.fn();
 
 jest.mock("dns", () => ({
   resolveCname: (...args: unknown[]) => (mockDnsResolveCname as any)(...args),
   resolve4: (...args: unknown[]) => (mockDnsResolve4 as any)(...args),
   resolveTxt: (...args: unknown[]) => mockDnsResolveTxt(...args),
+}));
+
+jest.mock("dns/promises", () => ({
+  lookup: (...args: unknown[]) => mockDnsPromisesLookup(...args),
+}));
+
+const invokeDiscountCodesMock = jest.fn();
+jest.mock("@/utils/mcp/internal-api", () => ({
+  invokeDiscountCodes: (...args: unknown[]) => invokeDiscountCodesMock(...args),
 }));
 
 type ToolResult = {
@@ -303,7 +315,11 @@ beforeEach(() => {
   jest.mocked(cacheEvent).mockResolvedValue(undefined);
   jest.mocked(fetchCachedEvents).mockResolvedValue([]);
   jest.mocked(fetchShopProfileByPubkeyFromDb).mockResolvedValue(null);
+  mockDnsPromisesLookup.mockResolvedValue([
+    { family: 4, address: "93.184.216.34" },
+  ]);
   global.fetch = jest.fn() as any;
+  invokeDiscountCodesMock.mockReset();
 });
 
 describe("registerWriteTools — (core listing & shop lifecycle)", () => {
@@ -1158,6 +1174,43 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
     }
   );
 
+  it.each(["create_product_listing", "update_product_listing"])(
+    "%s refuses prices the seller form refuses",
+    (name) => {
+      getTool(registerToolsForTest(fullAccessApiKey), name);
+      const schema = z.object(toolRegistry.get(name)!.options.inputSchema);
+      const accepts = (fields: Record<string, unknown>) =>
+        schema.safeParse({
+          dTag: "t",
+          title: "Raw Milk",
+          description: "Fresh",
+          price: "10",
+          currency: "USD",
+          ...fields,
+        }).success;
+
+      expect(accepts({ price: "1" })).toBe(true);
+      expect(accepts({ volumes: [{ volume: "1 L", price: "1" }] })).toBe(true);
+      expect(accepts({ weights: [{ weight: "1 lb", price: "1" }] })).toBe(true);
+
+      for (const price of ["0", "0.5", "0.99"]) {
+        expect(accepts({ price })).toBe(false);
+        expect(accepts({ volumes: [{ volume: "1 L", price }] })).toBe(false);
+        expect(accepts({ weights: [{ weight: "1 lb", price }] })).toBe(false);
+      }
+      for (const price of ["$5", ""]) {
+        expect(accepts({ volumes: [{ volume: "1 L", price }] })).toBe(false);
+        expect(accepts({ weights: [{ weight: "1 lb", price }] })).toBe(false);
+      }
+
+      expect(accepts({ bulk: [{ units: "5", price: "0.5" }] })).toBe(true);
+      expect(accepts({ bulk: [{ units: "5", price: "0" }] })).toBe(false);
+      expect(accepts({ bulk: [{ units: "5", price: "$40" }] })).toBe(false);
+      expect(accepts({ bulk: [{ units: "0", price: "40" }] })).toBe(false);
+      expect(accepts({ bulk: [{ units: "2.5", price: "40" }] })).toBe(false);
+    }
+  );
+
   describe("update_product_listing", () => {
     function getCallback() {
       return getTool(
@@ -1208,10 +1261,13 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       ],
     };
 
-    async function publishedUpdate(args: Record<string, unknown>) {
+    async function publishedUpdate(
+      args: Record<string, unknown>,
+      tags = listing.tags
+    ) {
       jest
         .mocked(fetchProductByDTagAndPubkey)
-        .mockResolvedValueOnce(listing as any);
+        .mockResolvedValueOnce({ ...listing, tags } as any);
       await getCallback()({ dTag: "milk", ...args });
       return jest.mocked(signAndPublishEvent).mock.calls[0]![1] as any;
     }
@@ -1234,6 +1290,40 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       ).toHaveLength(1);
     });
 
+    it("uses the listing currency when adding shipping for the first time", async () => {
+      const template = await publishedUpdate(
+        { shippingOption: "Added Cost", shippingCost: "5" },
+        listing.tags.filter(([name]) => name !== "shipping")
+      );
+
+      expect(parseProductEvent(template).pricing).toMatchObject({
+        shippingType: "Added Cost",
+        shippingCost: 5,
+        totalEstimate: 17,
+      });
+      expect(template.tags).toContainEqual([
+        "shipping",
+        "Added Cost",
+        "5",
+        "USD",
+      ]);
+    });
+
+    it("keeps an existing shipping currency when only the fee changes", async () => {
+      const template = await publishedUpdate({ shippingCost: "6" }, [
+        ["d", "milk"],
+        ["price", "12", "USD"],
+        ["shipping", "Added Cost", "5", "CAD"],
+      ]);
+
+      expect(template.tags).toContainEqual([
+        "shipping",
+        "Added Cost",
+        "6",
+        "CAD",
+      ]);
+    });
+
     it("replaces a list field, including with an empty list", async () => {
       const template = await publishedUpdate({
         images: [],
@@ -1247,6 +1337,43 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       );
     });
 
+    it("drops a carried-over Gamma stock tag when updating quantity, and keeps it otherwise", async () => {
+      for (const [oldStock, newQuantity] of [
+        ["0", "10"],
+        ["50", "2"],
+      ]) {
+        jest.mocked(signAndPublishEvent).mockClear();
+        jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce({
+          ...listing,
+          tags: [...listing.tags, ["stock", oldStock]],
+        } as never);
+        const result = await getCallback()({
+          dTag: "milk",
+          quantity: newQuantity,
+        });
+        expect(textPayload(result).updated).toBe(true);
+        const template = jest.mocked(signAndPublishEvent).mock.calls[0]![1] as {
+          tags: string[][];
+        };
+        expect(template.tags.some(([name]) => name === "stock")).toBe(false);
+        expect(template.tags).toEqual(
+          expect.arrayContaining([["quantity", newQuantity]])
+        );
+      }
+
+      jest.mocked(signAndPublishEvent).mockClear();
+      jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce({
+        ...listing,
+        tags: [...listing.tags, ["stock", "5"]],
+      } as never);
+      await getCallback()({ dTag: "milk", price: "15" });
+      const unchangedStockTemplate = jest.mocked(signAndPublishEvent).mock
+        .calls[0]![1] as { tags: string[][] };
+      expect(unchangedStockTemplate.tags).toEqual(
+        expect.arrayContaining([["stock", "5"]])
+      );
+    });
+
     it("refuses a d-tag it cannot find, without publishing", async () => {
       jest.mocked(fetchProductByDTagAndPubkey).mockResolvedValueOnce(null);
 
@@ -1255,6 +1382,63 @@ describe("registerWriteTools — (core listing & shop lifecycle)", () => {
       expect(result.isError).toBe(true);
       expect(textPayload(result).error).toBe("Listing not found");
       expect(signAndPublishEvent).not.toHaveBeenCalled();
+    });
+
+    it("keeps other content warnings when updating an age-restricted listing", async () => {
+      const template = await publishedUpdate(
+        { price: "15", ageRestriction: 21 },
+        [
+          ...listing.tags,
+          ["content-warning", "age-restricted"],
+          ["content-warning", "weapons"],
+          ["L", "content-warning"],
+          ["l", "weapons", "content-warning"],
+          ["age-restriction", "21"],
+        ]
+      );
+
+      expect(template.tags).toEqual(
+        expect.arrayContaining([
+          ["content-warning", "age-restricted"],
+          ["content-warning", "weapons"],
+          ["L", "content-warning"],
+          ["l", "weapons", "content-warning"],
+          ["age-restriction", "21"],
+        ])
+      );
+    });
+
+    it("clears a 21+ l content-warning label when ageRestriction is null", async () => {
+      const template = await publishedUpdate({ ageRestriction: null }, [
+        ...listing.tags,
+        ["L", "content-warning"],
+        ["l", "21", "content-warning"],
+      ]);
+
+      expect(template.tags).not.toEqual(
+        expect.arrayContaining([["l", "21", "content-warning"]])
+      );
+      expect(parseProductEvent(template).ageRestriction).toBeUndefined();
+    });
+
+    it("replaces a 21+ l content-warning label when switching to 18+", async () => {
+      const template = await publishedUpdate({ ageRestriction: 18 }, [
+        ...listing.tags,
+        ["l", "21", "content-warning"],
+        ["content-warning", "weapons"],
+      ]);
+
+      expect(template.tags).not.toEqual(
+        expect.arrayContaining([["l", "21", "content-warning"]])
+      );
+      expect(template.tags).toEqual(
+        expect.arrayContaining([
+          ["content-warning", "age-restricted"],
+          ["content-warning", "weapons"],
+          ["age-restriction", "18"],
+        ])
+      );
+      expect(parseProductEvent(template).ageRestriction).toBe(18);
     });
 
     it("always includes the d tag even when no other fields are provided", async () => {
@@ -2101,7 +2285,91 @@ describe("registerWriteTools — (community & messaging)", () => {
       );
     }
 
-    it("returns 'Order not found' when updateMcpOrderAddress resolves null", async () => {
+    function buyerOrder(overrides: Record<string, any> = {}) {
+      return mockMcpOrder({
+        buyer_pubkey: TEST_PUBKEY,
+        seller_pubkey: "seller-pubkey",
+        order_status: "pending",
+        ...overrides,
+      });
+    }
+
+    it("returns 'Order not found' when getMcpOrder resolves null or belongs to another buyer", async () => {
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(null);
+      const tool = getCallback();
+
+      const missingResult = await tool({
+        orderId: "order-1",
+        sellerPubkey: "seller-pubkey",
+        newAddress: "456 New St",
+      });
+
+      expect(missingResult.isError).toBe(true);
+      expect(textPayload(missingResult).error).toBe("Order not found");
+      expect(updateMcpOrderAddress).not.toHaveBeenCalled();
+      expect(createGiftWrapEvent).not.toHaveBeenCalled();
+
+      jest
+        .mocked(getMcpOrder)
+        .mockResolvedValueOnce(
+          buyerOrder({ buyer_pubkey: "other-buyer" }) as any
+        );
+
+      const otherBuyerResult = await tool({
+        orderId: "order-1",
+        sellerPubkey: "seller-pubkey",
+        newAddress: "456 New St",
+      });
+
+      expect(otherBuyerResult.isError).toBe(true);
+      expect(textPayload(otherBuyerResult).error).toBe("Order not found");
+      expect(updateMcpOrderAddress).not.toHaveBeenCalled();
+      expect(createGiftWrapEvent).not.toHaveBeenCalled();
+    });
+
+    it("rejects with 'Seller mismatch' when sellerPubkey does not match order.seller_pubkey without updating the DB or sending a DM", async () => {
+      jest
+        .mocked(getMcpOrder)
+        .mockResolvedValueOnce(
+          buyerOrder({ seller_pubkey: "real-seller" }) as any
+        );
+      const tool = getCallback();
+
+      const result = await tool({
+        orderId: "order-1",
+        sellerPubkey: "unrelated-pubkey",
+        newAddress: "999 Attacker St",
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toBe("Seller mismatch");
+      expect(updateMcpOrderAddress).not.toHaveBeenCalled();
+      expect(createGiftWrapEvent).not.toHaveBeenCalled();
+    });
+
+    it.each(["shipped", "delivered", "cancelled"])(
+      "rejects address updates when order status is '%s' without updating the DB or sending a DM",
+      async (status) => {
+        jest
+          .mocked(getMcpOrder)
+          .mockResolvedValueOnce(buyerOrder({ order_status: status }) as any);
+        const tool = getCallback();
+
+        const result = await tool({
+          orderId: "order-1",
+          sellerPubkey: "seller-pubkey",
+          newAddress: "456 New St",
+        });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toBe("Cannot update order address");
+        expect(updateMcpOrderAddress).not.toHaveBeenCalled();
+        expect(createGiftWrapEvent).not.toHaveBeenCalled();
+      }
+    );
+
+    it("returns an error without sending a DM if updateMcpOrderAddress resolves null on race", async () => {
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(buyerOrder() as any);
       jest.mocked(updateMcpOrderAddress).mockResolvedValueOnce(null);
       const tool = getCallback();
 
@@ -2112,14 +2380,14 @@ describe("registerWriteTools — (community & messaging)", () => {
       });
 
       expect(result.isError).toBe(true);
-      expect(textPayload(result).error).toBe("Order not found");
+      expect(textPayload(result).error).toBe("Cannot update order address");
       expect(createGiftWrapEvent).not.toHaveBeenCalled();
     });
 
     it("sends a gift-wrapped DM to the seller with the new address and reports orderUpdated true", async () => {
-      jest
-        .mocked(updateMcpOrderAddress)
-        .mockResolvedValueOnce(mockMcpOrder() as any);
+      const order = buyerOrder();
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
+      jest.mocked(updateMcpOrderAddress).mockResolvedValueOnce(order as any);
       const tool = getCallback();
 
       const result = await tool({
@@ -2134,6 +2402,16 @@ describe("registerWriteTools — (community & messaging)", () => {
         "seller-pubkey",
         expect.objectContaining({ signer: expect.anything() })
       );
+      // The Orders page applies it only in this shape, from the buyer's key.
+      const rumor = JSON.parse(
+        jest.mocked(createGiftWrapEvent).mock.lastCall![0]
+      );
+      expect(readAddressChange(rumor)).toMatchObject({
+        orderId: "order-1",
+        sellerPubkey: "seller-pubkey",
+        address: "456 New St",
+        event: { pubkey: TEST_PUBKEY },
+      });
       expect(mockRelayManagerMethods.publish).toHaveBeenCalledTimes(1);
       const payload = textPayload(result);
       expect(payload.orderUpdated).toBe(true);
@@ -2142,9 +2420,9 @@ describe("registerWriteTools — (community & messaging)", () => {
     });
 
     it("does not report the address message as sent when no relay accepts it", async () => {
-      jest
-        .mocked(updateMcpOrderAddress)
-        .mockResolvedValueOnce(mockMcpOrder() as any);
+      const order = buyerOrder({ order_status: "confirmed" });
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
+      jest.mocked(updateMcpOrderAddress).mockResolvedValueOnce(order as any);
       mockRelayManagerMethods.publish.mockResolvedValueOnce(0);
       jest.mocked(queueFailedRelayPublish).mockResolvedValueOnce(true);
       const tool = getCallback();
@@ -2164,9 +2442,9 @@ describe("registerWriteTools — (community & messaging)", () => {
     });
 
     it("closes the relay manager in finally even when publish rejects", async () => {
-      jest
-        .mocked(updateMcpOrderAddress)
-        .mockResolvedValueOnce(mockMcpOrder() as any);
+      const order = buyerOrder();
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
+      jest.mocked(updateMcpOrderAddress).mockResolvedValueOnce(order as any);
       mockRelayManagerMethods.publish.mockRejectedValueOnce(
         new Error("relay down")
       );
@@ -2184,6 +2462,8 @@ describe("registerWriteTools — (community & messaging)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
+      const order = buyerOrder();
+      jest.mocked(getMcpOrder).mockResolvedValueOnce(order as any);
       jest.mocked(updateMcpOrderAddress).mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
@@ -3782,6 +4062,114 @@ describe("registerWriteTools — (relay & media configuration)", () => {
 
       expect(textPayload(result).details).toBe("Unknown error");
     });
+
+    it.each([
+      ["http://127.0.0.1:8080"],
+      ["http://169.254.169.254"],
+      ["https://localhost"],
+      ["https://127.0.0.1"],
+      ["https://169.254.169.254"],
+      ["https://[::1]"],
+      ["https://user:pass@cdn.nostrcheck.me"],
+      ["https://cdn.nostrcheck.me:8443"],
+    ])(
+      "rejects unsafe serverUrl '%s' before signing or calling fetch",
+      async (unsafeUrl) => {
+        const tool = getCallback();
+
+        const result = await tool({
+          fileBase64: Buffer.from("abc").toString("base64"),
+          fileName: "probe.txt",
+          mimeType: "text/plain",
+          serverUrl: unsafeUrl,
+        });
+
+        expect(result.isError).toBe(true);
+        expect(textPayload(result).error).toBe("Invalid serverUrl");
+        expect(mockSigner.sign).not.toHaveBeenCalled();
+        expect(global.fetch).not.toHaveBeenCalled();
+      }
+    );
+
+    it("rejects serverUrl resolving to a private IP via DNS without calling fetch", async () => {
+      mockDnsPromisesLookup.mockResolvedValueOnce([
+        { family: 4, address: "10.0.0.1" },
+      ]);
+      const tool = getCallback();
+
+      const result = await tool({
+        fileBase64: Buffer.from("abc").toString("base64"),
+        fileName: "probe.txt",
+        mimeType: "text/plain",
+        serverUrl: "https://internal.example",
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toBe("Invalid serverUrl");
+      expect(mockSigner.sign).not.toHaveBeenCalled();
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("sends PUT with redirect: 'manual' and rejects 3xx/opaqueredirect responses", async () => {
+      const cancel = jest.fn().mockResolvedValue(undefined);
+      jest.mocked(global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: false,
+        status: 302,
+        type: "opaqueredirect",
+        body: { cancel },
+      } as any);
+      const tool = getCallback();
+
+      const result = await tool({
+        fileBase64: Buffer.from("abc").toString("base64"),
+        fileName: "file.png",
+        mimeType: "image/png",
+        serverUrl: "https://blossom.example",
+      });
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        "https://blossom.example/upload",
+        expect.objectContaining({
+          method: "PUT",
+          redirect: "manual",
+        })
+      );
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toBe("Upload failed");
+      expect(textPayload(result).details).toContain(
+        "redirects are not allowed"
+      );
+    });
+
+    it("rejects oversized success responses based on Content-Length without buffering", async () => {
+      const cancel = jest.fn().mockResolvedValue(undefined);
+      const json = jest.fn();
+      jest.mocked(global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) =>
+            name.toLowerCase() === "content-length" ? "1048576" : null,
+        },
+        body: { cancel },
+        json,
+      } as any);
+      const tool = getCallback();
+
+      const result = await tool({
+        fileBase64: Buffer.from("abc").toString("base64"),
+        fileName: "file.png",
+        mimeType: "image/png",
+        serverUrl: "https://blossom.example",
+      });
+
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(json).not.toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      expect(textPayload(result).error).toBe("Upload failed");
+      expect(textPayload(result).details).toContain("maximum allowed size");
+    });
   });
 });
 
@@ -3801,7 +4189,7 @@ describe("registerWriteTools — (discount codes)", () => {
       status: overrides.status ?? 200,
       json: jest.fn().mockResolvedValue(body),
     };
-    jest.mocked(global.fetch as jest.Mock).mockResolvedValue(response as any);
+    invokeDiscountCodesMock.mockResolvedValue(response as any);
     return response;
   }
 
@@ -3847,22 +4235,22 @@ describe("registerWriteTools — (discount codes)", () => {
         expiration: 2_000_000_000,
       });
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        "http://localhost:5000/api/db/discount-codes",
+      expect(invokeDiscountCodesMock).toHaveBeenCalledWith(
         expect.objectContaining({
           method: "POST",
+          path: "/api/db/discount-codes",
           headers: expect.objectContaining({
             "Content-Type": "application/json",
           }),
-          body: JSON.stringify({
+          body: {
             code: "SUMMER20",
             pubkey: TEST_PUBKEY,
             discountPercentage: 20,
             expiration: 2_000_000_000,
-          }),
+          },
         })
       );
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(signedEvent.tags).toEqual(
         expect.arrayContaining([
@@ -3888,7 +4276,7 @@ describe("registerWriteTools — (discount codes)", () => {
 
       await tool({ code: "SUMMER20", discountPercentage: 20 });
 
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(
         signedEvent.tags.some((t: string[]) => t[0] === "expiration")
@@ -3911,9 +4299,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("returns errorResponse when fetch throws", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce(new Error("network down"));
+      invokeDiscountCodesMock.mockRejectedValueOnce(new Error("network down"));
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20", discountPercentage: 20 });
@@ -3923,9 +4309,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce("raw failure");
+      invokeDiscountCodesMock.mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20", discountPercentage: 20 });
@@ -3957,14 +4341,14 @@ describe("registerWriteTools — (discount codes)", () => {
 
       const result = await tool({ code: "SUMMER20" });
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        "http://localhost:5000/api/db/discount-codes",
+      expect(invokeDiscountCodesMock).toHaveBeenCalledWith(
         expect.objectContaining({
           method: "DELETE",
-          body: JSON.stringify({ code: "SUMMER20", pubkey: TEST_PUBKEY }),
+          path: "/api/db/discount-codes",
+          body: { code: "SUMMER20", pubkey: TEST_PUBKEY },
         })
       );
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(signedEvent.tags).toEqual(
         expect.arrayContaining([
@@ -3992,9 +4376,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("returns errorResponse when fetch throws", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce(new Error("network down"));
+      invokeDiscountCodesMock.mockRejectedValueOnce(new Error("network down"));
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20" });
@@ -4004,9 +4386,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce("raw failure");
+      invokeDiscountCodesMock.mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
       const result = await tool({ code: "SUMMER20" });
@@ -4038,15 +4418,16 @@ describe("registerWriteTools — (discount codes)", () => {
 
       await tool({});
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        `http://localhost:5000/api/db/discount-codes?pubkey=${TEST_PUBKEY}`,
+      expect(invokeDiscountCodesMock).toHaveBeenCalledWith(
         expect.objectContaining({
+          method: "GET",
+          path: `/api/db/discount-codes?pubkey=${TEST_PUBKEY}`,
           headers: expect.objectContaining({
             "x-signed-event": expect.any(String),
           }),
         })
       );
-      const [, init] = jest.mocked(global.fetch as jest.Mock).mock.calls[0]!;
+      const [init] = invokeDiscountCodesMock.mock.calls[0]!;
       const signedEvent = JSON.parse(init.headers["x-signed-event"]);
       expect(signedEvent.tags).toEqual(
         expect.arrayContaining([
@@ -4082,9 +4463,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("returns errorResponse when fetch throws", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce(new Error("network down"));
+      invokeDiscountCodesMock.mockRejectedValueOnce(new Error("network down"));
       const tool = getCallback();
 
       const result = await tool({});
@@ -4094,9 +4473,7 @@ describe("registerWriteTools — (discount codes)", () => {
     });
 
     it("falls back to 'Unknown error' when a non-Error value is thrown", async () => {
-      jest
-        .mocked(global.fetch as jest.Mock)
-        .mockRejectedValueOnce("raw failure");
+      invokeDiscountCodesMock.mockRejectedValueOnce("raw failure");
       const tool = getCallback();
 
       const result = await tool({});
@@ -4430,6 +4807,28 @@ describe("registerWriteTools — (Cashu payments)", () => {
 
       expect(result.isError).toBe(true);
       expect(textPayload(result)).toMatchObject({ error: title, details });
+    });
+
+    it("exposes recoveryToken in the error payload when staging swapped proofs fails", async () => {
+      jest
+        .mocked(payInvoiceFromAgentWallet)
+        .mockRejectedValueOnce(
+          new AgentWalletError(
+            "Cashu payment failed",
+            "Swapped 1070 sats at the mint, did not pay the invoice",
+            "cashuBrecoverytoken"
+          )
+        );
+      const tool = getCallback();
+
+      const result = await tool({ invoice: "lnbc1invoice" });
+
+      expect(result.isError).toBe(true);
+      expect(textPayload(result)).toMatchObject({
+        error: "Cashu payment failed",
+        details: "Swapped 1070 sats at the mint, did not pay the invoice",
+        recoveryToken: "cashuBrecoverytoken",
+      });
     });
 
     it("returns errorResponse for unexpected failures", async () => {

@@ -47,6 +47,12 @@ import useReportEventFlow from "@/components/utility-components/use-report-event
 import { getListingReportAddress } from "@/utils/nostr/report-moderation";
 import ShopstrSpinner from "@/components/utility-components/shopstr-spinner";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
+import { AgeGateTrigger } from "@/components/age-restriction/age-gate-host";
+import {
+  getListingAgeThreshold,
+  restrictedOgMeta,
+} from "@/utils/age-restriction";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 
 type ListingPageProps = {
@@ -95,10 +101,18 @@ function resolveListingStateFromEvent(
 function eventToOgMeta(event: NostrEvent, urlPath: string): OgMetaProps {
   const productData = parseTags(event);
   if (productData) {
+    const threshold = getListingAgeThreshold(productData);
+    const restricted = threshold ? restrictedOgMeta(threshold) : null;
     return {
       title: productData.title || "Shopstr Listing",
-      description: productData.summary || "Check out this product on Shopstr!",
-      image: productData.images?.[0] || "/shopstr-2000x2000.png",
+      description:
+        restricted?.description ||
+        productData.summary ||
+        "Check out this product on Shopstr!",
+      image:
+        restricted?.image ||
+        productData.images?.[0] ||
+        "/shopstr-2000x2000.png",
       url: urlPath,
     };
   }
@@ -453,15 +467,23 @@ const Listing = ({ initialProductEvent }: ListingPageProps) => {
 
   return (
     <StorefrontThemeWrapper sellerPubkey={sfSellerPubkey}>
+      <AgeGateTrigger
+        enabled={Boolean(productData)}
+        threshold={getListingAgeThreshold(productData)}
+        sellerPubkey={productData?.pubkey}
+        source="listing"
+      />
       <div className="bg-light-bg dark:bg-dark-bg flex h-full min-h-screen flex-col pt-20">
         {productData ? (
           isZapsnag ? (
             <div className="mx-auto w-full max-w-2xl p-6">
               <div className="overflow-hidden rounded-xl bg-white shadow-lg dark:bg-neutral-900">
-                <img
-                  src={productData.images[0]}
-                  className="h-96 w-full object-cover"
-                />
+                <RestrictedMedia product={productData}>
+                  <img
+                    src={productData.images[0]}
+                    className="h-96 w-full object-cover"
+                  />
+                </RestrictedMedia>
                 <div className="p-6">
                   <div className="mb-2 flex items-start justify-between">
                     <h1 className="text-light-text dark:text-dark-text text-2xl font-bold">

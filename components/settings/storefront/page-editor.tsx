@@ -30,6 +30,9 @@ interface PageEditorProps {
 
 export default function PageEditor({ pages, onChange }: PageEditorProps) {
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
+  const [manualSlugIds, setManualSlugIds] = useState<Set<string>>(
+    () => new Set()
+  );
 
   const addPage = () => {
     const id = `page-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -38,8 +41,20 @@ export default function PageEditor({ pages, onChange }: PageEditorProps) {
   };
 
   const removePage = (i: number) => {
+    const removed = pages[i];
     onChange(pages.filter((_, j) => j !== i));
-    if (expandedIdx === i) setExpandedIdx(null);
+    if (removed) {
+      setManualSlugIds((prev) => {
+        if (!prev.has(removed.id)) return prev;
+        const next = new Set(prev);
+        next.delete(removed.id);
+        return next;
+      });
+    }
+    setExpandedIdx((prev) => {
+      if (prev === null || prev === i) return null;
+      return prev > i ? prev - 1 : prev;
+    });
   };
 
   const updatePage = (i: number, fields: Partial<StorefrontPage>) => {
@@ -88,6 +103,8 @@ export default function PageEditor({ pages, onChange }: PageEditorProps) {
       .toLowerCase()
       .replace(/\s+/g, "-")
       .replace(/[^a-z0-9-]/g, "")
+      .replace(/-+/g, "-")
+      .replace(/^-+/, "")
       .slice(0, 60);
 
   return (
@@ -152,9 +169,12 @@ export default function PageEditor({ pages, onChange }: PageEditorProps) {
                   value={page.title}
                   onChange={(e) => {
                     const title = e.target.value;
+                    const shouldAutoSlug =
+                      !manualSlugIds.has(page.id) &&
+                      (!page.slug || page.slug === slugify(page.title));
                     updatePage(i, {
                       title,
-                      slug: page.slug || slugify(title),
+                      ...(shouldAutoSlug ? { slug: slugify(title) } : {}),
                     });
                   }}
                 />
@@ -163,9 +183,19 @@ export default function PageEditor({ pages, onChange }: PageEditorProps) {
                   size="sm"
                   label="URL Slug"
                   value={page.slug}
-                  onChange={(e) =>
-                    updatePage(i, { slug: slugify(e.target.value) })
-                  }
+                  onChange={(e) => {
+                    const nextSlug = slugify(e.target.value);
+                    setManualSlugIds((prev) => {
+                      const next = new Set(prev);
+                      if (nextSlug) {
+                        next.add(page.id);
+                      } else {
+                        next.delete(page.id);
+                      }
+                      return next;
+                    });
+                    updatePage(i, { slug: nextSlug });
+                  }}
                   startContent={
                     <span className="text-xs text-gray-400 dark:text-gray-500">
                       /

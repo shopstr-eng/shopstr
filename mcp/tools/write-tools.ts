@@ -24,13 +24,29 @@ import { v4 as uuidv4 } from "uuid";
 import { registerTool } from "./register-tool";
 import { SHIPPING_OPTIONS } from "@/utils/parsers/product-tag-helpers";
 import {
+  ageRestrictionTags,
+  isAgeRelatedContentWarningTag,
+} from "@/utils/parsers/canonical-product-parser";
+import {
   checkCustomDomainDns,
-  CUSTOM_DOMAIN_CNAME_TARGET,
-  CUSTOM_DOMAIN_KNOWN_IPS,
+  getCustomDomainCnameTarget,
+  getCustomDomainKnownIps,
   customDomainOwnershipRecord,
   hasCustomDomainOwnershipRecord,
 } from "@/utils/storefront-domain-dns";
+import { invokeDiscountCodes } from "@/utils/mcp/internal-api";
+import { isVercelCustomDomainProvider } from "@/utils/hosting";
+import {
+  attachCustomDomainToProvider,
+  detachCustomDomainFromProvider,
+  refreshCustomDomainStatus,
+} from "@/utils/custom-domain-service";
 import { normalizeCustomDomain } from "@/utils/storefront-domains";
+import {
+  DEFAULT_BLOSSOM_SERVER_URL,
+  readBoundedResponseText,
+  resolveSafeBlossomServerUrl,
+} from "./blossom-url-safety";
 import {
   canActorSendShippingUpdate,
   canActorUpdateMcpOrderStatus,
@@ -104,7 +120,12 @@ function successResponse(data: any, startTime: number) {
   };
 }
 
-function errorResponse(message: string, details: string, startTime: number) {
+function errorResponse(
+  message: string,
+  details: string,
+  startTime: number,
+  extra?: Record<string, unknown>
+) {
   return {
     content: [
       {
@@ -112,6 +133,7 @@ function errorResponse(message: string, details: string, startTime: number) {
         text: JSON.stringify({
           error: message,
           details,
+          ...extra,
           _meta: {
             responseTimeMs: Date.now() - startTime,
             dataSource: "live",
@@ -125,6 +147,22 @@ function errorResponse(message: string, details: string, startTime: number) {
 
 const AMOUNT_RE = /^\d+(\.\d+)?$/;
 const AMOUNT_MESSAGE = "Use a plain number, for example 12.50";
+
+// Same minimum as the seller form: the site hides listings priced below 1, and a volume or
+// weight price replaces the main price at checkout.
+const listingPrice = z
+  .string()
+  .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+  .refine((price) => Number(price) >= 1, "Price must be at least 1");
+
+// The seller form leaves out bulk tiers without units or a price.
+const bulkTier = z.object({
+  units: z.string().regex(/^[1-9]\d*$/, "Use a whole number of 1 or more"),
+  price: z
+    .string()
+    .regex(AMOUNT_RE, AMOUNT_MESSAGE)
+    .refine((price) => Number(price) > 0, "Price must be more than 0"),
+});
 
 // The earlier tools published one tag per subscription frequency and per required field, and
 // "subscription_enabled" instead of "subscription". Readers only look at the first tag of
@@ -246,7 +284,12 @@ function walletErrorResponse(
   startTime: number
 ) {
   if (error instanceof AgentWalletError) {
-    return errorResponse(error.title, error.details, startTime);
+    return errorResponse(
+      error.title,
+      error.details,
+      startTime,
+      error.recoveryToken ? { recoveryToken: error.recoveryToken } : undefined
+    );
   }
   return errorResponse(
     fallbackMessage,
@@ -308,7 +351,6 @@ function parseProfileContent(event?: NostrEvent | null): Record<string, any> {
 }
 
 export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
-  const baseUrl = `http://localhost:${process.env.PORT || 5000}`;
   const context = { apiKeyId: apiKey.id, pubkey: apiKey.pubkey };
   const reg = (
     name: string,
@@ -887,10 +929,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
     {
       title: z.string().describe("Product title/name"),
       description: z.string().describe("Product description"),
-      price: z
-        .string()
-        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
-        .describe("Price amount as string"),
+      price: listingPrice.describe("Price amount as string (at least 1)"),
       currency: z.string().describe("Currency (e.g. 'USD', 'sats', 'BTC')"),
       images: z
         .array(z.string())
@@ -926,11 +965,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Size options with quantities"),
       volumes: z
-        .array(z.object({ volume: z.string(), price: z.string() }))
+        .array(z.object({ volume: z.string(), price: listingPrice }))
         .optional()
         .describe("Volume/variant options with prices"),
       bulk: z
-        .array(z.object({ units: z.string(), price: z.string() }))
+        .array(bulkTier)
         .optional()
         .describe("Bulk/bundle pricing tiers (e.g. 5 units for $100)"),
       pickupLocations: z
@@ -948,7 +987,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           "Custom d-tag identifier. If omitted, one is generated from the title."
         ),
       weights: z
-        .array(z.object({ weight: z.string(), price: z.string() }))
+        .array(z.object({ weight: z.string(), price: listingPrice }))
         .optional()
         .describe("Weight/portion options with prices (e.g. '1 lb' for '$12')"),
       herdshareAgreement: z
@@ -974,6 +1013,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe(
           "Available subscription intervals (e.g. ['weekly', 'biweekly', 'monthly'])"
+        ),
+      ageRestriction: z
+        .union([z.literal(18), z.literal(21)])
+        .optional()
+        .describe(
+          "Mark the listing as age-restricted. Writes NIP-36 content-warning plus ['age-restriction','18'] or ['age-restriction','21']."
         ),
     },
     async (params) => {
@@ -1103,6 +1148,10 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           ]);
         }
 
+        if (params.ageRestriction === 18 || params.ageRestriction === 21) {
+          tags.push(...ageRestrictionTags(params.ageRestriction));
+        }
+
         const created_at = Math.floor(Date.now() / 1000);
         tags.push(["published_at", String(created_at)]);
 
@@ -1180,11 +1229,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .string()
         .optional()
         .describe("Updated product description"),
-      price: z
-        .string()
-        .regex(AMOUNT_RE, AMOUNT_MESSAGE)
-        .optional()
-        .describe("Updated price"),
+      price: listingPrice.optional().describe("Updated price (at least 1)"),
       currency: z.string().optional().describe("Updated currency"),
       images: z.array(z.string()).optional().describe("Updated image URLs"),
       categories: z.array(z.string()).optional().describe("Updated categories"),
@@ -1206,11 +1251,11 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Updated size options with quantities"),
       volumes: z
-        .array(z.object({ volume: z.string(), price: z.string() }))
+        .array(z.object({ volume: z.string(), price: listingPrice }))
         .optional()
         .describe("Updated volume/variant options with prices"),
       bulk: z
-        .array(z.object({ units: z.string(), price: z.string() }))
+        .array(bulkTier)
         .optional()
         .describe("Updated bulk/bundle pricing tiers"),
       pickupLocations: z
@@ -1222,7 +1267,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .optional()
         .describe("Updated expiration date (ISO 8601 format)"),
       weights: z
-        .array(z.object({ weight: z.string(), price: z.string() }))
+        .array(z.object({ weight: z.string(), price: listingPrice }))
         .optional()
         .describe("Updated weight/portion options with prices"),
       herdshareAgreement: z
@@ -1245,6 +1290,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         .array(z.string())
         .optional()
         .describe("Updated subscription interval options"),
+      ageRestriction: z
+        .union([z.literal(18), z.literal(21), z.null()])
+        .optional()
+        .describe(
+          "Set 18 or 21 to mark the listing age-restricted, or null to clear the age-restriction tags. Omit to keep the current value."
+        ),
     },
     async (params) => {
       const startTime = Date.now();
@@ -1310,7 +1361,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             "shipping",
             shippingOption,
             params.shippingCost || oldCost || "0",
-            params.currency || oldShipping?.[3] || "",
+            params.currency || oldShipping?.[3] || oldPrice?.[2] || "",
           ]);
         }
         if (params.images) {
@@ -1395,10 +1446,20 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           ]);
         }
 
+        if (params.ageRestriction === 18 || params.ageRestriction === 21) {
+          tags.push(...ageRestrictionTags(params.ageRestriction));
+        }
+
         const created_at = Math.floor(Date.now() / 1000);
         tags.push(["published_at", String(created_at)]);
 
         const replaced = new Set(tags.map((tag) => tag[0]));
+        if (params.ageRestriction !== undefined) {
+          replaced.add("age-restriction");
+          // Writing a new age-restricted content-warning must not drop other
+          // warnings such as ["content-warning","weapons"].
+          replaced.delete("content-warning");
+        }
         // an empty list clears the field, so it replaces the old tags too
         const lists: [unknown, string][] = [
           [params.images, "image"],
@@ -1420,7 +1481,16 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         if (params.subscriptionEnabled !== undefined) {
           replaced.add("subscription_enabled");
         }
-        tags.push(...carryOverTags(existing.tags, replaced));
+        if (params.quantity) {
+          replaced.add("stock");
+        }
+        tags.push(
+          ...carryOverTags(existing.tags, replaced).filter((tag) =>
+            params.ageRestriction === undefined
+              ? true
+              : !isAgeRelatedContentWarningTag(tag)
+          )
+        );
 
         const eventTemplate: EventTemplate = {
           created_at,
@@ -1862,8 +1932,37 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
-        const { updateMcpOrderAddress } =
-          await import("@/mcp/tools/purchase-tools");
+        const {
+          getMcpOrder,
+          isMcpOrderAddressEditable,
+          updateMcpOrderAddress,
+        } = await import("@/mcp/tools/purchase-tools");
+
+        const order = await getMcpOrder(params.orderId);
+
+        if (!order || order.buyer_pubkey !== apiKey.pubkey) {
+          return errorResponse(
+            "Order not found",
+            `No order found with ID "${params.orderId}" for your account`,
+            startTime
+          );
+        }
+
+        if (params.sellerPubkey !== order.seller_pubkey) {
+          return errorResponse(
+            "Seller mismatch",
+            `Provided seller pubkey does not match order "${params.orderId}"`,
+            startTime
+          );
+        }
+
+        if (!isMcpOrderAddressEditable(order.order_status)) {
+          return errorResponse(
+            "Cannot update order address",
+            `Shipping address cannot be updated once order status is "${order.order_status}".`,
+            startTime
+          );
+        }
 
         const updatedOrder = await updateMcpOrderAddress(
           params.orderId,
@@ -1873,8 +1972,8 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         if (!updatedOrder) {
           return errorResponse(
-            "Order not found",
-            `No order found with ID "${params.orderId}" for your account`,
+            "Cannot update order address",
+            `Order "${params.orderId}" can no longer be modified for your account.`,
             startTime
           );
         }
@@ -1896,7 +1995,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           content: message,
           kind: 14,
           tags: [
-            ["p", params.sellerPubkey],
+            ["p", updatedOrder.seller_pubkey],
             ["subject", "address-change"],
             ["order", params.orderId],
             ["address", params.newAddress],
@@ -1909,7 +2008,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         const sellerWrap = await createGiftWrapEvent(
           JSON.stringify(fullInnerEvent),
-          params.sellerPubkey,
+          updatedOrder.seller_pubkey,
           { signer }
         );
 
@@ -1933,7 +2032,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             newAddress: params.newAddress,
             addressChangeMessageSent: delivery.relayDelivered,
             ...delivery,
-            sellerPubkey: params.sellerPubkey,
+            sellerPubkey: updatedOrder.seller_pubkey,
             orderUpdated: true,
           },
           startTime
@@ -2656,6 +2755,17 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
       if (!signer) return noSignerError();
 
       try {
+        const safeTarget = await resolveSafeBlossomServerUrl(
+          params.serverUrl ?? DEFAULT_BLOSSOM_SERVER_URL
+        );
+        if (!safeTarget.ok) {
+          return errorResponse(
+            "Invalid serverUrl",
+            safeTarget.error,
+            startTime
+          );
+        }
+
         const fileBuffer = Buffer.from(params.fileBase64, "base64");
         const binaryData = new Uint8Array(
           fileBuffer.buffer as ArrayBuffer,
@@ -2688,37 +2798,93 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
         );
         const authorization = `Nostr ${authBase64}`;
 
-        const serverUrl = params.serverUrl || "https://cdn.nostrcheck.me";
-        const uploadUrl = new URL("/upload", serverUrl);
+        const maxErrorBytes = 8 * 1024;
+        const maxSuccessBytes = 64 * 1024;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30_000);
+        let response: Response;
+        try {
+          response = await fetch(safeTarget.uploadUrl, {
+            method: "PUT",
+            body: new Blob([binaryData], {
+              type: params.mimeType,
+            }),
+            headers: {
+              authorization,
+              "content-type": params.mimeType,
+            },
+            redirect: "manual",
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
 
-        const response = await fetch(uploadUrl.toString(), {
-          method: "PUT",
-          body: new Blob([binaryData], {
-            type: params.mimeType,
-          }),
-          headers: {
-            authorization,
-            "content-type": params.mimeType,
-          },
-        });
-
-        if (!response.ok) {
-          const errorText = await response.text();
+        if (
+          response.type === "opaqueredirect" ||
+          (response.status >= 300 && response.status < 400)
+        ) {
+          await response.body?.cancel?.().catch(() => {});
           return errorResponse(
             "Upload failed",
-            `Server responded with ${response.status}: ${errorText}`,
+            "Blossom server redirects are not allowed",
             startTime
           );
         }
 
-        const result = await response.json();
+        if (!response.ok) {
+          const { text: errorText, truncated } = await readBoundedResponseText(
+            response,
+            maxErrorBytes
+          );
+          const suffix = truncated ? "... (truncated)" : "";
+          return errorResponse(
+            "Upload failed",
+            `Server responded with ${response.status}: ${errorText}${suffix}`,
+            startTime
+          );
+        }
+
+        const rawContentLength = response.headers?.get?.("content-length");
+        const parsedContentLength = rawContentLength
+          ? Number(rawContentLength)
+          : NaN;
+        if (
+          Number.isFinite(parsedContentLength) &&
+          parsedContentLength > maxSuccessBytes
+        ) {
+          await response.body?.cancel?.().catch(() => {});
+          return errorResponse(
+            "Upload failed",
+            "Blossom server response exceeded maximum allowed size",
+            startTime
+          );
+        }
+
+        let result: { url?: string; sha256?: string; size?: number };
+        if (response.body?.getReader) {
+          const { text: bodyText, truncated } = await readBoundedResponseText(
+            response,
+            maxSuccessBytes
+          );
+          if (truncated) {
+            return errorResponse(
+              "Upload failed",
+              "Blossom server response exceeded maximum allowed size",
+              startTime
+            );
+          }
+          result = JSON.parse(bodyText);
+        } else {
+          result = await response.json();
+        }
 
         return successResponse(
           {
             url: result.url,
             sha256: result.sha256 || hash,
             size: result.size || binaryData.length,
-            serverUrl,
+            serverUrl: safeTarget.serverUrl,
           },
           startTime
         );
@@ -2765,18 +2931,19 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             })
           )
         );
-        const res = await fetch(`${baseUrl}/api/db/discount-codes`, {
+        const res = await invokeDiscountCodes({
           method: "POST",
+          path: "/api/db/discount-codes",
           headers: {
             "Content-Type": "application/json",
             [SIGNED_EVENT_HEADER]: JSON.stringify(signedEvent),
           },
-          body: JSON.stringify({
+          body: {
             code: params.code,
             pubkey,
             discountPercentage: params.discountPercentage,
             expiration: params.expiration,
-          }),
+          },
         });
         const data = await res.json();
         if (!res.ok) {
@@ -2826,13 +2993,14 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             })
           )
         );
-        const res = await fetch(`${baseUrl}/api/db/discount-codes`, {
+        const res = await invokeDiscountCodes({
           method: "DELETE",
+          path: "/api/db/discount-codes",
           headers: {
             "Content-Type": "application/json",
             [SIGNED_EVENT_HEADER]: JSON.stringify(signedEvent),
           },
-          body: JSON.stringify({ code: params.code, pubkey }),
+          body: { code: params.code, pubkey },
         });
         const data = await res.json();
         if (!res.ok) {
@@ -2870,14 +3038,13 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             buildDiscountCodesListProof(pubkey)
           )
         );
-        const res = await fetch(
-          `${baseUrl}/api/db/discount-codes?pubkey=${pubkey}`,
-          {
-            headers: {
-              [SIGNED_EVENT_HEADER]: JSON.stringify(signedEvent),
-            },
-          }
-        );
+        const res = await invokeDiscountCodes({
+          method: "GET",
+          path: `/api/db/discount-codes?pubkey=${pubkey}`,
+          headers: {
+            [SIGNED_EVENT_HEADER]: JSON.stringify(signedEvent),
+          },
+        });
         const data = await res.json();
         return successResponse(
           {
@@ -3072,9 +3239,12 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
 
         if (params.action === "remove") {
           const pool = await getDbPool();
+          const removing =
+            normalizeCustomDomain(params.domain) ?? params.domain;
+          await detachCustomDomainFromProvider(removing);
           await pool.query(
             `DELETE FROM custom_domains WHERE pubkey = $1 AND domain = $2`,
-            [pubkey, normalizeCustomDomain(params.domain) ?? params.domain]
+            [pubkey, removing]
           );
           return successResponse(
             { domain: params.domain, removed: true },
@@ -3105,7 +3275,7 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
             ...(dnsOk
               ? []
               : [
-                  `Please add a CNAME record pointing ${domain} to ${CUSTOM_DOMAIN_CNAME_TARGET}, or an A record pointing to ${CUSTOM_DOMAIN_KNOWN_IPS[0]}.`,
+                  `Please add a CNAME record pointing ${domain} to ${getCustomDomainCnameTarget()}, or an A record pointing to ${getCustomDomainKnownIps()[0]}.`,
                 ]),
             ...(ownershipOk
               ? []
@@ -3134,11 +3304,64 @@ export function registerWriteTools(server: McpServer, apiKey: ApiKeyRecord) {
           );
         }
 
+        if (params.action === "register" && isVercelCustomDomainProvider()) {
+          const pool = await getDbPool();
+          const slugResult = await pool.query(
+            "SELECT slug FROM shop_slugs WHERE pubkey = $1",
+            [pubkey]
+          );
+          const shopSlug: string | undefined = slugResult.rows[0]?.slug;
+          if (!shopSlug) {
+            return errorResponse(
+              "No shop slug",
+              "Set up a shop slug with register_shop_slug before registering a custom domain.",
+              startTime
+            );
+          }
+          await pool.query(
+            `INSERT INTO custom_domains (pubkey, domain, shop_slug, verified, status)
+             VALUES ($1, $2, $3, FALSE, 'pending')
+             ON CONFLICT (pubkey) DO UPDATE
+               SET domain = EXCLUDED.domain,
+                   shop_slug = EXCLUDED.shop_slug,
+                   verified = FALSE,
+                   status = 'pending',
+                   updated_at = NOW()`,
+            [pubkey, domain, shopSlug]
+          );
+          const attached = await attachCustomDomainToProvider(pubkey, domain);
+          return successResponse(
+            {
+              domain,
+              shopSlug,
+              registered: true,
+              status: attached.status,
+              records: attached.dnsRecords,
+              error: attached.lastError,
+            },
+            startTime
+          );
+        }
+
+        if (params.action === "verify" && isVercelCustomDomainProvider()) {
+          const refreshed = await refreshCustomDomainStatus(pubkey, domain);
+          return successResponse(
+            {
+              domain,
+              status: refreshed.status,
+              verified: refreshed.verified,
+              records: refreshed.dnsRecords,
+              error: refreshed.lastError,
+            },
+            startTime
+          );
+        }
+
         if (params.action === "register") {
           if (!dnsOk) {
             return errorResponse(
               "DNS verification failed",
-              `Domain ${domain} does not point to ${CUSTOM_DOMAIN_CNAME_TARGET}. Please configure your DNS first.`,
+              `Domain ${domain} does not point to ${getCustomDomainCnameTarget()}. Please configure your DNS first.`,
               startTime
             );
           }

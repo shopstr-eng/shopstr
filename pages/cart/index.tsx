@@ -1,4 +1,4 @@
-import { useEffect, useState, useContext, useMemo } from "react";
+import { useEffect, useState, useContext, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import {
@@ -30,7 +30,9 @@ import currencySelection from "../../public/currencySelection.json";
 import { ShopMapContext, ProfileMapContext } from "@/utils/context/context";
 import { nip19 } from "nostr-tools";
 import StorefrontThemeWrapper from "@/components/storefront/storefront-theme-wrapper";
+import ConfirmationModal from "@/components/utility-components/confirmation-modal";
 import ProtectedRoute from "@/components/utility-components/protected-route";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
 import { CartDiscountsMap, isCartDiscountsMap } from "@/utils/cart-discounts";
 import { isSellerP2pkEscrowActive } from "@/utils/cashu/p2pk-checkout";
@@ -41,21 +43,24 @@ import {
   getCartUnitShippingCost,
   getFreeShippingThresholdsToConvert,
   ProductPricingResult,
+  summarizeSellerCartGroup,
 } from "@/utils/cart-totals";
 import { normalizeStoredProductImages } from "@/utils/images";
 import {
   refreshCartListings,
   type CartListingUpdate,
 } from "@/utils/payments/cart-listing-updates";
+import { getListingStock } from "@/utils/payments/listing-pricing";
 
 const CART_PRICE_CONVERSION_CONCURRENCY = 6;
 
 function getCartItemStock(product: ProductData): number | undefined {
+  const listingStock = getListingStock(product);
   if (
     !product.selectedSize ||
-    (product.quantity !== undefined && product.quantity < 1)
+    (listingStock !== undefined && listingStock < 1)
   ) {
-    return product.quantity;
+    return listingStock;
   }
 
   if (product.sizeQuantities instanceof Map) {
@@ -213,6 +218,8 @@ export default function Component() {
   >(new Map());
   const [cartUpdateMessage, setCartUpdateMessage] = useState("");
   const [isRepricingCart, setIsRepricingCart] = useState(false);
+  const [showClearCartModal, setShowClearCartModal] = useState(false);
+  const clearCartGenerationRef = useRef(0);
   const [sfSellerPubkey, setSfSellerPubkey] = useState("");
   const [sfShopSlug, setSfShopSlug] = useState("");
   const [excludedItemCount, setExcludedItemCount] = useState(0);
@@ -392,6 +399,8 @@ export default function Component() {
         setIsValidatingDiscounts(true);
       }
 
+      const clearGenerationAtStart = clearCartGenerationRef.current;
+
       const validatedDiscounts = await Promise.all(
         Object.entries(discounts).map(async ([pubkey, data]) => {
           if (!data || typeof data !== "object") return null;
@@ -433,7 +442,13 @@ export default function Component() {
         })
       );
 
-      if (isCancelled) {
+      if (
+        isCancelled ||
+        clearCartGenerationRef.current !== clearGenerationAtStart
+      ) {
+        if (!isCancelled) {
+          setIsValidatingDiscounts(false);
+        }
         return;
       }
 
@@ -594,6 +609,21 @@ export default function Component() {
     }
   };
 
+  const handleQuantityChange = (productId: string, quantity: number) => {
+    // The visible cart can exclude other shops or lag behind another tab.
+    const cart = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, [], {
+      validate: Array.isArray,
+    });
+    const item = cart.find((product) => product.id === productId);
+    if (!item) {
+      updateVisibleCart(cart);
+      return;
+    }
+    item.selectedQuantity = quantity;
+    storage.setJson(STORAGE_KEYS.CART, cart);
+    setQuantities((previous) => ({ ...previous, [productId]: quantity }));
+  };
+
   const handleRemoveFromCart = (productId: string) => {
     const cartContent = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
     if (cartContent.length > 0) {
@@ -614,6 +644,38 @@ export default function Component() {
     }
   };
 
+  const handleClearCart = () => {
+    clearCartGenerationRef.current += 1;
+    if (sfSellerPubkey) {
+      const cartContent = storage.getJson<ProductData[]>(STORAGE_KEYS.CART, []);
+      saveCart(
+        cartContent.filter((product) => product.pubkey !== sfSellerPubkey)
+      );
+      const discounts = storage.getJson<CartDiscountsMap>(
+        STORAGE_KEYS.CART_DISCOUNTS,
+        {}
+      );
+      if (discounts[sfSellerPubkey]) {
+        delete discounts[sfSellerPubkey];
+        storage.setJson(STORAGE_KEYS.CART_DISCOUNTS, discounts);
+      }
+      setDiscountCodes((prev) => ({ ...prev, [sfSellerPubkey]: "" }));
+      setAppliedDiscounts((prev) => ({ ...prev, [sfSellerPubkey]: 0 }));
+      setDiscountErrors((prev) => ({ ...prev, [sfSellerPubkey]: "" }));
+    } else {
+      saveCart([]);
+      storage.removeItem(STORAGE_KEYS.CART_DISCOUNTS);
+      setQuantities({});
+      setDiscountCodes({});
+      setAppliedDiscounts({});
+      setDiscountErrors({});
+    }
+    setListingUpdates([]);
+    setListingReview(new Map());
+    setCartUpdateMessage("");
+    setShowClearCartModal(false);
+  };
+
   const renderListingReview = (productId: string) => {
     const review = listingReview.get(productId);
     return (
@@ -628,6 +690,13 @@ export default function Component() {
     );
   };
 
+  // The server rejects the whole cart quote for any code it does not accept.
+  const appliedDiscountCodes = Object.fromEntries(
+    Object.entries(discountCodes).filter(
+      ([pubkey]) => (appliedDiscounts[pubkey] ?? 0) > 0
+    )
+  );
+
   const handleApplyDiscount = async (pubkey: string) => {
     const code = discountCodes[pubkey];
     if (!code?.trim()) {
@@ -638,12 +707,18 @@ export default function Component() {
       return;
     }
 
+    const clearGenerationAtStart = clearCartGenerationRef.current;
+
     try {
       const response = await fetch(
         `/api/db/discount-codes?validate=true&code=${encodeURIComponent(
           code
         )}&pubkey=${pubkey}`
       );
+
+      if (clearCartGenerationRef.current !== clearGenerationAtStart) {
+        return;
+      }
 
       if (!response.ok) {
         setDiscountErrors({
@@ -654,6 +729,10 @@ export default function Component() {
       }
 
       const result = await response.json();
+
+      if (clearCartGenerationRef.current !== clearGenerationAtStart) {
+        return;
+      }
 
       if (result.valid && result.discount_percentage) {
         setAppliedDiscounts({
@@ -679,6 +758,9 @@ export default function Component() {
         setAppliedDiscounts({ ...appliedDiscounts, [pubkey]: 0 });
       }
     } catch (error) {
+      if (clearCartGenerationRef.current !== clearGenerationAtStart) {
+        return;
+      }
       console.error("Failed to apply discount:", error);
       setDiscountErrors({
         ...discountErrors,
@@ -816,10 +898,17 @@ export default function Component() {
         {!isBeingPaid ? (
           <div className="bg-light-bg text-light-text dark:bg-dark-bg dark:text-dark-text flex min-h-screen flex-col p-4">
             <div className="mx-auto w-full max-w-4xl pt-20">
-              <div className="mb-6 flex items-center">
-                <h1 className="w-full text-left text-2xl font-bold">
-                  Shopping Cart
-                </h1>
+              <div className="mb-6 flex items-center justify-between gap-4">
+                <h1 className="text-left text-2xl font-bold">Shopping Cart</h1>
+                {products.length > 0 && (
+                  <Button
+                    color="danger"
+                    variant="light"
+                    onClick={() => setShowClearCartModal(true)}
+                  >
+                    Clear Cart
+                  </Button>
+                )}
               </div>
               {cartUpdateMessage && (
                 <div className="mb-6 space-y-2 rounded-lg border border-yellow-500 p-4">
@@ -835,224 +924,254 @@ export default function Component() {
                 <>
                   <div className="space-y-6">
                     {Object.entries(productsBySeller).map(
-                      ([sellerPubkey, sellerProducts]) => (
-                        <div key={sellerPubkey} className="space-y-4">
-                          {sellerProducts.map((product) => (
-                            <div
-                              key={product.id}
-                              className="flex flex-col rounded-lg border border-gray-300 p-4 shadow-sm md:flex-row md:items-start md:justify-between dark:border-gray-700"
-                            >
-                              <div className="flex w-full md:w-auto">
-                                <img
-                                  src={product.images[0]}
-                                  alt={product.title}
-                                  className="mr-4 h-24 w-24 rounded-md object-cover"
-                                />
-                                <div className="flex-1">
-                                  <div className="flex flex-col md:flex-row md:items-start md:justify-between md:gap-5">
-                                    <h2 className="mb-2 text-lg md:mb-0">
-                                      {product.title}
-                                    </h2>
-                                    <div className="flex flex-col items-end">
-                                      <p className="text-lg font-bold">
-                                        {product.bulkPrice !== undefined
-                                          ? `${product.bulkPrice} ${product.currency}`
-                                          : product.volumePrice !== undefined
-                                            ? `${product.volumePrice} ${product.currency}`
-                                            : product.weightPrice !== undefined
-                                              ? `${product.weightPrice} ${product.currency}`
-                                              : `${product.price} ${product.currency}`}
-                                      </p>
-                                      {product.currency.toLowerCase() !==
-                                        "sats" &&
-                                        product.currency.toLowerCase() !==
-                                          "sat" && (
-                                          <p className="text-sm text-gray-500">
-                                            {satPrices[product.id] !== undefined
-                                              ? satPrices[product.id] !== null
-                                                ? `≈ ${
-                                                    satPrices[product.id]
-                                                  } sats`
-                                                : ""
-                                              : "Loading..."}
-                                          </p>
-                                        )}
-                                    </div>
-                                  </div>
-                                  {product.selectedBulkOption && (
-                                    <p className="text-sm text-purple-600 dark:text-yellow-400">
-                                      Bundle: {product.selectedBulkOption} units
-                                    </p>
-                                  )}
-                                  {product.selectedSize && (
-                                    <p className="text-sm">
-                                      Size {product.selectedSize}
-                                    </p>
-                                  )}
-                                  <QuantitySelector
-                                    product={product}
-                                    value={quantities[product.id] || 1}
-                                    onChange={(quantity) =>
-                                      setQuantities((previous) => ({
-                                        ...previous,
-                                        [product.id]: quantity,
-                                      }))
-                                    }
-                                  />
-                                  {renderP2pkCartBadge(product.pubkey)}
-                                  {renderListingReview(product.id)}
-                                </div>
-                              </div>
-                              <div className="mt-4 flex md:mt-0 md:items-center">
-                                <Button
-                                  size="sm"
-                                  color="danger"
-                                  variant="light"
-                                  className="ml-auto"
-                                  onClick={() =>
-                                    handleRemoveFromCart(product.id)
-                                  }
-                                >
-                                  Remove
-                                </Button>
-                              </div>
+                      ([sellerPubkey, sellerProducts]) => {
+                        const sellerName = getSellerName(sellerPubkey);
+                        const sellerSummary = summarizeSellerCartGroup({
+                          sellerProducts,
+                          quantities,
+                          productTotalsInSats,
+                          satPrices,
+                        });
+                        return (
+                          <div key={sellerPubkey} className="space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-300 pb-2 dark:border-gray-700">
+                              <h2 className="text-base font-semibold">
+                                Seller: {sellerName}
+                              </h2>
+                              <span className="text-sm font-medium text-gray-600 dark:text-gray-300">
+                                {sellerSummary.itemCount}{" "}
+                                {sellerSummary.itemCount === 1
+                                  ? "item"
+                                  : "items"}
+                                {sellerSummary.allPriced
+                                  ? ` · ${sellerSummary.subtotalSats} sats`
+                                  : ""}
+                              </span>
                             </div>
-                          ))}
-
-                          {/* Discount code section for this seller */}
-                          <div className="rounded-lg border border-gray-300 p-4 shadow-sm dark:border-gray-700">
-                            <h3 className="mb-3 font-semibold">
-                              Have a discount code from this seller?
-                            </h3>
-                            {isValidatingDiscounts ? (
-                              <p className="text-sm text-gray-500 dark:text-gray-400">
-                                Verifying saved discount codes&hellip;
-                              </p>
-                            ) : (
-                              <>
-                                <div className="flex gap-2">
-                                  <Input
-                                    label="Discount Code"
-                                    placeholder="Enter code"
-                                    value={discountCodes[sellerPubkey] || ""}
-                                    onChange={(e) =>
-                                      setDiscountCodes({
-                                        ...discountCodes,
-                                        [sellerPubkey]:
-                                          e.target.value.toUpperCase(),
-                                      })
-                                    }
-                                    className="text-light-text dark:text-dark-text flex-1"
-                                    disabled={
-                                      appliedDiscounts[sellerPubkey]! > 0
-                                    }
-                                    isInvalid={!!discountErrors[sellerPubkey]}
-                                    errorMessage={discountErrors[sellerPubkey]}
-                                  />
-                                  {appliedDiscounts[sellerPubkey]! > 0 ? (
-                                    <Button
-                                      color="warning"
-                                      onClick={() =>
-                                        handleRemoveDiscount(sellerPubkey)
-                                      }
-                                    >
-                                      Remove
-                                    </Button>
-                                  ) : (
-                                    <Button
-                                      className={SHOPSTRBUTTONCLASSNAMES}
-                                      onClick={() =>
-                                        handleApplyDiscount(sellerPubkey)
-                                      }
-                                    >
-                                      Apply
-                                    </Button>
-                                  )}
-                                </div>
-                                {appliedDiscounts[sellerPubkey]! > 0 && (
-                                  <p className="mt-2 text-sm text-green-600 dark:text-green-400">
-                                    {appliedDiscounts[sellerPubkey]}% discount
-                                    applied to all items from this seller!
-                                  </p>
-                                )}
-                              </>
-                            )}
-                          </div>
-                          {(() => {
-                            const freeShippingStatus =
-                              sellerFreeShippingStatus[sellerPubkey];
-                            if (!freeShippingStatus) return null;
-                            const {
-                              threshold,
-                              currency: thresholdCurrency,
-                              sellerSubtotal,
-                            } = freeShippingStatus;
-                            const progress = Math.min(
-                              (sellerSubtotal / threshold) * 100,
-                              100
-                            );
-                            const remaining = Math.max(
-                              threshold - sellerSubtotal,
-                              0
-                            );
-                            const isFreeShipping = freeShippingStatus.qualifies;
-                            const sellerName = getSellerName(sellerPubkey);
-                            return (
-                              <div className="bg-light-fg dark:bg-dark-fg rounded-lg border border-gray-300 p-4 shadow-sm dark:border-gray-700">
-                                <div className="mb-2 flex items-center gap-2">
-                                  <TruckIcon className="text-shopstr-purple dark:text-shopstr-yellow h-5 w-5" />
-                                  {isFreeShipping ? (
-                                    <p className="text-sm font-bold text-green-600 dark:text-green-400">
-                                      Free shipping from {sellerName}!
-                                    </p>
-                                  ) : (
-                                    <p className="text-light-text dark:text-dark-text text-sm font-bold">
-                                      You&apos;re {remaining.toFixed(2)}{" "}
-                                      {thresholdCurrency} away from free
-                                      shipping from {sellerName}!
-                                    </p>
-                                  )}
-                                </div>
-                                <div className="h-3 w-full overflow-hidden rounded-full border border-gray-300 bg-gray-200 dark:border-gray-600 dark:bg-gray-700">
-                                  <div
-                                    className={`h-full rounded-full transition-all duration-500 ${
-                                      isFreeShipping
-                                        ? "bg-green-500"
-                                        : "bg-shopstr-purple dark:bg-shopstr-yellow"
-                                    }`}
-                                    style={{ width: `${progress}%` }}
-                                  />
-                                </div>
-                                <div className="mt-2 flex items-center justify-between">
-                                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                                    {sellerSubtotal.toFixed(2)} /{" "}
-                                    {threshold.toFixed(2)} {thresholdCurrency}
-                                  </p>
-                                  {!isFreeShipping && (
-                                    <Button
-                                      size="sm"
-                                      className={
-                                        SHOPSTRBUTTONCLASSNAMES + " text-xs"
-                                      }
-                                      onClick={() =>
-                                        router.push(
-                                          sfShopSlug
-                                            ? `/shop/${sfShopSlug}`
-                                            : `/marketplace/${getSellerNpub(
-                                                sellerPubkey
-                                              )}`
+                            {sellerProducts.map((product) => (
+                              <div
+                                key={product.id}
+                                className="flex flex-col rounded-lg border border-gray-300 p-4 shadow-sm md:flex-row md:items-start md:justify-between dark:border-gray-700"
+                              >
+                                <div className="flex w-full md:w-auto">
+                                  <RestrictedMedia product={product}>
+                                    <img
+                                      src={product.images[0]}
+                                      alt={product.title}
+                                      className="mr-4 h-24 w-24 rounded-md object-cover"
+                                    />
+                                  </RestrictedMedia>
+                                  <div className="flex-1">
+                                    <div className="flex flex-col md:flex-row md:items-start md:justify-between md:gap-5">
+                                      <h2 className="mb-2 text-lg md:mb-0">
+                                        {product.title}
+                                      </h2>
+                                      <div className="flex flex-col items-end">
+                                        <p className="text-lg font-bold">
+                                          {product.bulkPrice !== undefined
+                                            ? `${product.bulkPrice} ${product.currency}`
+                                            : product.volumePrice !== undefined
+                                              ? `${product.volumePrice} ${product.currency}`
+                                              : product.weightPrice !==
+                                                  undefined
+                                                ? `${product.weightPrice} ${product.currency}`
+                                                : `${product.price} ${product.currency}`}
+                                        </p>
+                                        {product.currency.toLowerCase() !==
+                                          "sats" &&
+                                          product.currency.toLowerCase() !==
+                                            "sat" && (
+                                            <p className="text-sm text-gray-500">
+                                              {satPrices[product.id] !==
+                                              undefined
+                                                ? satPrices[product.id] !== null
+                                                  ? `≈ ${
+                                                      satPrices[product.id]
+                                                    } sats`
+                                                  : ""
+                                                : "Loading..."}
+                                            </p>
+                                          )}
+                                      </div>
+                                    </div>
+                                    {product.selectedBulkOption && (
+                                      <p className="text-sm text-purple-600 dark:text-yellow-400">
+                                        Bundle: {product.selectedBulkOption}{" "}
+                                        units
+                                      </p>
+                                    )}
+                                    {product.selectedSize && (
+                                      <p className="text-sm">
+                                        Size {product.selectedSize}
+                                      </p>
+                                    )}
+                                    <QuantitySelector
+                                      product={product}
+                                      value={quantities[product.id] || 1}
+                                      onChange={(quantity) =>
+                                        handleQuantityChange(
+                                          product.id,
+                                          quantity
                                         )
                                       }
-                                    >
-                                      Shop More from {sellerName}
-                                    </Button>
-                                  )}
+                                    />
+                                    {renderP2pkCartBadge(product.pubkey)}
+                                    {renderListingReview(product.id)}
+                                  </div>
+                                </div>
+                                <div className="mt-4 flex md:mt-0 md:items-center">
+                                  <Button
+                                    size="sm"
+                                    color="danger"
+                                    variant="light"
+                                    className="ml-auto"
+                                    onClick={() =>
+                                      handleRemoveFromCart(product.id)
+                                    }
+                                  >
+                                    Remove
+                                  </Button>
                                 </div>
                               </div>
-                            );
-                          })()}
-                        </div>
-                      )
+                            ))}
+
+                            {/* Discount code section for this seller */}
+                            <div className="rounded-lg border border-gray-300 p-4 shadow-sm dark:border-gray-700">
+                              <h3 className="mb-3 font-semibold">
+                                Have a discount code from this seller?
+                              </h3>
+                              {isValidatingDiscounts ? (
+                                <p className="text-sm text-gray-500 dark:text-gray-400">
+                                  Verifying saved discount codes&hellip;
+                                </p>
+                              ) : (
+                                <>
+                                  <div className="flex gap-2">
+                                    <Input
+                                      label="Discount Code"
+                                      placeholder="Enter code"
+                                      value={discountCodes[sellerPubkey] || ""}
+                                      onChange={(e) =>
+                                        setDiscountCodes({
+                                          ...discountCodes,
+                                          [sellerPubkey]:
+                                            e.target.value.toUpperCase(),
+                                        })
+                                      }
+                                      className="text-light-text dark:text-dark-text flex-1"
+                                      disabled={
+                                        appliedDiscounts[sellerPubkey]! > 0
+                                      }
+                                      isInvalid={!!discountErrors[sellerPubkey]}
+                                      errorMessage={
+                                        discountErrors[sellerPubkey]
+                                      }
+                                    />
+                                    {appliedDiscounts[sellerPubkey]! > 0 ? (
+                                      <Button
+                                        color="warning"
+                                        onClick={() =>
+                                          handleRemoveDiscount(sellerPubkey)
+                                        }
+                                      >
+                                        Remove
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        className={SHOPSTRBUTTONCLASSNAMES}
+                                        onClick={() =>
+                                          handleApplyDiscount(sellerPubkey)
+                                        }
+                                      >
+                                        Apply
+                                      </Button>
+                                    )}
+                                  </div>
+                                  {appliedDiscounts[sellerPubkey]! > 0 && (
+                                    <p className="mt-2 text-sm text-green-600 dark:text-green-400">
+                                      {appliedDiscounts[sellerPubkey]}% discount
+                                      applied to all items from this seller!
+                                    </p>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                            {(() => {
+                              const freeShippingStatus =
+                                sellerFreeShippingStatus[sellerPubkey];
+                              if (!freeShippingStatus) return null;
+                              const {
+                                threshold,
+                                currency: thresholdCurrency,
+                                sellerSubtotal,
+                              } = freeShippingStatus;
+                              const progress = Math.min(
+                                (sellerSubtotal / threshold) * 100,
+                                100
+                              );
+                              const remaining = Math.max(
+                                threshold - sellerSubtotal,
+                                0
+                              );
+                              const isFreeShipping =
+                                freeShippingStatus.qualifies;
+                              return (
+                                <div className="bg-light-fg dark:bg-dark-fg rounded-lg border border-gray-300 p-4 shadow-sm dark:border-gray-700">
+                                  <div className="mb-2 flex items-center gap-2">
+                                    <TruckIcon className="text-shopstr-purple dark:text-shopstr-yellow h-5 w-5" />
+                                    {isFreeShipping ? (
+                                      <p className="text-sm font-bold text-green-600 dark:text-green-400">
+                                        Free shipping from {sellerName}!
+                                      </p>
+                                    ) : (
+                                      <p className="text-light-text dark:text-dark-text text-sm font-bold">
+                                        You&apos;re {remaining.toFixed(2)}{" "}
+                                        {thresholdCurrency} away from free
+                                        shipping from {sellerName}!
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="h-3 w-full overflow-hidden rounded-full border border-gray-300 bg-gray-200 dark:border-gray-600 dark:bg-gray-700">
+                                    <div
+                                      className={`h-full rounded-full transition-all duration-500 ${
+                                        isFreeShipping
+                                          ? "bg-green-500"
+                                          : "bg-shopstr-purple dark:bg-shopstr-yellow"
+                                      }`}
+                                      style={{ width: `${progress}%` }}
+                                    />
+                                  </div>
+                                  <div className="mt-2 flex items-center justify-between">
+                                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                                      {sellerSubtotal.toFixed(2)} /{" "}
+                                      {threshold.toFixed(2)} {thresholdCurrency}
+                                    </p>
+                                    {!isFreeShipping && (
+                                      <Button
+                                        size="sm"
+                                        className={
+                                          SHOPSTRBUTTONCLASSNAMES + " text-xs"
+                                        }
+                                        onClick={() =>
+                                          router.push(
+                                            sfShopSlug
+                                              ? `/shop/${sfShopSlug}`
+                                              : `/marketplace/${getSellerNpub(
+                                                  sellerPubkey
+                                                )}`
+                                          )
+                                        }
+                                      >
+                                        Shop More from {sellerName}
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        );
+                      }
                     )}
                   </div>
                   <div className="mt-6 flex flex-col items-end border-t border-gray-300 pt-4 dark:border-gray-700">
@@ -1112,7 +1231,7 @@ export default function Component() {
                   productTotalsInSats={productTotalsInSats}
                   subtotalCost={subtotal}
                   appliedDiscounts={appliedDiscounts}
-                  discountCodes={discountCodes}
+                  discountCodes={appliedDiscountCodes}
                   shopProfiles={shopContext.shopData}
                   freeShippingThresholdsInSats={freeShippingThresholdsInSats}
                   onBackToCart={toggleCheckout}
@@ -1193,6 +1312,24 @@ export default function Component() {
               </ModalContent>
             </Modal>
           </>
+        ) : null}
+        {showClearCartModal ? (
+          <ConfirmationModal
+            isOpen={showClearCartModal}
+            title="Clear shopping cart?"
+            message={
+              sfSellerPubkey
+                ? `Remove all items and any applied discount code from ${getSellerName(
+                    sfSellerPubkey
+                  )} in your cart? Items from other shops will be kept.`
+                : "Remove all items and applied discount codes from your cart? This cannot be undone."
+            }
+            confirmText="Clear Cart"
+            cancelText="Keep Items"
+            isDangerous={true}
+            onConfirm={handleClearCart}
+            onCancel={() => setShowClearCartModal(false)}
+          />
         ) : null}
       </StorefrontThemeWrapper>
     </ProtectedRoute>

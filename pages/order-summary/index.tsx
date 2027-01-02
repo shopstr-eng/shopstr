@@ -13,14 +13,20 @@ import { ProductContext } from "@/utils/context/context";
 import parseTags, {
   ProductData,
 } from "@/utils/parsers/product-parser-functions";
+import { productSatisfiesPriceFilter } from "@/utils/parsers/product-filter-helpers";
+import { isRecommendableProduct } from "@/utils/parsers/related-products";
 import ProductCard from "@/components/utility-components/product-card";
 import { SHOPSTRBUTTONCLASSNAMES } from "@/utils/STATIC-VARIABLES";
 import ProtectedRoute from "@/components/utility-components/protected-route";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
 
 interface OrderSummaryData {
   productTitle: string;
   productImage: string;
+  ageRestriction?: 18 | 21;
+  contentWarning?: boolean;
+  sellerPubkey?: string;
   amount: string;
   currency: string;
   paymentMethod: string;
@@ -32,7 +38,6 @@ interface OrderSummaryData {
   selectedBulkOption?: string;
   shippingAddress?: string;
   pickupLocation?: string;
-  sellerPubkey?: string;
   subtotal?: string;
   freeShippingApplied?: boolean;
   originalShippingCost?: string;
@@ -49,6 +54,9 @@ interface OrderSummaryData {
     selectedVolume?: string;
     selectedWeight?: string;
     selectedBulkOption?: string;
+    ageRestriction?: 18 | 21;
+    contentWarning?: boolean;
+    pubkey?: string;
   }>;
 }
 
@@ -107,7 +115,11 @@ export default function OrderSummary() {
       for (const event of productContext.productEvents) {
         try {
           const parsed = parseTags(event);
-          if (parsed && parsed.title && parsed.images.length > 0) {
+          if (
+            parsed &&
+            isRecommendableProduct(parsed) &&
+            productSatisfiesPriceFilter(parsed)
+          ) {
             products.push(parsed);
           }
         } catch {}
@@ -203,11 +215,19 @@ export default function OrderSummary() {
                         key={index}
                         className="flex items-center gap-4 rounded-md border border-gray-200 p-3 dark:border-gray-700"
                       >
-                        <img
-                          src={item.image}
-                          alt={item.title}
-                          className="h-16 w-16 rounded-md object-cover"
-                        />
+                        <RestrictedMedia
+                          product={{
+                            pubkey: item.pubkey || orderData.sellerPubkey || "",
+                            ageRestriction: item.ageRestriction,
+                            contentWarning: item.contentWarning,
+                          }}
+                        >
+                          <img
+                            src={item.image}
+                            alt={item.title}
+                            className="h-16 w-16 rounded-md object-cover"
+                          />
+                        </RestrictedMedia>
                         <div className="flex-1">
                           <h3 className="text-light-text dark:text-dark-text font-semibold">
                             {item.title}
@@ -251,11 +271,19 @@ export default function OrderSummary() {
                   </h2>
                   <div className="flex items-start gap-4 rounded-md border border-gray-200 p-4 dark:border-gray-700">
                     {orderData.productImage && (
-                      <img
-                        src={orderData.productImage}
-                        alt={orderData.productTitle}
-                        className="h-24 w-24 rounded-md object-cover"
-                      />
+                      <RestrictedMedia
+                        product={{
+                          pubkey: orderData.sellerPubkey || "",
+                          ageRestriction: orderData.ageRestriction,
+                          contentWarning: orderData.contentWarning,
+                        }}
+                      >
+                        <img
+                          src={orderData.productImage}
+                          alt={orderData.productTitle}
+                          className="h-24 w-24 rounded-md object-cover"
+                        />
+                      </RestrictedMedia>
                     )}
                     <div className="flex-1">
                       <h3 className="text-light-text dark:text-dark-text text-lg font-semibold">

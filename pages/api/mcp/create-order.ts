@@ -41,6 +41,7 @@ import {
   resolveLatestListing,
 } from "@/utils/payments/listing-resolution";
 import {
+  getListingStock,
   getMissingListingSelection,
   getStockUnits,
   PricingValidationError,
@@ -51,6 +52,7 @@ import { hasValidShippingPostcode } from "@/utils/payments/shipping-postcode";
 import { computeDiscountAmount } from "@/utils/payments/discount-amount";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { getTrustedMintUrl } from "@/utils/cashu/trusted-mints";
+import { assertMcpEncryptionConfigured } from "@/utils/mcp/secret-encryption";
 
 // MCP create-order is on the payment critical path; the per-IP cap is
 // generous so a buyer cannot accidentally lock themselves out across
@@ -64,6 +66,7 @@ type IdempotencyContext = {
   apiKeyId: number;
   key: string;
   requestHash: string;
+  leaseUntil: string;
   released: boolean;
   sideEffectsStarted: boolean;
 };
@@ -213,6 +216,7 @@ export default async function handler(
           apiKeyId: apiKey.id,
           key: idempotencyKey,
           requestHash,
+          leaseUntil: reservation.leaseUntil,
           released: false,
           sideEffectsStarted: false,
         };
@@ -233,7 +237,8 @@ export default async function handler(
                   idempotencyKey,
                   requestHash,
                   res.statusCode,
-                  body
+                  body,
+                  idempotencyContext.leaseUntil
                 );
               } catch (error) {
                 // The order path may already have created an invoice or spent a
@@ -316,7 +321,8 @@ async function markIdempotencySideEffect(
     context.apiKeyId,
     context.key,
     context.requestHash,
-    orderId
+    orderId,
+    context.leaseUntil
   );
   context.sideEffectsStarted = true;
 }
@@ -329,7 +335,8 @@ async function releaseIdempotencyAfterEarlyFailure(
     await releaseMcpIdempotencyKey(
       context.apiKeyId,
       context.key,
-      context.requestHash
+      context.requestHash,
+      context.leaseUntil
     );
   } catch (error) {
     console.error(
@@ -393,6 +400,14 @@ async function handleCreateOrder(
     // its latest revision.
     const product = await resolveLatestListing(productId);
 
+    // A seller buying from themselves would hold both roles, which the status
+    // rules cannot tell apart.
+    if (product.pubkey === buyerPubkey) {
+      return res
+        .status(400)
+        .json({ error: "Buyer and seller must be different" });
+    }
+
     // Same rule as the web checkout: no sold, expired or out-of-stock listings.
     try {
       requireAvailableListing(product);
@@ -452,15 +467,15 @@ async function handleCreateOrder(
         });
       }
       selectedSpecs.size = selectedSize;
-    } else if (
-      product.quantity !== undefined &&
-      product.quantity < stockUnits
-    ) {
-      return res.status(400).json({
-        error: "Insufficient stock",
-        available: product.quantity,
-        requested: stockUnits,
-      });
+    } else {
+      const listingStock = getListingStock(product);
+      if (listingStock !== undefined && listingStock < stockUnits) {
+        return res.status(400).json({
+          error: "Insufficient stock",
+          available: listingStock,
+          requested: stockUnits,
+        });
+      }
     }
 
     let unitPrice = product.price;
@@ -543,17 +558,19 @@ async function handleCreateOrder(
 
     let discountPercentage = 0;
 
-    if (discountCode) {
+    if (discountCode?.trim()) {
       const discountResult = await validateDiscountCode(
         discountCode,
-        product.pubkey
+        product.pubkey,
+        { rethrow: true }
       );
-      if (discountResult.valid && discountResult.discount_percentage) {
-        discountPercentage = discountResult.discount_percentage;
-        // Same discount rounding as the web checkout.
-        subtotal =
-          subtotal - computeDiscountAmount(subtotal, discountPercentage);
+      // Same rule as the web checkout: never charge full price for a bad code.
+      if (!discountResult.valid || !discountResult.discount_percentage) {
+        return res.status(400).json({ error: "Invalid discount code" });
       }
+      discountPercentage = discountResult.discount_percentage;
+      // Same discount rounding as the web checkout.
+      subtotal = subtotal - computeDiscountAmount(subtotal, discountPercentage);
     }
 
     const shopProfile = await getSellerProfile(product.pubkey, 30019);
@@ -748,6 +765,7 @@ async function handleLightningPayment(
   }
 
   try {
+    assertMcpEncryptionConfigured();
     const productAddress = await prepareSellerPayment(
       res,
       orderId,

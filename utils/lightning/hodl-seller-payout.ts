@@ -1,7 +1,7 @@
 import { Invoice, LightningAddress } from "@getalby/lightning-tools";
 import { verifyEvent } from "nostr-tools";
 import { NostrManager } from "@/utils/nostr/nostr-manager";
-import { getDefaultRelays, withBlastr } from "@/utils/nostr/relay-config";
+import { getDefaultRelays } from "@/utils/nostr/relay-config";
 import {
   withHodlPayout,
   listOwedHodlPayouts,
@@ -39,9 +39,9 @@ export type HodlSellerPayoutResult = {
 export async function resolveHodlSellerAddress(
   pubkey: string
 ): Promise<string | null> {
-  const nostr = new NostrManager(withBlastr(getDefaultRelays()));
+  const nostr = new NostrManager(getDefaultRelays());
   try {
-    const result = await nostr.fetchWithStatus(
+    const result = await nostr.fetchWithRelayStatus(
       [{ kinds: [0], authors: [pubkey] }],
       undefined,
       undefined,
@@ -187,25 +187,27 @@ export async function payoutToSeller(
             return { status: "abandoned" };
           }
           await row.recordAttempt();
+          let state: PaymentState;
           try {
-            const state = await deps.sendPayment(
+            state = await deps.sendPayment(
               invoice.paymentRequest,
               row.amountSats
-            );
-            if (state.status === "succeeded") {
-              await row.finish("paid", null);
-              return { status: "paid" };
-            }
-            await row.finish(
-              state.status === "failed" ? "failed" : "pending",
-              "Payment not confirmed; reconcile with LND before retrying"
             );
           } catch {
             await row.finish(
               "pending",
               "Payment outcome unknown; reconcile with LND before retrying"
             );
+            return { status: "unverified" };
           }
+          if (state.status === "succeeded") {
+            await row.finish("paid", null);
+            return { status: "paid" };
+          }
+          await row.finish(
+            state.status === "failed" ? "failed" : "pending",
+            "Payment not confirmed; reconcile with LND before retrying"
+          );
           return { status: "unverified" };
         }
       )) ?? { status: "in_progress" }

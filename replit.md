@@ -65,6 +65,8 @@ The user-paid → claim-proofs path is hardened against network blips, mint outa
 
 **Deployment caveat**: the bucket store is a per-process in-memory `Map`. Under horizontal scaling the effective ceiling is `N × limit`. Intentionally a coarse safety net to keep one bad client from monopolising the DB pool. For a strict global limit, swap the store for Redis (interface is already `bucketName + key → { count, resetAt }`).
 
+**Health checks**: `GET /api/health` is a liveness check for the running process. `GET /api/ready` is a readiness check that also verifies the database accepts a lightweight query, returning `503` while the database is unavailable.
+
 ### Media Handling
 
 - **Blossom (NIP-B7)**: Decentralized media storage, authenticated uploads, multi-file upload progress, image optimization (responsive srcset for nostr.build), 100MB max file size, automatic compression for larger files
@@ -78,6 +80,7 @@ The user-paid → claim-proofs path is hardened against network blips, mint outa
 
 - **Order Summary Page** (`/order-summary`): Confirmation with order ID, product details (single or cart, including sizes/volumes/bulk options), payment method, cost breakdown, delivery info. Data passed via sessionStorage. Includes "Continue Shopping", "Check Order Status", "Contact Merchant", and a "More From the Marketplace" recommendations section
 - **Bulk/Bundle Pricing**, **Size and Volume Options**, **Pickup Location Selection**
+- **Age-restricted listings**: sellers can mark a product 18+ or 21+. The listing event carries NIP-36 `["content-warning","age-restricted"]` and `["age-restriction","18"|"21"]`. A content warning without an age tag is treated as 18+. Images are blurred with a badge until the visitor confirms the required age (21+ also satisfies 18+). Confirmation is localStorage self-attestation with a 30-day expiry, not verification. Sellers always see their own listings unblurred.
 - **Order Status Persistence**: Database storage and API for tracking and updating
 - **Unread/Read Indicators**: For messages and new orders, with persistence
 - **SSR OpenGraph Meta Tags**: Product, shop, marketplace seller, and community pages use `getServerSideProps` to fetch entity data from the PostgreSQL cache and render `og:*` and Twitter Card meta server-side. Single-entity DB query functions in `utils/db/db-service.ts`. SSR OG flows from `getServerSideProps` → `pageProps.ogMeta` → `DynamicHead` (via `_app.tsx`). Shared types in `components/og-head.tsx`
@@ -106,12 +109,13 @@ Model Context Protocol server enabling AI agents to participate in the marketpla
 - **Read** (any key): `search_products`, `get_product_details`, `list_companies`, `get_company_details`, `get_reviews`, `check_discount_code`, `get_payment_methods`, `get_storefront`
 - **Purchase** (`read_write`+): `create_order`, `verify_payment`, `get_order_status`, `list_orders`, `list_seller_orders`, `get_notifications`
 - **Write** (`full_access` + stored nsec): `set_user_profile`, `set_shop_profile`, `register_shop_slug`, `create_product_listing`, `update_product_listing`, `delete_listing`, `publish_review`, `create_community_post`, `send_direct_message`, `set_relay_list`, `set_blossom_servers`, `upload_media`, `create_discount_code`, `delete_discount_code`, `list_discount_codes`, `get_cashu_balance`, `receive_cashu_tokens`, `set_cashu_mints`, `send_cashu_payment`, `update_order_address`, `send_shipping_update`, `update_order_status`, `list_messages`, `mark_messages_read`
+- Listing reads include `contentWarning` and `ageRestriction` (`18` or `21`) so agents can respect age-restricted products. Create/update listing tools accept `ageRestriction`.
 
 ### Payment Methods
 
 - **Lightning**: Cashu mint quote (bolt11) via `@cashu/cashu-ts`. Default mint: `https://mint.minibits.cash/Bitcoin`. Agent pays then calls `verify_payment`
 - **Cashu**: Agent provides serialized token; server verifies and redeems
-- **Retry safety**: For REST `POST /api/mcp/create-order`, send an `Idempotency-Key` header. For the MCP `create_order` tool, provide `idempotencyKey`. Generate one key per intended purchase and reuse the exact key with the same request body when retrying. Completed responses, including the Lightning invoice, are replayed for 24 hours. A changed body with the same key or an in-progress request returns `409`. A temporary fiat-to-sats conversion failure before order/payment side effects releases the key for a safe retry. If response persistence fails after processing may have begun, the key remains reserved and eventually returns a reconciliation response rather than creating a second order. Cashu `changeToken` and `refundToken` response values are encrypted at rest with `MCP_ENCRYPTION_KEY` and decrypted for a replay.
+- **Retry safety**: For REST `POST /api/mcp/create-order`, send an `Idempotency-Key` header. For the MCP `create_order` tool, provide `idempotencyKey`. Generate one key per intended purchase and reuse the exact key with the same request body when retrying. Completed responses, including the Lightning invoice, are replayed for 24 hours. A changed body with the same key or an in-progress request returns `409`. A temporary fiat-to-sats conversion failure before order/payment side effects releases the key for a safe retry. If an attempt stops before any order/payment side effect without releasing its key (for example a timeout), a retry with the same key and body takes the reservation over once its 15-minute lease has expired. If response persistence fails after processing may have begun, the key remains reserved and eventually returns a reconciliation response rather than creating a second order. Cashu `changeToken` and `refundToken` response values are encrypted at rest with `MCP_ENCRYPTION_KEY` and decrypted for a replay.
 - **Agent wallet** (`full_access`): `utils/mcp/agent-cashu-wallet.ts` backs `get_cashu_balance`, `receive_cashu_tokens` and `send_cashu_payment`. Received tokens are swapped at the mint before they count as balance. A payment swaps out just the proofs the invoice needs, saves every resulting proof as a kind 7375 event before it melts, then replaces that event with the kept and change proofs. Proofs the mint reports as spent are pruned on the next payment. Mint URLs go through `utils/cashu/mint-url-safety.ts`, the same policy as `/api/cashu/validate-mint`
 
 ### Permissions & Auth

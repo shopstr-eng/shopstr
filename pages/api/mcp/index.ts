@@ -15,6 +15,11 @@ import { recordRequest } from "@/utils/mcp/metrics";
 import { registerWriteTools } from "@/mcp/tools/write-tools";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { wrapWithAudit, type ToolCb } from "@/mcp/audit-log";
+import { shouldUseStatelessMcpSessions } from "@/utils/hosting";
+import {
+  invokeMcpCreateOrder,
+  invokeMcpVerifyPayment,
+} from "@/utils/mcp/internal-api";
 
 // MCP protocol entry — high per-IP cap for legitimate session traffic, with
 // a tighter per-key cap so a single compromised credential cannot exhaust
@@ -85,7 +90,6 @@ function registerPurchaseTools(
   apiKey: ApiKeyRecord,
   token: string
 ) {
-  const baseUrl = `http://localhost:${process.env.PORT || 5000}`;
   const auditContext = { apiKeyId: apiKey.id, pubkey: apiKey.pubkey };
   function reg<Args extends ZodRawShapeCompat>(
     name: string,
@@ -198,14 +202,14 @@ function registerPurchaseTools(
         return permissionError();
 
       try {
-        const orderRes = await fetch(`${baseUrl}/api/mcp/create-order`, {
+        const orderRes = await invokeMcpCreateOrder({
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
             ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
           },
-          body: JSON.stringify({
+          body: {
             productId,
             quantity: quantity || 1,
             selectedSize,
@@ -216,7 +220,7 @@ function registerPurchaseTools(
             discountCode,
             paymentMethod: paymentMethod || "lightning",
             cashuToken,
-          }),
+          },
         });
         const data = await orderRes.json();
         data._meta = {
@@ -268,10 +272,11 @@ function registerPurchaseTools(
         return permissionError();
 
       try {
-        const orderRes = await fetch(
-          `${baseUrl}/api/mcp/create-order?orderId=${orderId}`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
+        const orderRes = await invokeMcpCreateOrder({
+          method: "GET",
+          path: `/api/mcp/create-order?orderId=${encodeURIComponent(orderId)}`,
+          headers: { Authorization: `Bearer ${token}` },
+        });
         const data = await orderRes.json();
         data._meta = {
           responseTimeMs: Date.now() - startTime,
@@ -330,10 +335,11 @@ function registerPurchaseTools(
       try {
         const l = limit || 50;
         const o = offset || 0;
-        const orderRes = await fetch(
-          `${baseUrl}/api/mcp/create-order?limit=${l}&offset=${o}`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
+        const orderRes = await invokeMcpCreateOrder({
+          method: "GET",
+          path: `/api/mcp/create-order?limit=${l}&offset=${o}`,
+          headers: { Authorization: `Bearer ${token}` },
+        });
         const data = await orderRes.json();
         data._meta = {
           responseTimeMs: Date.now() - startTime,
@@ -383,13 +389,13 @@ function registerPurchaseTools(
         return permissionError();
 
       try {
-        const verifyRes = await fetch(`${baseUrl}/api/mcp/verify-payment`, {
+        const verifyRes = await invokeMcpVerifyPayment({
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ orderId }),
+          body: { orderId },
         });
         const data = await verifyRes.json();
         data._meta = {
@@ -678,15 +684,12 @@ function registerPurchaseTools(
         const { listMcpOrdersAsSeller, formatOrderForResponse } =
           await import("@/mcp/tools/purchase-tools");
 
-        let orders = await listMcpOrdersAsSeller(
+        const orders = await listMcpOrdersAsSeller(
           apiKey.pubkey,
           params.limit || 50,
-          params.offset || 0
+          params.offset || 0,
+          params.status
         );
-
-        if (params.status) {
-          orders = orders.filter((o) => o.order_status === params.status);
-        }
 
         return {
           content: [
@@ -818,6 +821,37 @@ export default async function handler(
     recordMetricsOnce(durationMs, res.statusCode);
     return Reflect.apply(originalEnd, res, args);
   } as NextApiResponse["end"];
+
+  if (shouldUseStatelessMcpSessions()) {
+    if (req.method === "GET" || req.method === "DELETE") {
+      return res.status(405).json({
+        jsonrpc: "2.0",
+        error: {
+          code: -32000,
+          message: "Stateless MCP sessions do not keep an SSE stream",
+        },
+        id: null,
+      });
+    }
+
+    if (req.method === "POST") {
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
+      const server = createMcpServer({
+        apiKeyId: apiKey.id,
+        pubkey: apiKey.pubkey,
+      });
+      registerPurchaseTools(server, apiKey, token);
+      if (apiKey.permissions === "full_access") {
+        registerWriteTools(server, apiKey);
+      }
+      await server.connect(transport);
+      await transport.handleRequest(req as any, res as any, req.body);
+      return;
+    }
+  }
 
   if (req.method === "POST") {
     const sessionId = req.headers["mcp-session-id"] as string | undefined;

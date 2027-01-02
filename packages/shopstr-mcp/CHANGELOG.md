@@ -4,8 +4,18 @@ All notable changes to `@shopstr/mcp` are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Product responses now include `ageRestriction` (`18` or `21`) when a listing
+  is age-restricted. The field is parsed from `["age-restriction","18"|"21"]`
+  and from NIP-36 content-warning tags. A content warning without an age tag is
+  reported as `18`.
+
 ### Changed
 
+- NIP-05 verification now uses the same address check as the app's other
+  server-side fetches, so more special-use IPv6 ranges (NAT64, 6to4,
+  IPv4-compatible, site-local, multicast) and `198.18.0.0/15` are refused.
 - Internal API: `NostrManager.fetch()` no longer rejects with `TimeoutError`
   when a relay fetch times out. It now resolves with the events received
   before the timeout. The internal `fetchWithStatus()` method distinguishes a

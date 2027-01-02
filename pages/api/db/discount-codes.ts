@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import {
   addDiscountCode,
+  DatabaseUnavailableError,
   getDiscountCodesByPubkey,
   validateDiscountCode,
   deleteDiscountCode,
@@ -19,6 +20,10 @@ import { applyRateLimit } from "@/utils/rate-limit";
 // burst of cart adjustments.
 const RATE_LIMIT = { limit: 120, windowMs: 60 * 1000 };
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 export default async function handler(
   req: NextApiRequest,
   res: NextApiResponse
@@ -27,11 +32,15 @@ export default async function handler(
 
   if (req.method === "POST") {
     try {
-      const { code, pubkey, discountPercentage, expiration } = req.body;
+      const body =
+        req.body && typeof req.body === "object" && !Array.isArray(req.body)
+          ? req.body
+          : {};
+      const { code, pubkey, discountPercentage, expiration } = body;
 
       if (
-        !code ||
-        !pubkey ||
+        !isNonEmptyString(code) ||
+        !isNonEmptyString(pubkey) ||
         discountPercentage === undefined ||
         discountPercentage === null
       ) {
@@ -51,6 +60,22 @@ export default async function handler(
         });
       }
 
+      if (
+        expiration !== undefined &&
+        expiration !== null &&
+        (typeof expiration !== "number" ||
+          !Number.isSafeInteger(expiration) ||
+          expiration <= 0)
+      ) {
+        return res.status(400).json({
+          error: "expiration must be a positive integer Unix timestamp",
+        });
+      }
+
+      const normalizedExpiration = expiration ?? undefined;
+
+      // Verify proof against the exact code/pubkey signed by the caller;
+      // the DB layer normalizes outer whitespace separately.
       const signedEvent = extractSignedEventFromRequest(req);
       const verification = verifySignedHttpRequestProof(
         signedEvent,
@@ -58,7 +83,7 @@ export default async function handler(
           code,
           pubkey,
           discountPercentage,
-          expiration,
+          expiration: normalizedExpiration,
         })
       );
 
@@ -68,7 +93,12 @@ export default async function handler(
           .json({ error: verification.error });
       }
 
-      await addDiscountCode(code, pubkey, discountPercentage, expiration);
+      await addDiscountCode(
+        code.trim(),
+        pubkey.trim(),
+        discountPercentage,
+        normalizedExpiration
+      );
       res.status(200).json({ success: true });
     } catch (error) {
       console.error("Failed to add discount code:", error);
@@ -78,22 +108,35 @@ export default async function handler(
     try {
       const { pubkey, code, validate } = req.query;
 
-      if (validate && code && pubkey) {
-        const result = await validateDiscountCode(
-          code as string,
-          pubkey as string
-        );
-        return res.status(200).json(result);
+      if (validate !== undefined) {
+        if (typeof validate !== "string") {
+          return res.status(400).json({ error: "Invalid validate parameter" });
+        }
+
+        if (validate) {
+          if (!isNonEmptyString(code) || !isNonEmptyString(pubkey)) {
+            return res.status(400).json({
+              error: "Valid code and pubkey query parameters are required",
+            });
+          }
+
+          const result = await validateDiscountCode(
+            code.trim(),
+            pubkey.trim(),
+            { rethrow: true }
+          );
+          return res.status(200).json(result);
+        }
       }
 
-      if (!pubkey) {
+      if (!isNonEmptyString(pubkey)) {
         return res.status(400).json({ error: "Pubkey required" });
       }
 
       const signedEvent = extractSignedEventFromRequest(req);
       const verification = verifySignedHttpRequestProof(
         signedEvent,
-        buildDiscountCodesListProof(pubkey as string)
+        buildDiscountCodesListProof(pubkey)
       );
 
       if (!verification.ok) {
@@ -102,24 +145,37 @@ export default async function handler(
           .json({ error: verification.error });
       }
 
-      const codes = await getDiscountCodesByPubkey(pubkey as string);
+      const codes = await getDiscountCodesByPubkey(pubkey.trim());
       res.status(200).json(codes);
     } catch (error) {
+      if (error instanceof DatabaseUnavailableError) {
+        return res.status(503).json({
+          error: "Service temporarily unavailable. Please try again.",
+          reason: "database_unavailable",
+        });
+      }
       console.error("Failed to fetch discount codes:", error);
       res.status(500).json({ error: "Failed to fetch discount codes" });
     }
   } else if (req.method === "DELETE") {
     try {
-      const { code, pubkey } = req.body;
+      const body =
+        req.body && typeof req.body === "object" && !Array.isArray(req.body)
+          ? req.body
+          : {};
+      const { code, pubkey } = body;
 
-      if (!code || !pubkey) {
+      if (!isNonEmptyString(code) || !isNonEmptyString(pubkey)) {
         return res.status(400).json({ error: "Missing required fields" });
       }
 
       const signedEvent = extractSignedEventFromRequest(req);
       const verification = verifySignedHttpRequestProof(
         signedEvent,
-        buildDiscountCodeDeleteProof({ code, pubkey })
+        buildDiscountCodeDeleteProof({
+          code,
+          pubkey,
+        })
       );
 
       if (!verification.ok) {
@@ -128,7 +184,7 @@ export default async function handler(
           .json({ error: verification.error });
       }
 
-      await deleteDiscountCode(code, pubkey);
+      await deleteDiscountCode(code.trim(), pubkey.trim());
       res.status(200).json({ success: true });
     } catch (error) {
       console.error("Failed to delete discount code:", error);

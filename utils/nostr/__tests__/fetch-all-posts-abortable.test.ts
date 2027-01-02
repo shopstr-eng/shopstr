@@ -287,4 +287,93 @@ describe("fetchAllPostsAbortable", () => {
     expect(cacheEventsToDatabase).toHaveBeenCalledWith([relayUpdatedListing]);
     expect(sub.close).toHaveBeenCalledTimes(1);
   });
+
+  describe("listing deletions", () => {
+    const listing = makeProductEvent({
+      id: "listing-v1",
+      pubkey: "seller",
+      created_at: 10,
+    });
+    const makeDeletion = (target: string[]) =>
+      makeBaseEvent({
+        id: "deletion",
+        pubkey: "seller",
+        created_at: 20,
+        kind: 5,
+        tags: [target, ["k", "30402"]],
+      });
+    const deletion = makeDeletion(["a", "30402:seller:listing-1"]);
+
+    const loadPosts = async (dbEvents: any[], relayEvents: any[]) => {
+      const cacheEventsToDatabase = jest.fn().mockResolvedValue(undefined);
+      jest.doMock("@/utils/db/db-client", () => ({ cacheEventsToDatabase }));
+      const { fetchAllPostsAbortable } =
+        await import("../fetch-all-posts-abortable");
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce(makeDbPayload(dbEvents)) as typeof global.fetch;
+      const nostr = {
+        // Only sends the kinds that were asked for, like a relay does.
+        subscribe: jest.fn(async (filters, params) => {
+          const kinds = filters.flatMap((filter: any) => filter.kinds);
+          relayEvents
+            .filter((event) => kinds.includes(event.kind))
+            .forEach((event) => params.onevent(event));
+          params.oneose();
+          return { close: jest.fn().mockResolvedValue(undefined) };
+        }),
+      } as any;
+      const editProductContext = jest.fn();
+
+      const { productEvents } = await fetchAllPostsAbortable(
+        nostr,
+        ["wss://relay.example"],
+        editProductContext
+      );
+      expect(editProductContext).toHaveBeenLastCalledWith(productEvents, false);
+      return {
+        ids: productEvents.map((event) => event.id),
+        cachedIds: cacheEventsToDatabase.mock.calls
+          .flatMap(([events]) => events)
+          .map((event) => event.id),
+      };
+    };
+
+    it("does not show or cache a deleted listing a relay still holds", async () => {
+      const { ids, cachedIds } = await loadPosts([], [listing, deletion]);
+
+      expect(ids).toEqual([]);
+      expect(cachedIds).not.toContain("listing-v1");
+    });
+
+    it("removes a listing loaded from the DB and reports its deletion", async () => {
+      const { ids, cachedIds } = await loadPosts([listing], [deletion]);
+
+      expect(ids).toEqual([]);
+      expect(cachedIds).toEqual(["deletion"]);
+    });
+
+    it("does not fall back to an older version when the newest is deleted by id", async () => {
+      const newest = { ...listing, id: "listing-v2", created_at: 15 };
+      const { ids, cachedIds } = await loadPosts(
+        [],
+        [listing, newest, makeDeletion(["e", "listing-v2"])]
+      );
+
+      expect(ids).toEqual([]);
+      expect(cachedIds).toEqual(["deletion"]);
+    });
+
+    it("keeps a listing published again at the same address after the deletion", async () => {
+      const relisted = { ...listing, id: "relisted", created_at: 30 };
+      const { ids, cachedIds } = await loadPosts(
+        [listing],
+        [listing, deletion, relisted]
+      );
+
+      expect(ids).toEqual(["relisted"]);
+      expect(cachedIds).not.toContain("deletion");
+    });
+  });
 });

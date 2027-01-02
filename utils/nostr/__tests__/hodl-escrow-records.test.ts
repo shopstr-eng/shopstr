@@ -738,6 +738,31 @@ describe("fetchHodlConfirmEvents", () => {
     expect(results.map((r) => r.createdAt)).toEqual([300, 200, 100]);
   });
 
+  it("passes normalized authors filter when authors are provided", async () => {
+    const nostr = mkNostr([]);
+    const buyer = "AB".repeat(32);
+
+    await fetchHodlConfirmEvents({
+      nostr: nostr as any,
+      paymentHash: PAYMENT_HASH,
+      authors: [buyer, buyer.toLowerCase()],
+      timeoutMs: 2000,
+    });
+
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        {
+          kinds: [HODL_CONFIRM_EVENT_KIND],
+          "#d": [PAYMENT_HASH],
+          authors: [buyer.toLowerCase()],
+        },
+      ],
+      undefined,
+      undefined,
+      2000
+    );
+  });
+
   it("drops events whose signature does not verify", async () => {
     verifyEventMock.mockReturnValue(false);
     const nostr = mkNostr([
@@ -878,6 +903,47 @@ describe("fetchHodlConfirmEvents", () => {
     ]) {
       expect(keys).not.toContain(forbidden);
     }
+  });
+
+  it("accepts a majority relay quorum when fetchWithRelayStatus reports complete: false", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [
+          mkConfirmEvent({ pubkey: "author-a", tags: [["d", PAYMENT_HASH]] }),
+        ],
+        complete: false,
+        respondedRelays: 3,
+        totalRelays: 5,
+      }),
+      fetchWithStatus: jest.fn(),
+    };
+
+    const results = await fetchHodlConfirmEvents({
+      nostr: nostr as any,
+      paymentHash: PAYMENT_HASH,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0]?.authorPubkey).toBe("author-a");
+    expect(nostr.fetchWithStatus).not.toHaveBeenCalled();
+  });
+
+  it("throws HodlRelayUnavailableError when fetchWithRelayStatus falls below majority quorum", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [],
+        complete: false,
+        respondedRelays: 2,
+        totalRelays: 5,
+      }),
+    };
+
+    await expect(
+      fetchHodlConfirmEvents({
+        nostr: nostr as any,
+        paymentHash: PAYMENT_HASH,
+      })
+    ).rejects.toBeInstanceOf(HodlRelayUnavailableError);
   });
 });
 
@@ -1215,6 +1281,31 @@ describe("fetchHodlReleaseEvents", () => {
     );
   });
 
+  it("passes normalized authors filter when authors are provided", async () => {
+    const nostr = mkNostr([]);
+    const arbiter = "CD".repeat(32);
+
+    await fetchHodlReleaseEvents({
+      nostr: nostr as any,
+      paymentHash: PAYMENT_HASH,
+      authors: [arbiter],
+      timeoutMs: 2000,
+    });
+
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        {
+          kinds: [HODL_RELEASE_EVENT_KIND],
+          "#d": [PAYMENT_HASH],
+          authors: [arbiter.toLowerCase()],
+        },
+      ],
+      undefined,
+      undefined,
+      2000
+    );
+  });
+
   it("returns parsed matches", async () => {
     const nostr = mkNostr([
       mkReleaseEvent({
@@ -1348,6 +1439,95 @@ describe("fetchHodlReleaseEvents", () => {
         paymentHash: PAYMENT_HASH,
       })
     ).resolves.toEqual([]);
+  });
+
+  it("throws HodlRelayUnavailableError when fetchWithRelayStatus returns [] on a partial quorum read", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [],
+        complete: false,
+        respondedRelays: 3,
+        totalRelays: 5,
+      }),
+      fetchWithStatus: jest.fn(),
+    };
+
+    await expect(
+      fetchHodlReleaseEvents({
+        nostr: nostr as any,
+        paymentHash: PAYMENT_HASH,
+      })
+    ).rejects.toMatchObject({
+      name: "HodlRelayUnavailableError",
+      reason: "relay_connection_failure",
+    });
+    expect(nostr.fetchWithStatus).not.toHaveBeenCalled();
+  });
+
+  it("throws HodlRelayUnavailableError instead of returning a stale ruling on a partial quorum read", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [
+          mkReleaseEvent({
+            pubkey: "arbiter-a",
+            created_at: 100,
+            tags: [
+              ["d", PAYMENT_HASH],
+              ["decision", "release:seller"],
+            ],
+          }),
+        ],
+        complete: false,
+        respondedRelays: 3,
+        totalRelays: 5,
+      }),
+      fetchWithStatus: jest.fn(),
+    };
+
+    await expect(
+      fetchHodlReleaseEvents({
+        nostr: nostr as any,
+        paymentHash: PAYMENT_HASH,
+      })
+    ).rejects.toMatchObject({
+      name: "HodlRelayUnavailableError",
+      reason: "relay_connection_failure",
+    });
+    expect(nostr.fetchWithStatus).not.toHaveBeenCalled();
+  });
+
+  it("returns rulings when fetchWithRelayStatus completes across all relays", async () => {
+    const nostr = {
+      fetchWithRelayStatus: jest.fn().mockResolvedValue({
+        events: [
+          mkReleaseEvent({
+            pubkey: "arbiter-a",
+            created_at: 200,
+            tags: [
+              ["d", PAYMENT_HASH],
+              ["decision", "release:buyer"],
+            ],
+          }),
+        ],
+        complete: true,
+        respondedRelays: 5,
+        totalRelays: 5,
+      }),
+    };
+
+    const results = await fetchHodlReleaseEvents({
+      nostr: nostr as any,
+      paymentHash: PAYMENT_HASH,
+    });
+
+    expect(results).toEqual([
+      {
+        orderId: PAYMENT_HASH,
+        decision: "release:buyer",
+        authorPubkey: "arbiter-a",
+        createdAt: 200,
+      },
+    ]);
   });
 });
 
@@ -1650,5 +1830,202 @@ describe("fetchHodlDisputeEvents", () => {
     });
 
     expect(results.map((r) => r.createdAt)).toEqual([300, 100]);
+  });
+
+  it("continues paging older disputes when a relay caps page size below doubled limit on a saturated timestamp", async () => {
+    const saturatedPage = Array.from({ length: 500 }, (_, index) => ({
+      ...mkWrap({
+        author: "spam-author",
+        createdAt: 200,
+        tags: [["p", ARBITER]],
+      }),
+      id: `spam-${index}`,
+      created_at: 200,
+    }));
+    const olderDispute = {
+      ...mkWrap({
+        author: "buyer-author",
+        createdAt: 150,
+        content: "missing delivery",
+        tags: [
+          ["d", PAYMENT_HASH],
+          ["p", ARBITER],
+        ],
+      }),
+      id: "older-dispute",
+      created_at: 150,
+    };
+
+    const nostr = {
+      fetchWithStatus: jest.fn(async ([filter]: [{ until?: number }]) => {
+        if (filter.until === undefined || filter.until >= 200) {
+          return { events: saturatedPage, complete: true };
+        }
+        return { events: [olderDispute], complete: true };
+      }),
+    };
+
+    const results = await fetchHodlDisputeEvents({
+      nostr: nostr as any,
+      arbiterPubkey: ARBITER,
+      decryptor,
+    });
+
+    expect(
+      results.some(
+        (r) => r.orderId === PAYMENT_HASH && r.authorPubkey === "buyer-author"
+      )
+    ).toBe(true);
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          until: 199,
+          limit: 500,
+        }),
+      ],
+      undefined,
+      undefined,
+      expect.any(Number)
+    );
+  });
+
+  it("continues paging older disputes when a relay cap above 500 still returns new wraps before hitting limit", async () => {
+    const relayCap = 700;
+    const saturatedWraps = Array.from({ length: 1000 }, (_, index) => ({
+      ...mkWrap({
+        author: "spam-author",
+        createdAt: 200,
+        tags: [["p", ARBITER]],
+      }),
+      id: `spam-cap-${index}`,
+      created_at: 200,
+    }));
+    const olderDispute = {
+      ...mkWrap({
+        author: "buyer-author",
+        createdAt: 150,
+        content: "missing delivery",
+        tags: [
+          ["d", PAYMENT_HASH],
+          ["p", ARBITER],
+        ],
+      }),
+      id: "older-dispute-700-cap",
+      created_at: 150,
+    };
+    const allEvents = [...saturatedWraps, olderDispute];
+
+    const nostr = {
+      fetchWithStatus: jest.fn(
+        async ([filter]: [{ until?: number; limit: number }]) => {
+          const matching = allEvents.filter(
+            (event) =>
+              filter.until === undefined || event.created_at <= filter.until
+          );
+          return {
+            events: matching.slice(0, Math.min(filter.limit, relayCap)),
+            complete: true,
+          };
+        }
+      ),
+    };
+
+    const results = await fetchHodlDisputeEvents({
+      nostr: nostr as any,
+      arbiterPubkey: ARBITER,
+      decryptor,
+    });
+
+    expect(
+      results.some(
+        (r) => r.orderId === PAYMENT_HASH && r.authorPubkey === "buyer-author"
+      )
+    ).toBe(true);
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          until: 199,
+          limit: 500,
+        }),
+      ],
+      undefined,
+      undefined,
+      expect.any(Number)
+    );
+  });
+
+  it("re-queries the boundary second when a relay cap above 500 truncates mid-timestamp", async () => {
+    const relayCap = 700;
+    const wrapsAt200 = Array.from({ length: 500 }, (_, index) => ({
+      ...mkWrap({
+        author: "spam-author",
+        createdAt: 200,
+        tags: [["p", ARBITER]],
+      }),
+      id: `spam-200-${index}`,
+      created_at: 200,
+    }));
+    const spamAt195 = Array.from({ length: 299 }, (_, index) => ({
+      ...mkWrap({
+        author: "spam-author",
+        createdAt: 195,
+        tags: [["p", ARBITER]],
+      }),
+      id: `spam-195-${index}`,
+      created_at: 195,
+    }));
+    // Placed in the truncated tail (position 299 at 195, past the 700-event cap).
+    const tailDispute = {
+      ...mkWrap({
+        author: "buyer-author",
+        createdAt: 195,
+        content: "missing delivery",
+        tags: [
+          ["d", PAYMENT_HASH],
+          ["p", ARBITER],
+        ],
+      }),
+      id: "tail-dispute-195",
+      created_at: 195,
+    };
+    const allEvents = [...wrapsAt200, ...spamAt195, tailDispute];
+
+    const nostr = {
+      fetchWithStatus: jest.fn(
+        async ([filter]: [{ until?: number; limit: number }]) => {
+          const matching = allEvents.filter(
+            (event) =>
+              filter.until === undefined || event.created_at <= filter.until
+          );
+          return {
+            events: matching.slice(0, Math.min(filter.limit, relayCap)),
+            complete: true,
+          };
+        }
+      ),
+    };
+
+    const results = await fetchHodlDisputeEvents({
+      nostr: nostr as any,
+      arbiterPubkey: ARBITER,
+      decryptor,
+    });
+
+    expect(
+      results.some(
+        (r) => r.orderId === PAYMENT_HASH && r.authorPubkey === "buyer-author"
+      )
+    ).toBe(true);
+    expect(nostr.fetchWithStatus).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          until: 195,
+          limit: 500,
+        }),
+      ],
+      undefined,
+      undefined,
+      expect.any(Number)
+    );
   });
 });

@@ -1,6 +1,7 @@
 import { NostrEvent } from "@/utils/types/types";
 import { ProductData } from "./product-parser-functions";
 import { normalizeProductImageUrl } from "@/utils/images";
+import { parseAgeRestriction } from "@/utils/parsers/canonical-product-parser";
 
 export const parseZapsnagNote = (event: NostrEvent): ProductData => {
   const content = event.content;
@@ -73,5 +74,11 @@ export const parseZapsnagNote = (event: NostrEvent): ProductData => {
     d: "zapsnag",
     status: "active",
     rawEvent: event,
+    ...(parseAgeRestriction(event.tags)
+      ? {
+          ageRestriction: parseAgeRestriction(event.tags),
+          contentWarning: true,
+        }
+      : {}),
   };
 };

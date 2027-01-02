@@ -14,11 +14,15 @@ import parseTags, {
 import { nip19 } from "nostr-tools";
 import ProductCard from "@/components/utility-components/product-card";
 import { productSatisfiesPriceFilter } from "@/utils/parsers/product-filter-helpers";
+import { isRecommendableProduct } from "@/utils/parsers/related-products";
 import { storage, STORAGE_KEYS } from "@/utils/storage";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
 
 interface OrderSummaryData {
   productTitle: string;
   productImage: string;
+  ageRestriction?: 18 | 21;
+  contentWarning?: boolean;
   amount: string;
   currency: string;
   paymentMethod: string;
@@ -49,6 +53,9 @@ interface OrderSummaryData {
     selectedVolume?: string;
     selectedWeight?: string;
     selectedBulkOption?: string;
+    ageRestriction?: 18 | 21;
+    contentWarning?: boolean;
+    pubkey?: string;
   }>;
 }
 
@@ -95,8 +102,7 @@ export default function StorefrontOrderConfirmation({
         if (
           parsed &&
           parsed.pubkey === shopPubkey &&
-          parsed.title &&
-          parsed.images.length > 0 &&
+          isRecommendableProduct(parsed) &&
           productSatisfiesPriceFilter(parsed)
         ) {
           products.push(parsed);
@@ -213,11 +219,19 @@ export default function StorefrontOrderConfirmation({
                     className="flex items-center gap-4 rounded-md border p-3"
                     style={{ borderColor: colors.text + "22" }}
                   >
-                    <img
-                      src={item.image}
-                      alt={item.title}
-                      className="h-16 w-16 rounded-md object-cover"
-                    />
+                    <RestrictedMedia
+                      product={{
+                        pubkey: item.pubkey || orderData.sellerPubkey || "",
+                        ageRestriction: item.ageRestriction,
+                        contentWarning: item.contentWarning,
+                      }}
+                    >
+                      <img
+                        src={item.image}
+                        alt={item.title}
+                        className="h-16 w-16 rounded-md object-cover"
+                      />
+                    </RestrictedMedia>
                     <div className="flex-1">
                       <h3
                         className="font-semibold"
@@ -269,11 +283,19 @@ export default function StorefrontOrderConfirmation({
                 style={{ borderColor: colors.text + "22" }}
               >
                 {orderData.productImage && (
-                  <img
-                    src={orderData.productImage}
-                    alt={orderData.productTitle}
-                    className="h-24 w-24 rounded-md object-cover"
-                  />
+                  <RestrictedMedia
+                    product={{
+                      pubkey: orderData.sellerPubkey || "",
+                      ageRestriction: orderData.ageRestriction,
+                      contentWarning: orderData.contentWarning,
+                    }}
+                  >
+                    <img
+                      src={orderData.productImage}
+                      alt={orderData.productTitle}
+                      className="h-24 w-24 rounded-md object-cover"
+                    />
+                  </RestrictedMedia>
                 )}
                 <div className="flex-1">
                   <h3

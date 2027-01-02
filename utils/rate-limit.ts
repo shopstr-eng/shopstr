@@ -160,8 +160,26 @@ export function checkRateLimit(
   };
 }
 
+function firstHeaderValue(
+  value: string | string[] | undefined
+): string | undefined {
+  if (Array.isArray(value)) return normalizeIp(value[0]);
+  if (!value) return undefined;
+  return normalizeIp(value.split(",")[0]);
+}
+
 export function getRequestIp(req: NextApiRequest): string {
   const remoteAddress = normalizeIp(req.socket?.remoteAddress);
+
+  // Vercel sets these from the connecting client and strips spoofed copies.
+  if (process.env.VERCEL === "1") {
+    const vercelForwarded = firstHeaderValue(
+      req.headers["x-vercel-forwarded-for"]
+    );
+    if (vercelForwarded) return vercelForwarded;
+    const realIp = firstHeaderValue(req.headers["x-real-ip"]);
+    if (realIp) return realIp;
+  }
 
   if (shouldTrustForwardedFor(remoteAddress)) {
     const forwardedIp = getForwardedForIp(req.headers["x-forwarded-for"]);

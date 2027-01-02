@@ -1,37 +1,25 @@
 import { reconcileHodlDecisions } from "@/utils/lightning/hodl-recovery";
 import { reconcileHodlPayouts } from "@/utils/lightning/hodl-seller-payout";
 import type { NextApiRequest, NextApiResponse } from "next";
-import { timingSafeEqual } from "crypto";
 import { applyRateLimit } from "@/utils/rate-limit";
 import { syncAllPendingHodlOrders } from "@/utils/lightning/hodl-status-sync";
 import {
   getHodlInvoiceProvider,
   HodlInvoiceProviderUnavailableError,
 } from "@/utils/lightning/hodl-invoice-provider-registry";
+import { isAuthorizedCron } from "@/utils/cron-auth";
+import { releaseCronLock, tryAcquireCronLock } from "@/utils/cron-lock";
 
 const RATE_LIMIT = { limit: 10, windowMs: 60 * 1000 };
-
-function isAuthorizedCron(req: NextApiRequest): boolean {
-  const configured = process.env.CRON_SECRET;
-  if (!configured) return false;
-
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith("Bearer ")) return false;
-
-  const presented = Buffer.from(header.substring(7).trim());
-  const expected = Buffer.from(configured);
-  // Length is compared separately because timingSafeEqual throws on a mismatch
-  // rather than returning false.
-  if (presented.length !== expected.length) return false;
-  return timingSafeEqual(presented, expected);
-}
+const HODL_RECOVERY_JOB = "hodl-recovery";
 
 /** Authenticated scheduled recovery for hosts that cannot keep a worker running. */
 export default async function handler(
   req: NextApiRequest,
   res: NextApiResponse
 ) {
-  if (req.method !== "POST") {
+  // Vercel Cron sends GET. Manual and Replit schedulers can keep using POST.
+  if (req.method !== "POST" && req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
   }
   if (!applyRateLimit(req, res, "sync-hodl-orders", RATE_LIMIT)) return;
@@ -50,6 +38,27 @@ export default async function handler(
         .json({ error: "Lightning escrow is not available" });
     }
     throw error;
+  }
+
+  let locked = false;
+  try {
+    locked = await tryAcquireCronLock(HODL_RECOVERY_JOB);
+  } catch (error) {
+    console.error(
+      "Failed to claim the hodl recovery lock:",
+      error instanceof Error ? error.message : String(error)
+    );
+    return res.status(503).json({
+      error: "Service temporarily unavailable. Please try again.",
+      reason: "database_unavailable",
+    });
+  }
+
+  if (!locked) {
+    return res.status(200).json({
+      skipped: true,
+      reason: "already_running",
+    });
   }
 
   let outcomes;
@@ -71,6 +80,15 @@ export default async function handler(
       error: "Service temporarily unavailable. Please try again.",
       reason: "database_unavailable",
     });
+  } finally {
+    try {
+      await releaseCronLock(HODL_RECOVERY_JOB);
+    } catch (error) {
+      console.error(
+        "Failed to release the hodl recovery lock:",
+        error instanceof Error ? error.message : String(error)
+      );
+    }
   }
 
   // Counts only. Payment hashes are unguessable identifiers that authorize a

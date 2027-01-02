@@ -159,6 +159,20 @@ export function getCheckoutOrderQuantity(
   return quantity;
 }
 
+const CUSTOMER_INFO_PREFIX = "Additional customer information: ";
+
+// Checkout sends the buyer's answer to the listing's required field only as
+// the text of an order-info message.
+export function readCustomerInfo(event: NostrMessageEvent): string | undefined {
+  if (
+    buildTagMap(event).get("subject") !== "order-info" ||
+    !event.content.startsWith(CUSTOMER_INFO_PREFIX)
+  ) {
+    return undefined;
+  }
+  return event.content.slice(CUSTOMER_INFO_PREFIX.length).trim() || undefined;
+}
+
 export const RETURN_REQUEST_SUBJECT = "return-request";
 
 export const RETURN_REQUEST_LABELS = {
@@ -196,6 +210,36 @@ export function readReturnRequest(
     return null;
   }
   return { orderId, sellerPubkey, type, event };
+}
+
+export const ADDRESS_CHANGE_SUBJECT = "address-change";
+
+export type OrderAddressChange = {
+  orderId: string;
+  sellerPubkey: string;
+  address: string;
+  event: NostrMessageEvent;
+};
+
+export function readAddressChange(
+  event: NostrMessageEvent
+): OrderAddressChange | null {
+  const tags = buildTagMap(event);
+  const orderId = tags.get("order");
+  const sellerPubkey = tags.get("p");
+  const address = tags.get("address")?.trim();
+  if (
+    event.kind !== 14 ||
+    tags.get("subject") !== ADDRESS_CHANGE_SUBJECT ||
+    !orderId ||
+    !sellerPubkey ||
+    !address ||
+    !event.id ||
+    !Number.isFinite(event.created_at)
+  ) {
+    return null;
+  }
+  return { orderId, sellerPubkey, address, event };
 }
 
 export type ShippingInfo = {

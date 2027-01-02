@@ -305,12 +305,47 @@ describe("registerReadTools — harness sanity", () => {
   });
 });
 
+describe.each(["search_products", "list_companies"])("%s limit", (name) => {
+  it("accepts only positive integers when a limit is supplied", () => {
+    registerToolsForTest();
+    const limit = readToolRegistry.get(name)!.options.inputSchema.limit;
+    expect(limit.safeParse(undefined).success).toBe(true);
+    expect(limit.safeParse(1).success).toBe(true);
+    for (const invalid of [0, -1, 1.5]) {
+      expect(limit.safeParse(invalid).success).toBe(false);
+    }
+  });
+});
+
 describe("search_products", () => {
   function getCallback() {
     return getTool(registerToolsForTest(), "search_products");
   }
 
   describe("parseProductEvent", () => {
+    it("returns ageRestriction for restricted listings instead of leaving them unflagged", async () => {
+      mockDbPool(() => ({
+        rows: [
+          makeProductRow({
+            id: "restricted",
+            tags: [
+              ["price", "10", "USD"],
+              ["content-warning", "age-restricted"],
+              ["age-restriction", "21"],
+            ],
+          }),
+        ],
+      }));
+      const tool = getCallback();
+      const result = await tool({});
+      const payload = textPayload(result);
+      expect(payload.products[0]).toMatchObject({
+        id: "restricted",
+        contentWarning: true,
+        ageRestriction: 21,
+      });
+    });
+
     it("parses price/currency from the price tag and leaves missing price undefined", async () => {
       mockDbPool(() => ({
         rows: [

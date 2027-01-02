@@ -277,9 +277,9 @@ export async function executeHodlResolution(paymentHash: string) {
     throw error;
   }
 
-  let orderExists: boolean;
+  let parties: Awaited<ReturnType<typeof getHodlEscrowOrderParties>>;
   try {
-    orderExists = (await getHodlEscrowOrderParties(paymentHash)) !== null;
+    parties = await getHodlEscrowOrderParties(paymentHash);
   } catch (error) {
     console.error(
       `Failed to look up hodl escrow order ${paymentHash}: ${describeFailure(error, paymentHash)}`
@@ -290,7 +290,7 @@ export async function executeHodlResolution(paymentHash: string) {
     }
     return respond(500, { error: "Failed to look up escrow order" });
   }
-  if (!orderExists) {
+  if (!parties) {
     const rejection = REJECTION_RESPONSES.no_such_order;
     return respond(rejection.status, {
       error: rejection.error,
@@ -298,14 +298,16 @@ export async function executeHodlResolution(paymentHash: string) {
     });
   }
 
-  // Fetched here, server-side, from the payment hash alone. The client never
-  // gets to say which events, or which decision, count.
+  // Fetched here, server-side, from the payment hash alone. Scoping to the
+  // committed arbiter prevents counterparties or spam from crowding the
+  // genuine ruling out of relay responses.
   let candidates: ParsedHodlReleaseEvent[];
   const nostr = createServerNostrManager();
   try {
     candidates = await fetchHodlReleaseEvents({
       nostr,
       paymentHash,
+      authors: [parties.arbiterNostrPubkey],
       timeoutMs: RELAY_TIMEOUT_MS,
     });
   } catch (error) {

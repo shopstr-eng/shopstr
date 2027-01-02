@@ -58,6 +58,7 @@ import { storage, STORAGE_KEYS } from "@/utils/storage";
 import useReportEventFlow from "./use-report-event-flow";
 import { getListingReportAddress } from "@/utils/nostr/report-moderation";
 import { CartDiscountsMap, isCartDiscountsMap } from "@/utils/cart-discounts";
+import RestrictedMedia from "@/components/age-restriction/restricted-media";
 
 const SUMMARY_CHARACTER_LIMIT = 100;
 
@@ -592,18 +593,23 @@ export default function CheckoutCard({
                             ? productData.images
                             : visibleImages
                           ).map((image, index) => (
-                            <img
+                            <RestrictedMedia
                               key={index}
-                              src={image}
-                              alt={`Product image ${index + 1}`}
-                              className={`w-full cursor-pointer rounded-xl object-cover ${
-                                image === selectedImage
-                                  ? "border-shopstr-purple dark:border-shopstr-yellow border-2"
-                                  : ""
-                              }`}
-                              style={{ aspectRatio: "1 / 1" }}
-                              onClick={() => setSelectedImage(image)}
-                            />
+                              product={productData}
+                              className="w-full"
+                            >
+                              <img
+                                src={image}
+                                alt={`Product image ${index + 1}`}
+                                className={`w-full cursor-pointer rounded-xl object-cover ${
+                                  image === selectedImage
+                                    ? "border-shopstr-purple dark:border-shopstr-yellow border-2"
+                                    : ""
+                                }`}
+                                style={{ aspectRatio: "1 / 1" }}
+                                onClick={() => setSelectedImage(image)}
+                              />
+                            </RestrictedMedia>
                           ))}
                         </div>
                       </div>
@@ -621,12 +627,14 @@ export default function CheckoutCard({
                       )}
                     </div>
                     <div className="w-3/4">
-                      <img
-                        src={selectedImage}
-                        alt="Selected product image"
-                        className="w-full rounded-xl object-cover"
-                        style={{ aspectRatio: "1 / 1" }}
-                      />
+                      <RestrictedMedia product={productData} className="w-full">
+                        <img
+                          src={selectedImage}
+                          alt="Selected product image"
+                          className="w-full rounded-xl object-cover"
+                          style={{ aspectRatio: "1 / 1" }}
+                        />
+                      </RestrictedMedia>
                     </div>
                   </div>
                 </div>
@@ -1009,7 +1017,9 @@ export default function CheckoutCard({
               selectedVolume={selectedVolume}
               selectedWeight={selectedWeight}
               selectedBulkOption={
-                selectedBulkOption ? parseInt(selectedBulkOption) : undefined
+                selectedBulkOption && selectedBulkOption !== "1"
+                  ? parseInt(selectedBulkOption)
+                  : undefined
               }
               discountCode={appliedDiscount > 0 ? discountCode : undefined}
               discountPercentage={

@@ -56,12 +56,17 @@ const faqSections = [
       {
         title: "What types of items can I sell?",
         content:
-          "Shopstr supports various product types including physical, resale, exchange, clothing, electronics, collectibles, and more. Each listing should clearly indicate the category and any shipping requirements.",
+          "Shopstr supports various product types including physical, resale, exchange, clothing, electronics, collectibles, and more. Each listing should clearly indicate the category and any shipping requirements. Age-restricted products such as alcohol, tobacco, or adult items must be marked 18+ or 21+ on the listing form. Those listings appear blurred until a visitor confirms their age.",
       },
       {
         title: "How does shipping work?",
         content:
           "Sellers can offer different shipping options including free shipping, local pickup, or an added shipping cost. The shipping method and any restrictions should be clearly specified in each listing and fulfillment will be handled by the merchant themselves.",
+      },
+      {
+        title: "How do age-restricted listings work?",
+        content:
+          "Sellers can mark a listing as age-restricted and choose 18+ or 21+. Shopstr stores that choice on the listing with a NIP-36 content-warning tag and an age-restriction tag. Images stay blurred until the visitor confirms they meet the required age. Confirming 21+ also covers 18+ listings. The confirmation is stored in the browser and is self-attestation, not verification. Sellers must follow local laws for age-restricted goods and verify age at fulfillment where the law requires it. Incorrectly labeled listings can be hidden.",
       },
       {
         title: "Does Shopstr charge fees?",

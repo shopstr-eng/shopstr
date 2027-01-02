@@ -775,6 +775,13 @@ describe("getDefaultRelays", () => {
     expect(relays.length).toBeGreaterThan(0);
     relays.forEach((relay) => expect(relay).toMatch(/^wss:\/\//));
   });
+
+  it("excludes dead or publish-only relays (relay.nostr.band and blastr)", () => {
+    const relays = getDefaultRelays();
+    expect(relays).not.toContain("wss://relay.nostr.band");
+    expect(relays.some((r) => r.includes("relay.nostr.band"))).toBe(false);
+    expect(relays.some((r) => r.includes("sendit.nosflare.com"))).toBe(false);
+  });
 });
 
 describe("getDefaultMint", () => {
@@ -974,20 +981,8 @@ describe("verifyNip05Identifier", () => {
     expect(calledUrl).toContain("pubkey=");
   });
 
-  it("returns false in an SSR context when no baseUrl is supplied", async () => {
-    const originalWindow = global.window;
-    (global as any).window = undefined;
-    try {
-      const result = await verifyNip05Identifier(
-        "user@example.com",
-        "some-pubkey"
-      );
-      expect(result).toBe(false);
-    } finally {
-      global.window = originalWindow;
-    }
-  });
-
+  // The server-side case lives in verify-nip05-identifier-ssr.test.ts: jsdom
+  // does not let a test unset `window`.
   it("returns false when fetch throws", async () => {
     (global.fetch as jest.Mock).mockRejectedValue(new Error("Network error"));
     const result = await verifyNip05Identifier(

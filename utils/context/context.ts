@@ -194,6 +194,7 @@ export interface CommunityContextInterface {
   posts: Map<string, CommunityPost[]>; // key is community address (a-tag)
   isLoading: boolean;
   addCommunity: (community: Community) => void;
+  removeCommunity: (communityId: string) => void;
 }
 
 export const CommunityContext = createContext({
@@ -201,4 +202,5 @@ export const CommunityContext = createContext({
   posts: new Map(),
   isLoading: true,
   addCommunity: (_community: Community) => {},
+  removeCommunity: (_communityId: string) => {},
 } as CommunityContextInterface);

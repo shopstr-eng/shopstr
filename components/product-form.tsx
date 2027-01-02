@@ -1,5 +1,5 @@
-import { useEffect, useState, useContext } from "react";
-import CryptoJS from "crypto-js";
+import { useEffect, useState, useContext, useRef } from "react";
+import { v4 as uuidv4 } from "uuid";
 import { useRouter } from "next/router";
 import { useForm, Controller } from "react-hook-form";
 import {
@@ -42,6 +42,7 @@ import ConfirmActionModal from "./utility-components/modals/confirm-action-modal
 import { ProductContext, ProfileMapContext } from "../utils/context/context";
 import { PRODUCT_KIND } from "@/utils/db/product-deletions";
 import { ProductData } from "@/utils/parsers/product-parser-functions";
+import { getListingStock } from "@/utils/payments/listing-pricing";
 import {
   formatCurrentDateTimeLocalValue,
   formatUnixTimestampAsDateTimeLocalValue,
@@ -55,6 +56,11 @@ import {
 } from "@/components/utility-components/nostr-context-provider";
 import { ProductFormValues } from "../utils/types/types";
 import { useTheme } from "next-themes";
+import {
+  ageRestrictionTags,
+  isAgeRelatedContentWarningTag,
+  isContentWarningNamespaceTag,
+} from "@/utils/parsers/canonical-product-parser";
 
 // Option names as the form shows them, so prices are looked up and saved under
 // the same name.
@@ -66,6 +72,27 @@ function getOptionNames(options: unknown): string[] {
       : [];
   return names.map((name) => name.trim()).filter(Boolean);
 }
+
+// Tags the form may leave out. An edit must not bring the old ones back.
+const OPTIONAL_FORM_TAGS = [
+  "visibility",
+  "quantity",
+  "size",
+  "volume",
+  "weight",
+  "bulk",
+  "condition",
+  "status",
+  "required",
+  // Also fills the form's "Required" field, and is saved as "required".
+  "required_customer_info",
+  "restrictions",
+  "valid_until",
+  "pickup_location",
+  "age-restriction",
+  // Added by PostListing.
+  "published_at",
+];
 
 // One bulk tier: [units in the bundle, total price for the bundle].
 type BulkTier = [number, number];
@@ -88,6 +115,7 @@ export default function ProductForm({
   const router = useRouter();
   const { theme } = useTheme();
   const [images, setImages] = useState<string[]>([]);
+  const draftId = useRef<string | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
   const [currentSlide, setCurrentSlide] = useState(0);
   const [pubkey, setPubkey] = useState("");
@@ -98,6 +126,12 @@ export default function ProductForm({
   const [showOptionalTags, setShowOptionalTags] = useState(false);
   const [isFlashSale, setIsFlashSale] = useState(false);
   const [isHidden, setIsHidden] = useState(oldValues?.visibility === "hidden");
+  const [isAgeRestricted, setIsAgeRestricted] = useState(
+    Boolean(oldValues?.ageRestriction)
+  );
+  const [ageThreshold, setAgeThreshold] = useState<"18" | "21">(
+    oldValues?.ageRestriction === 21 ? "21" : "18"
+  );
   const publishFlashSale = isFlashSale && !isHidden;
   const productEventContext = useContext(ProductContext);
   const profileContext = useContext(ProfileMapContext);
@@ -113,14 +147,15 @@ export default function ProductForm({
       ? {
           "Product Name": oldValues.title,
           Description: oldValues.summary,
-          Price: String(oldValues.price),
-          Currency: oldValues.currency,
+          // Listings from other clients may have no valid price or currency.
+          Price: String(oldValues.price ?? ""),
+          Currency: oldValues.currency || "SAT",
           Location: oldValues.location,
           "Shipping Option": oldValues.shippingType,
           "Shipping Cost": oldValues.shippingCost,
           "Pickup Locations": oldValues.pickupLocations || [""],
           Category: oldValues.categories ? oldValues.categories.join(",") : "",
-          Quantity: String(oldValues.quantity ?? ""),
+          Quantity: String(getListingStock(oldValues) ?? ""),
           Sizes: oldValues.sizes ? oldValues.sizes.join(",") : "",
           "Size Quantities": oldValues.sizeQuantities
             ? oldValues.sizeQuantities
@@ -185,6 +220,12 @@ export default function ProductForm({
     if (showModal) setIsHidden(oldValues?.visibility === "hidden");
   }, [showModal, oldValues?.id, oldValues?.visibility]);
 
+  useEffect(() => {
+    if (!showModal) return;
+    setIsAgeRestricted(Boolean(oldValues?.ageRestriction));
+    setAgeThreshold(oldValues?.ageRestriction === 21 ? "21" : "18");
+  }, [showModal, oldValues?.id, oldValues?.ageRestriction]);
+
   const onSubmit = async (data: {
     [x: string]: string | Map<string, number> | string[];
   }) => {
@@ -226,19 +267,13 @@ export default function ProductForm({
     }
 
     setIsPostingOrUpdatingProduct(true);
-    const hashHex = CryptoJS.SHA256(data["Product Name"] as string).toString(
-      CryptoJS.enc.Hex
-    );
+    // Keep one address across retries, even if the seller changes the title.
+    const listingId = oldValues?.d || (draftId.current ??= uuidv4());
 
     const tags: ProductFormValues = [
-      ["d", oldValues?.d || hashHex],
+      ["d", listingId],
       ["alt", ("Product listing: " + data["Product Name"]) as string],
-      [
-        "client",
-        "Shopstr",
-        "31990:" + pubkey + ":" + (oldValues?.d || hashHex),
-        relayHint,
-      ],
+      ["client", "Shopstr", "31990:" + pubkey + ":" + listingId, relayHint],
       ["title", data["Product Name"] as string],
       ["summary", data["Description"] as string],
       ["price", data["Price"] as string, data["Currency"] as string],
@@ -257,14 +292,22 @@ export default function ProductForm({
       tags.push(["visibility", "pre-order"]);
     }
 
+    if (isAgeRestricted) {
+      tags.push(
+        ...(ageRestrictionTags(
+          ageThreshold === "21" ? 21 : 18
+        ) as ProductFormValues)
+      );
+    }
+
     images.forEach((image) => {
       tags.push(["image", image]);
     });
 
-    (data["Category"] as string).split(",").forEach((category) => {
-      tags.push(["t", category]);
-    });
-    tags.push(["t", "shopstr"]);
+    // An edited listing already has "shopstr" among its categories.
+    new Set([...(data["Category"] as string).split(","), "shopstr"]).forEach(
+      (category) => tags.push(["t", category])
+    );
 
     if (quantity !== undefined) {
       tags.push(["quantity", String(quantity)]);
@@ -346,6 +389,34 @@ export default function ProductForm({
 
     const isListingRevision =
       oldValues?.rawEvent?.kind === PRODUCT_KIND && !!oldValues.d;
+    // Other clients and the MCP server write tags the form does not know, such
+    // as a content warning. The new event replaces the old one, so keep them.
+    if (isListingRevision && oldValues.rawEvent) {
+      const replaced = new Set([
+        ...tags.map(([name]) => name),
+        ...OPTIONAL_FORM_TAGS,
+      ]);
+      // These repeat a form field, so they are out of date once it changes.
+      const oldExpiration = oldValues.expiration
+        ? formatUnixTimestampAsDateTimeLocalValue(oldValues.expiration)
+        : "";
+      if (quantity !== getListingStock(oldValues)) replaced.add("stock");
+      if (data["Location"] !== oldValues.location) replaced.add("g");
+      if (data["Expiration"] !== oldExpiration) replaced.add("expiration");
+      tags.push(
+        ...(oldValues.rawEvent.tags as ProductFormValues).filter((tag) => {
+          const [name] = tag;
+          // Age-restriction tags are rewritten from the form toggle.
+          if (isAgeRelatedContentWarningTag(tag)) return false;
+          // Keep unrelated warnings such as weapons even when this save
+          // writes a new age-restricted content-warning tag.
+          if (isContentWarningNamespaceTag(tag)) return true;
+          if (replaced.has(name)) return false;
+          return true;
+        })
+      );
+    }
+
     const newListing = await PostListing(
       tags,
       signer!,
@@ -375,6 +446,11 @@ export default function ProductForm({
           flashSaleEvent.tags.push(["quantity", String(quantity)]);
         }
         if (images[0]) flashSaleEvent.tags.push(["image", images[0]]);
+        if (isAgeRestricted) {
+          flashSaleEvent.tags.push(
+            ...ageRestrictionTags(ageThreshold === "21" ? 21 : 18)
+          );
+        }
         await finalizeAndSendNostrEvent(signer!, nostr!, flashSaleEvent);
       } catch (e) {
         console.error("Failed to publish flash sale note", e);
@@ -399,6 +475,7 @@ export default function ProductForm({
   };
 
   const clear = () => {
+    draftId.current = null;
     handleModalToggle();
     setImages([]);
     reset();
@@ -420,9 +497,13 @@ export default function ProductForm({
     });
   };
 
-  const currencyOptions = Object.keys(currencySelection).map((code) => ({
-    value: code,
-  }));
+  const currencyCodes = Object.keys(currencySelection);
+  // Listings from other clients may use a currency we don't list. Offer it, so
+  // the select shows the currency that gets published.
+  if (oldValues?.currency && !currencyCodes.includes(oldValues.currency)) {
+    currencyCodes.push(oldValues.currency);
+  }
+  const currencyOptions = currencyCodes.map((code) => ({ value: code }));
 
   return (
     <Modal
@@ -1152,6 +1233,41 @@ export default function ProductForm({
                 );
               }}
             />
+
+            <div className="mt-4 flex flex-col gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col">
+                  <span className="text-light-text dark:text-dark-text text-sm font-semibold">
+                    Age-restricted listing
+                  </span>
+                  <span className="text-tiny text-gray-500">
+                    Blur images and ask buyers to confirm they are 18+ or 21+.
+                  </span>
+                </div>
+                <Switch
+                  aria-label="Age-restricted listing"
+                  isSelected={isAgeRestricted}
+                  onValueChange={setIsAgeRestricted}
+                />
+              </div>
+              {isAgeRestricted && (
+                <Select
+                  aria-label="Age restriction threshold"
+                  label="Minimum age"
+                  selectedKeys={[ageThreshold]}
+                  disallowEmptySelection={true}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === "18" || value === "21") {
+                      setAgeThreshold(value);
+                    }
+                  }}
+                >
+                  <SelectItem key="18">18+</SelectItem>
+                  <SelectItem key="21">21+</SelectItem>
+                </Select>
+              )}
+            </div>
 
             <div className="mt-4 flex items-center justify-between rounded-lg border border-gray-200 p-3 dark:border-gray-700">
               <div className="flex flex-col">

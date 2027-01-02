@@ -33,6 +33,12 @@ const walletCreateMintQuoteBolt11Mock = jest.fn();
 
 const getTrustedMintUrlMock = jest.fn();
 const getSatoshiValueMock = jest.fn();
+const assertMcpEncryptionConfiguredMock = jest.fn();
+
+jest.mock("@/utils/mcp/secret-encryption", () => ({
+  ...jest.requireActual("@/utils/mcp/secret-encryption"),
+  assertMcpEncryptionConfigured: () => assertMcpEncryptionConfiguredMock(),
+}));
 
 jest.mock("@/utils/mcp/auth", () => ({
   authenticateRequest: (...args: unknown[]) => authenticateRequestMock(...args),
@@ -281,7 +287,10 @@ beforeEach(async () => {
   handler = mod.default;
   saveMcpLightningPaymentMock.mockResolvedValue(undefined);
   registerOrderParticipantsMock.mockResolvedValue("created");
-  reserveMcpIdempotencyKeyMock.mockResolvedValue({ state: "reserved" });
+  reserveMcpIdempotencyKeyMock.mockResolvedValue({
+    state: "reserved",
+    leaseUntil: "2026-12-21 15:00:00.123456+00",
+  });
   completeMcpIdempotencyKeyMock.mockResolvedValue(undefined);
   releaseMcpIdempotencyKeyMock.mockResolvedValue(undefined);
   setMcpIdempotencyOrderIdMock.mockResolvedValue(undefined);
@@ -502,6 +511,9 @@ describe("request gating & routing", () => {
       });
       expect(first.statusCode).toBe(503);
       expect(releaseMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(releaseMcpIdempotencyKeyMock.mock.calls[0][3]).toBe(
+        "2026-12-21 15:00:00.123456+00"
+      );
       expect(completeMcpIdempotencyKeyMock).not.toHaveBeenCalled();
 
       const retry = await createOrder(requestBody, {
@@ -510,6 +522,12 @@ describe("request gating & routing", () => {
       expect(retry.statusCode).toBe(402);
       expect(reserveMcpIdempotencyKeyMock).toHaveBeenCalledTimes(2);
       expect(completeMcpIdempotencyKeyMock).toHaveBeenCalledTimes(1);
+      expect(setMcpIdempotencyOrderIdMock.mock.calls[0][4]).toBe(
+        "2026-12-21 15:00:00.123456+00"
+      );
+      expect(completeMcpIdempotencyKeyMock.mock.calls[0][5]).toBe(
+        "2026-12-21 15:00:00.123456+00"
+      );
       expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledTimes(1);
       expect(createMcpOrderMock).toHaveBeenCalledTimes(1);
     });
@@ -726,6 +744,22 @@ describe("handleCreateOrder validation & pricing", () => {
         error: "Failed to create order",
       });
     });
+
+    it("rejects self-purchase when the buyer pubkey matches the seller pubkey", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]], { pubkey: BUYER_PUBKEY }),
+      ]);
+
+      const res = await createOrder({ productId: "product-1" });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Buyer and seller must be different",
+      });
+      expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
   });
 
   describe.each(["lightning", "cashu"])(
@@ -835,6 +869,25 @@ describe("handleCreateOrder validation & pricing", () => {
         requested: 5,
       });
     });
+
+    it("enforces Gamma stock tag over stale legacy quantity tag", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([
+          ["price", "1000", "sats"],
+          ["stock", "2"],
+          ["quantity", "10"],
+        ]),
+      ]);
+
+      const res = await createOrder({ productId: "product-1", quantity: 5 });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toMatchObject({
+        error: "Insufficient stock",
+        available: 2,
+        requested: 5,
+      });
+    });
   });
 
   describe("listing availability", () => {
@@ -850,6 +903,21 @@ describe("handleCreateOrder validation & pricing", () => {
     it.each([
       ["marked sold", [["status", "sold"]], {}, "Listing is sold out"],
       ["expired", [["valid_until", past]], {}, "Listing has expired"],
+      [
+        "out of stock via Gamma stock tag",
+        [["stock", "0"]],
+        {},
+        "Listing is sold out",
+      ],
+      [
+        "out of stock via Gamma stock tag with stale quantity",
+        [
+          ["stock", "0"],
+          ["quantity", "5"],
+        ],
+        {},
+        "Listing is sold out",
+      ],
       [
         "out of stock with a size selected",
         [
@@ -1257,7 +1325,7 @@ describe("handleCreateOrder validation & pricing", () => {
       expect(walletCreateMintQuoteBolt11Mock).toHaveBeenCalledWith(900);
     });
 
-    it("leaves subtotal unchanged when validateDiscountCode resolves invalid", async () => {
+    it("rejects an invalid discount code without creating an invoice or order", async () => {
       listingRowsMock.mockResolvedValue([
         makeProductEvent([["price", "1000", "sats"]]),
       ]);
@@ -1268,11 +1336,53 @@ describe("handleCreateOrder validation & pricing", () => {
         discountCode: "BOGUS",
       });
 
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({ error: "Invalid discount code" });
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
+
+    it("returns 503 without creating an invoice when the discount lookup cannot reach the database", async () => {
+      const { DatabaseUnavailableError } =
+        await import("@/utils/db/db-service");
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+      // Like db-service: a failed lookup only throws when asked to rethrow.
+      validateDiscountCodeMock.mockImplementation(
+        async (
+          _code: string,
+          _pubkey: string,
+          opts?: { rethrow?: boolean }
+        ) => {
+          if (opts?.rethrow) throw new DatabaseUnavailableError("db down");
+          return { valid: false };
+        }
+      );
+
+      const res = await createOrder({
+        productId: "product-1",
+        discountCode: "SAVE10",
+      });
+
+      expect(res.statusCode).toBe(503);
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
+
+    it("treats a blank discount code as no code, as the web checkout does", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent([["price", "1000", "sats"]]),
+      ]);
+
+      const res = await createOrder({
+        productId: "product-1",
+        discountCode: "   ",
+      });
+
       expect(res.statusCode).toBe(402);
-      const pricing = pricingOf(res);
-      expect(pricing.discountPercentage).toBeUndefined();
-      expect(pricing.discountedSubtotal).toBeUndefined();
-      expect(pricing.total).toBe(1000);
+      expect(pricingOf(res).total).toBe(1000);
+      expect(validateDiscountCodeMock).not.toHaveBeenCalled();
     });
 
     it("scopes the discount lookup to the product's pubkey (seller), not the buyer", async () => {
@@ -1287,11 +1397,13 @@ describe("handleCreateOrder validation & pricing", () => {
 
       expect(validateDiscountCodeMock).toHaveBeenCalledWith(
         "SAVE10",
-        SELLER_PUBKEY
+        SELLER_PUBKEY,
+        { rethrow: true }
       );
       expect(validateDiscountCodeMock).not.toHaveBeenCalledWith(
         "SAVE10",
-        BUYER_PUBKEY
+        BUYER_PUBKEY,
+        expect.anything()
       );
     });
   });
@@ -1522,6 +1634,26 @@ describe("handleCreateOrder validation & pricing", () => {
 });
 
 describe("handleLightningPayment", () => {
+  it("does not create a payable invoice without the recovery encryption key", async () => {
+    const previousKey = process.env.MCP_ENCRYPTION_KEY;
+    delete process.env.MCP_ENCRYPTION_KEY;
+    assertMcpEncryptionConfiguredMock.mockImplementationOnce(() =>
+      jest
+        .requireActual("@/utils/mcp/secret-encryption")
+        .assertMcpEncryptionConfigured()
+    );
+    try {
+      withPricedProduct();
+      const res = await createOrder({ productId: "product-1" });
+      expect(res.statusCode).toBe(500);
+      expect(walletCreateMintQuoteBolt11Mock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+      expect(saveMcpLightningPaymentMock).not.toHaveBeenCalled();
+    } finally {
+      if (previousKey === undefined) delete process.env.MCP_ENCRYPTION_KEY;
+      else process.env.MCP_ENCRYPTION_KEY = previousKey;
+    }
+  });
   function withPricedProduct(tags: string[][] = [["price", "1000", "sats"]]) {
     listingRowsMock.mockResolvedValue([
       makeProductEvent(tags, { pubkey: SELLER_PUBKEY }),
@@ -1955,6 +2087,17 @@ describe("handleCashuPayment", () => {
         required: 1000,
       });
     });
+
+    it("rejects an invalid discount code before taking the token", async () => {
+      validateDiscountCodeMock.mockResolvedValue({ valid: false });
+
+      const res = await createCashuOrder({ discountCode: "BOGUS" });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({ error: "Invalid discount code" });
+      expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
   });
 
   describe("mint allowlist", () => {
@@ -1987,6 +2130,28 @@ describe("handleCashuPayment", () => {
   });
 
   describe("seller checks", () => {
+    it("rejects Cashu self-purchase before registering participants or swapping", async () => {
+      listingRowsMock.mockResolvedValue([
+        makeProductEvent(
+          [
+            ["d", "listing-1"],
+            ["price", "1000", "sats"],
+          ],
+          { pubkey: BUYER_PUBKEY }
+        ),
+      ]);
+
+      const res = await createCashuOrder();
+
+      expect(res.statusCode).toBe(400);
+      expect(res.jsonBody).toEqual({
+        error: "Buyer and seller must be different",
+      });
+      expect(registerOrderParticipantsMock).not.toHaveBeenCalled();
+      expect(swapCashuPaymentMock).not.toHaveBeenCalled();
+      expect(createMcpOrderMock).not.toHaveBeenCalled();
+    });
+
     it("refuses sellers with dispute escrow before taking any funds", async () => {
       fetchAllProfilesFromDbMock.mockResolvedValue([
         {

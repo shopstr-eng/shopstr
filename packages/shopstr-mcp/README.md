@@ -111,6 +111,11 @@ structured image objects, `productType`, `productFormat`, `visibility`
 (`hidden`, `on-sale`, or `pre-order`), `stock`, and structured
 `shippingOptions`. The parser keeps legacy Shopstr fields such as `quantity`,
 embedded `shipping`, and subscription tags as fallback data when present.
+Age-restricted listings include `contentWarning: true` and `ageRestriction`
+(`18` or `21`). Shopstr writes NIP-36 `["content-warning","age-restricted"]`
+plus `["age-restriction","18"]` or `["age-restriction","21"]`. A content
+warning without an age tag is returned as `ageRestriction: 18`. Agents should
+treat these listings as restricted and must not present them as unrestricted.
 
 Tool responses include relay degradation metadata in `_meta`, including queried
 relays, successful relays, incomplete relays, failed relays, coverage, response

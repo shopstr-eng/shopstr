@@ -31,8 +31,10 @@ const withPWA = withPWAInit({
 const nextConfig = {
   bundlePagesRouterDependencies: true,
   output: "standalone",
+  serverExternalPackages: ["@grpc/grpc-js", "@grpc/proto-loader"],
   outputFileTracingIncludes: {
     "/*": ["./utils/lightning/lnd-proto/*.proto"],
+    "/api/**/*": ["./utils/lightning/lnd-proto/*.proto"],
   },
   // Pin the file tracer to this project root so Next.js bundles only what's
   // needed into .next/standalone (silences multi-lockfile warnings and keeps
@@ -82,6 +84,14 @@ const nextConfig = {
           {
             key: "X-Frame-Options",
             value: "SAMEORIGIN",
+          },
+          // The app uses none of these, so no page or embedded frame may ask
+          // for them. Features the community embed asks for (accelerometer,
+          // gyroscope, autoplay) are left alone.
+          {
+            key: "Permissions-Policy",
+            value:
+              "camera=(), microphone=(), geolocation=(), usb=(), bluetooth=(), serial=(), hid=()",
           },
         ],
       },
