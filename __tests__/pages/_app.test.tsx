@@ -202,6 +202,70 @@ describe("App wallet sync", () => {
       "s-unchecked",
     ]);
   });
+
+  it("does not bring back proofs that were paid with while the page loaded", async () => {
+    const paid = { id: "keyset", secret: "s-paid", amount: 1024 };
+    const firstChange = { id: "keyset", secret: "s-first-change", amount: 512 };
+    const lastChange = { id: "keyset", secret: "s-last-change", amount: 24 };
+    const newHere = { id: "keyset", secret: "s-new-here", amount: 8 };
+    Object.assign(mockSession, {
+      nostr: {},
+      signer: {
+        getPubKey: jest.fn().mockResolvedValue("a".repeat(64)),
+        sign: jest.fn(),
+      },
+      isLoggedIn: true,
+    });
+    storage.setJson(STORAGE_KEYS.TOKENS, [paid]);
+    (getLocalStorageData as jest.Mock).mockImplementation(() => ({
+      relays: ["wss://relay.example"],
+      readRelays: [],
+      writeRelays: [],
+      wot: 3,
+      tokens: storage.getJson(STORAGE_KEYS.TOKENS, []),
+      mints: [],
+    }));
+    (fetchAllRelays as jest.Mock).mockResolvedValue({
+      relayList: [],
+      readRelayList: [],
+      writeRelayList: [],
+    });
+    let finishWalletFetch: (wallet: unknown) => void = () => {};
+    (fetchCashuWallet as jest.Mock).mockClear().mockReturnValue(
+      new Promise((resolve) => {
+        finishWalletFetch = resolve;
+      })
+    );
+
+    render(
+      <App
+        Component={() => <div>Page Content</div>}
+        pageProps={{}}
+        router={{} as unknown as Router}
+      />
+    );
+    await waitFor(() => expect(fetchCashuWallet).toHaveBeenCalled());
+
+    // Two payments, each replacing the proofs it used with its change.
+    storage.setJson(STORAGE_KEYS.TOKENS, [firstChange]);
+    storage.setJson(STORAGE_KEYS.TOKENS, [lastChange]);
+    finishWalletFetch({
+      proofEvents: [],
+      cashuMints: ["https://mint.example"],
+      cashuProofs: [paid, firstChange, newHere],
+      spentProofSecrets: new Set(),
+    });
+
+    await waitFor(() =>
+      expect(storage.getJson(STORAGE_KEYS.MINTS, [])).toEqual([
+        "https://mint.example",
+      ])
+    );
+    expect(storage.getJson(STORAGE_KEYS.TOKENS, [])).toEqual([
+      lastChange,
+      newHere,
+    ]);
+  });
 });
 
 describe("App relay sync", () => {
