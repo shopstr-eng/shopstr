@@ -553,6 +553,35 @@ describe("order-type button visibility (uniqueShippingTypes branching)", () => {
 });
 
 describe("cart pickup locations", () => {
+  it.each(["N/A", "Free/Pickup"])(
+    "skips the address for pickup with a %s item when nothing ships",
+    (shippingType) => {
+      renderCartInvoiceCard([
+        makeCartProduct({
+          id: "pickup",
+          title: "Coffee",
+          shippingType: "Pickup",
+          pickupLocations: ["Market", "Warehouse"],
+        }),
+        makeCartProduct({ id: "other", shippingType }),
+      ]);
+
+      fireEvent.click(screen.getByRole("button", { name: /^Mixed delivery/ }));
+      if (shippingType === "Free/Pickup") {
+        fireEvent.click(screen.getByRole("button", { name: /^Pickup/ }));
+      }
+
+      expect(screen.queryByText("Shipping Information")).toBeNull();
+      expect(screen.queryByLabelText(/^Address/)).toBeNull();
+      const pay = screen.getByRole("button", { name: /Pay with Lightning/ });
+      expect(pay).toBeDisabled();
+      fireEvent.change(screen.getByLabelText(/Coffee - Pickup Location/), {
+        target: { value: "Market" },
+      });
+      expect(pay).toBeEnabled();
+    }
+  );
+
   it.each([
     { shippingType: "Pickup", orderType: /^Online order/ },
     { shippingType: "Free/Pickup", orderType: /^Pickup/ },
@@ -1714,14 +1743,9 @@ describe("sendTokens — per-product loop", () => {
     expect(
       screen.getByLabelText(/Coffee Beans - Pickup Location/i)
     ).toHaveValue("Warehouse Counter");
-    fillShippingForm({
-      Name: "Grace Hopper",
-      Address: "456 Oak Ave",
-      City: "Arlington",
-      "Postal Code": "22201",
-      "State/Province": "VA",
-      Country: "USA",
-    });
+    expect(
+      screen.getByRole("button", { name: /Pay with Cashu/ })
+    ).toBeEnabled();
     mockFetchJsonOnce(
       makeCartQuoteResponse(products, {
         amount: 3500,
@@ -1794,6 +1818,9 @@ describe("sendTokens — per-product loop", () => {
     );
     expect(digitalPayment).toBeDefined();
     expect(digitalPayment?.[4]?.address).toBeUndefined();
+    expect(
+      JSON.parse(sessionStorage.getItem("orderSummary")!).shippingAddress
+    ).toBeUndefined();
   }, 12000);
 
   it("recovers the unspent remainder after a later seller swap fails", async () => {

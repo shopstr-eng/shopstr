@@ -540,27 +540,6 @@ export default function CartInvoiceCard({
     }
   }
 
-  const isFormValid =
-    productsRequiringInfo.every((product) =>
-      watchedValues[`required_${product.id}`]?.trim()
-    ) &&
-    Object.keys(selectedPickupLocations).length ===
-      productsWithPickupLocations.length &&
-    (formType === "contact" ||
-      ((formType === "shipping" || formType === "combined") &&
-        !!(
-          watchedValues.Name?.trim() &&
-          watchedValues.Address?.trim() &&
-          watchedValues.City?.trim() &&
-          hasValidShippingPostcode(
-            watchedValues.Country,
-            watchedValues["Postal Code"]
-          ) &&
-          watchedValues["State/Province"]?.trim() &&
-          watchedValues.Country?.trim() &&
-          (!saveDetails || saveAddressLabel.trim())
-        )));
-
   const generateNewKeys = async () => {
     try {
       const { nsec: nsecForSender, npub: npubForSender } = await generateKeys();
@@ -1001,6 +980,29 @@ export default function CartInvoiceCard({
     };
   };
 
+  const needsShippingAddress = products.some(
+    (product) => getItemFulfillment(product).ships
+  );
+  const isFormValid =
+    productsRequiringInfo.every((product) =>
+      watchedValues[`required_${product.id}`]?.trim()
+    ) &&
+    Object.keys(selectedPickupLocations).length ===
+      productsWithPickupLocations.length &&
+    (!needsShippingAddress ||
+      !!(
+        watchedValues.Name?.trim() &&
+        watchedValues.Address?.trim() &&
+        watchedValues.City?.trim() &&
+        hasValidShippingPostcode(
+          watchedValues.Country,
+          watchedValues["Postal Code"]
+        ) &&
+        watchedValues["State/Province"]?.trim() &&
+        watchedValues.Country?.trim() &&
+        (!saveDetails || saveAddressLabel.trim())
+      ));
+
   const onFormSubmit = async (
     data: { [x: string]: string },
     paymentType?: "lightning" | "cashu" | "nwc" | "hodl"
@@ -1026,7 +1028,7 @@ export default function CartInvoiceCard({
       );
       let paymentData: any = { answers };
 
-      if (formType === "shipping" || formType === "combined") {
+      if (needsShippingAddress) {
         paymentData = {
           ...paymentData,
           shippingName: data["Name"],
@@ -1041,7 +1043,7 @@ export default function CartInvoiceCard({
 
       if (
         saveDetails &&
-        (formType === "shipping" || formType === "combined") &&
+        needsShippingAddress &&
         paymentData.shippingName &&
         paymentData.shippingAddress
       ) {
@@ -2413,7 +2415,7 @@ export default function CartInvoiceCard({
 
     return (
       <div className="space-y-4">
-        {(formType === "shipping" || formType === "combined") && (
+        {needsShippingAddress && (
           <>
             <AddressPicker
               autoSelect={false}
@@ -3352,19 +3354,11 @@ export default function CartInvoiceCard({
           {/* Contact/Shipping Form */}
           {formType && !showFreePickupSelection && (
             <>
-              {formType === "shipping" && (
-                <h2 className="mb-6 text-2xl font-bold">
-                  Shipping Information
-                </h2>
-              )}
-              {formType === "contact" && (
-                <h2 className="mb-6 text-2xl font-bold">Payment Method</h2>
-              )}
-              {formType === "combined" && (
-                <h2 className="mb-6 text-2xl font-bold">
-                  Shipping Information
-                </h2>
-              )}
+              <h2 className="mb-6 text-2xl font-bold">
+                {needsShippingAddress
+                  ? "Shipping Information"
+                  : "Payment Method"}
+              </h2>
 
               {hodlItems && (
                 <HodlCartCheckout
@@ -3385,10 +3379,10 @@ export default function CartInvoiceCard({
 
                 <div
                   className={`space-y-4 ${
-                    formType !== "contact" ? "border-t pt-6" : ""
+                    needsShippingAddress ? "border-t pt-6" : ""
                   }`}
                 >
-                  {formType !== "contact" && (
+                  {needsShippingAddress && (
                     <h3 className="mb-4 text-lg font-semibold">
                       Payment Method
                     </h3>
