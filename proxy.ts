@@ -133,14 +133,6 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  if (
-    pathname.match(/^\/naddr[a-zA-Z0-9]+$/) &&
-    !pathname.startsWith("/listing/")
-  ) {
-    const url = new URL(`/listing${pathname}`, request.url);
-    return NextResponse.redirect(url);
-  }
-
   if (pathname.startsWith("/naddr") && !pathname.startsWith("/communities/")) {
     try {
       const decoded = nip19.decode(pathname.substring(1));
@@ -152,6 +144,14 @@ export function proxy(request: NextRequest) {
     } catch {
       /* ignore */
     }
+  }
+
+  if (
+    pathname.match(/^\/naddr[a-zA-Z0-9]+$/) &&
+    !pathname.startsWith("/listing/")
+  ) {
+    const url = new URL(`/listing${pathname}`, request.url);
+    return NextResponse.redirect(url);
   }
 
   return NextResponse.next();

@@ -2,6 +2,7 @@
  * @jest-environment node
  */
 import { NextRequest } from "next/server";
+import { nip19 } from "nostr-tools";
 import { proxy } from "@/proxy";
 
 function run(host: string, path = "/") {
@@ -36,6 +37,21 @@ describe("proxy host routing", () => {
     process.env.SHOPSTR_MAINTENANCE_MODE = "true";
     const response = run("shopstr.market", "/api/health");
     expect(response.status).toBe(200);
+  });
+
+  it.each([
+    ["listing", 30402, "/listing/"],
+    ["community", 34550, "/communities/"],
+  ])("redirects a short %s link to its page", (_name, kind, prefix) => {
+    const naddr = nip19.naddrEncode({
+      kind,
+      pubkey: "a".repeat(64),
+      identifier: "example",
+    });
+    const response = run("shopstr.market", `/${naddr}`);
+    expect(response.status).toBe(307);
+    const location = new URL(response.headers.get("location")!);
+    expect(location.pathname).toBe(`${prefix}${naddr}`);
   });
 
   it("rewrites a Shopstr subdomain to the shop page", () => {
