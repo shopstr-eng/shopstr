@@ -605,9 +605,11 @@ function registerPurchaseTools(
             recent: sellerOrders.map(formatOrderForResponse),
           };
 
+          // order_status stays "pending" after payment until the seller
+          // confirms, so it does not say whether the buyer still has to pay.
           const pendingBuyerOrders = buyerOrders.filter(
             (o) =>
-              o.payment_status === "pending" || o.order_status === "pending"
+              o.payment_status === "pending" && o.order_status !== "cancelled"
           );
           const pendingSellerOrders = sellerOrders.filter(
             (o) =>
