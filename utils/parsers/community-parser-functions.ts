@@ -38,11 +38,16 @@ export const parseCommunityEvent = (event: NostrEvent): Community | null => {
   const descriptionTag = getTagStringValue(validTags, "description");
   const imageTag = getTagStringValue(validTags, "image");
 
-  // moderators: p tags that optionally use the 4th element as role marker "moderator"
+  // moderators: p tags marked "moderator" in the 4th element, or legacy p tags without a role marker
   const moderators = validTags
-    .filter(
-      (tag) => tag[0] === "p" && (tag[3] === "moderator" || tag.length >= 2)
-    )
+    .filter((tag) => {
+      if (tag[0] !== "p" || tag.length < 2) return false;
+      const role = tag[3];
+      if (role === undefined || role === "") return true;
+      return (
+        typeof role === "string" && role.trim().toLowerCase() === "moderator"
+      );
+    })
     .map((tag) => tag[1])
     .filter(
       (pubkey): pubkey is string => typeof pubkey === "string" && !!pubkey
