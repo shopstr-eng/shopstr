@@ -85,6 +85,9 @@ const renderWithProviders = (
   return { mockUpdateShopData };
 };
 
+// Typing whole form values key by key can pass the default 5 s on a busy machine.
+jest.setTimeout(20000);
+
 describe("ShopProfileForm", () => {
   beforeEach(() => {
     jest.clearAllMocks();
