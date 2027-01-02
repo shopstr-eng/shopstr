@@ -17,9 +17,12 @@ import {
   DropdownItem,
 } from "@heroui/react";
 import {
+  CheckIcon,
+  ClipboardIcon,
   FaceFrownIcon,
   FaceSmileIcon,
   PlusIcon,
+  ShareIcon,
   EllipsisVerticalIcon,
   ExclamationTriangleIcon,
 } from "@heroicons/react/24/outline";
@@ -69,6 +72,7 @@ import {
 import { isThumbUp, ratingLabel } from "@/utils/parsers/product-reviews";
 import { getCountedRatings } from "@/utils/parsers/review-parser-functions";
 import { useFollowToggle } from "@/components/hooks/use-follow-toggle";
+import { useStorefrontShare } from "@/components/hooks/use-storefront-share";
 import {
   getProfileReportSignal,
   getReportModerationLabel,
@@ -230,6 +234,61 @@ function MarketplacePage({
     isLoading: isFollowActionLoading,
     toggle: handleFollowToggle,
   } = useFollowToggle(focusedPubkey, { onRequireSignIn: onOpen });
+  const {
+    sellerNpub,
+    copiedShareUrl,
+    copiedNpub,
+    handleShareStorefront,
+    handleCopyNpub,
+  } = useStorefrontShare(focusedPubkey);
+
+  const renderStorefrontShareButtons = (variant: "banner" | "compact") => {
+    const buttonClassName =
+      variant === "banner"
+        ? "text-light-text dark:text-dark-text dark:hover:text-accent-dark-text bg-transparent text-lg hover:text-purple-700 sm:text-xl"
+        : "text-light-text dark:text-dark-text";
+    const buttonVariant = variant === "banner" ? "light" : "flat";
+    const buttonSize = variant === "banner" ? "md" : "sm";
+
+    return (
+      <>
+        <Button
+          aria-label="Share storefront"
+          size={buttonSize}
+          variant={buttonVariant}
+          className={buttonClassName}
+          startContent={
+            copiedShareUrl ? (
+              <CheckIcon className="h-4 w-4 text-green-500" />
+            ) : (
+              <ShareIcon className="h-4 w-4" />
+            )
+          }
+          onPress={handleShareStorefront}
+        >
+          {copiedShareUrl ? "Copied!" : "Share"}
+        </Button>
+        {sellerNpub && (
+          <Button
+            aria-label="Copy seller npub"
+            size={buttonSize}
+            variant={buttonVariant}
+            className={buttonClassName}
+            startContent={
+              copiedNpub ? (
+                <CheckIcon className="h-4 w-4 text-green-500" />
+              ) : (
+                <ClipboardIcon className="h-4 w-4" />
+              )
+            }
+            onPress={handleCopyNpub}
+          >
+            {copiedNpub ? "Copied npub!" : "Copy npub"}
+          </Button>
+        )}
+      </>
+    );
+  };
   const directFollowPubkeys = useMemo(
     () => followsContext.directFollowList,
     [followsContext.directFollowList]
@@ -506,7 +565,7 @@ function MarketplacePage({
               {sortSelect}
             </div>
 
-            <div className="flex gap-1 sm:order-1">
+            <div className="flex flex-wrap items-center gap-1 sm:order-1">
               <Button
                 className="text-light-text dark:text-dark-text dark:hover:text-accent-dark-text bg-transparent text-lg hover:text-purple-700 sm:text-xl"
                 onClick={() => {
@@ -555,6 +614,7 @@ function MarketplacePage({
                       : "+ Follow"}
                 </Button>
               )}
+              {renderStorefrontShareButtons("banner")}
               {rawEvent && (
                 <Dropdown>
                   <DropdownTrigger>
@@ -672,6 +732,11 @@ function MarketplacePage({
                 />
               ) : null}
             </div>
+          </div>
+        )}
+        {focusedPubkey && !shopBannerURL && (
+          <div className="flex flex-wrap items-center gap-2 pb-2">
+            {renderStorefrontShareButtons("compact")}
           </div>
         )}
         {focusedPubkey && profileReportSignal.level !== "none" && (

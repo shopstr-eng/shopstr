@@ -76,6 +76,7 @@ const renderComponent = ({
   followList = [],
   firstDegreeFollowsLength = 0,
   isFollowsLoading = false,
+  hasBanner = true,
 }: {
   focusedPubkey?: string;
   routerQuery?: any;
@@ -83,6 +84,7 @@ const renderComponent = ({
   followList?: string[];
   firstDegreeFollowsLength?: number;
   isFollowsLoading?: boolean;
+  hasBanner?: boolean;
 }) => {
   const mockRouterPush = jest.fn();
   const mockRouterReplace = jest.fn();
@@ -116,7 +118,7 @@ const renderComponent = ({
     mockShopData.set(focusedPubkey, {
       content: {
         about: "This is a test shop.",
-        ui: { banner: "test-banner.jpg" },
+        ui: hasBanner ? { banner: "test-banner.jpg" } : {},
       },
     });
   }
@@ -374,5 +376,100 @@ describe("MarketplacePage Component", () => {
     expect(() => renderComponent({ routerQuery })).not.toThrow();
     expect(nip19.decode).not.toHaveBeenCalled();
     expect(findPubkeyByProfileSlug).not.toHaveBeenCalled();
+  });
+
+  describe("Storefront Share and Copy npub", () => {
+    it("does not render storefront share actions on the main marketplace feed", () => {
+      renderComponent({ focusedPubkey: "" });
+      expect(
+        screen.queryByRole("button", { name: "Share storefront" })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Copy seller npub" })
+      ).not.toBeInTheDocument();
+    });
+
+    it.each([{ hasBanner: true }, { hasBanner: false }])(
+      "copies storefront URL and seller npub when hasBanner=$hasBanner",
+      async ({ hasBanner }) => {
+        const originalClipboard = Object.getOwnPropertyDescriptor(
+          navigator,
+          "clipboard"
+        );
+        const originalShare = Object.getOwnPropertyDescriptor(
+          navigator,
+          "share"
+        );
+        const writeText = jest.fn().mockResolvedValue(undefined);
+
+        Object.defineProperty(navigator, "clipboard", {
+          value: { writeText },
+          configurable: true,
+        });
+        Object.defineProperty(navigator, "share", {
+          value: undefined,
+          configurable: true,
+        });
+
+        try {
+          renderComponent({
+            focusedPubkey: "a1".repeat(32),
+            hasBanner,
+          });
+
+          await userEvent.click(
+            screen.getByRole("button", { name: "Share storefront" })
+          );
+          expect(writeText).toHaveBeenCalledWith(
+            `${window.location.origin}/marketplace/mock-profile`
+          );
+          expect(screen.getByText("Copied!")).toBeInTheDocument();
+
+          await userEvent.click(
+            screen.getByRole("button", { name: "Copy seller npub" })
+          );
+          expect(writeText).toHaveBeenCalledWith("encoded-pubkey");
+          expect(screen.getByText("Copied npub!")).toBeInTheDocument();
+        } finally {
+          if (originalClipboard) {
+            Object.defineProperty(navigator, "clipboard", originalClipboard);
+          } else {
+            Reflect.deleteProperty(navigator, "clipboard");
+          }
+          if (originalShare) {
+            Object.defineProperty(navigator, "share", originalShare);
+          } else {
+            Reflect.deleteProperty(navigator, "share");
+          }
+        }
+      }
+    );
+
+    it("uses navigator.share when available on a seller shop page", async () => {
+      const originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
+      const shareMock = jest.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "share", {
+        value: shareMock,
+        configurable: true,
+      });
+
+      try {
+        renderComponent({ focusedPubkey: "a1".repeat(32) });
+
+        await userEvent.click(
+          screen.getByRole("button", { name: "Share storefront" })
+        );
+        expect(shareMock).toHaveBeenCalledWith({
+          title: "Shopstr Storefront",
+          url: `${window.location.origin}/marketplace/mock-profile`,
+        });
+      } finally {
+        if (originalShare) {
+          Object.defineProperty(navigator, "share", originalShare);
+        } else {
+          Reflect.deleteProperty(navigator, "share");
+        }
+      }
+    });
   });
 });
