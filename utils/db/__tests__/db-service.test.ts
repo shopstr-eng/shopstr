@@ -2576,7 +2576,7 @@ describe("db-service helpers", () => {
       expect(client.release).toHaveBeenCalled();
     });
 
-    test("updateOrderStatus logs query errors and releases client", async () => {
+    test("updateOrderStatus logs and rethrows query errors and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
         .mockImplementation(() => undefined);
@@ -2591,7 +2591,7 @@ describe("db-service helpers", () => {
         await withMockedDbService(client, async (mod) => {
           await expect(
             mod.updateOrderStatus("order-1", "paid", "buyer-1", "message-1")
-          ).resolves.toBeUndefined();
+          ).rejects.toThrow("update order status failed");
         });
 
         expect(client.release).toHaveBeenCalled();
@@ -3205,7 +3205,7 @@ describe("db-service helpers", () => {
       }
     });
 
-    test("markMessagesAsRead logs query errors and releases client", async () => {
+    test("markMessagesAsRead logs and rethrows query errors and releases client", async () => {
       const errorSpy = jest
         .spyOn(console, "error")
         .mockImplementation(() => undefined);
@@ -3224,7 +3224,7 @@ describe("db-service helpers", () => {
         await withMockedDbService(client, async (mod) => {
           await expect(
             mod.markMessagesAsRead(["message-1"], "user-1")
-          ).resolves.toBeUndefined();
+          ).rejects.toThrow("mark read failed");
         });
 
         expect(client.release).toHaveBeenCalled();
